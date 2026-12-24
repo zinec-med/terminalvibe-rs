@@ -1,0 +1,1256 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>TerminalVibe</title>
+  <script>
+    // Paint the last-used theme colors before any CSS/JS loads (app.js caches
+    // them in applyTheme) so launch never flashes the default theme.
+    try { var c = JSON.parse(localStorage.getItem('tv-boot-colors')); if (c) for (var k in c) document.documentElement.style.setProperty('--' + k, c[k]); } catch (e) { }
+  </script>
+  <style>
+    /* Critical splash styles inline so the splash paints on frame 0 before external CSS/JS finishes loading. */
+    html, body { margin: 0; height: 100%; overflow: hidden; background: var(--bg, #1e1e2e); color: var(--fg, #cdd6f4); }
+    #splash { position: fixed; inset: 0; z-index: 9999; display: flex; flex-direction: column; align-items: center; justify-content: center; background: var(--bg, #1e1e2e); }
+    #splash.hide { opacity: 0; visibility: hidden; pointer-events: none; }
+    .splash-logo { width: 120px; height: 120px; color: var(--fg, #cdd6f4); }
+    .splash-logo svg { width: 100%; height: 100%; }
+    .splash-bar { margin-top: 32px; width: 200px; height: 3px; border-radius: 2px; background: rgba(255,255,255,0.08); overflow: hidden; }
+    .splash-bar-fill { width: 40%; height: 100%; border-radius: 2px; background: var(--accent, #89b4fa); animation: splashBar 1.2s ease-in-out infinite; }
+    @keyframes splashBar { 0% { transform: translateX(-100%); } 100% { transform: translateX(350%); } }
+  </style>
+  <link rel="icon" type="image/png" href="logo.png">
+  <link rel="stylesheet" href="vendor/xterm/xterm.css">
+  <link rel="stylesheet" href="vendor/coloris.min.css" media="print" onload="this.media='all'">
+  <link rel="stylesheet" href="style.css">
+  <link rel="preload" href="fonts/GeistSans.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="fonts/GeistMono.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="fonts/GeistSans-Medium.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="fonts/GeistSans-Semibold.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="workspace.css">
+  <link rel="stylesheet" href="workspace-late.css" media="print" onload="this.media='all'">
+  <link rel="stylesheet" href="vendor/lucide/icons.css">
+  <!-- Last on purpose: the Tailwind CDN script this replaces appended its
+       styles to the end of <head>, so utilities keep winning ties. -->
+  <link rel="stylesheet" href="vendor/tailwind.css">
+</head>
+
+<body class="roundless">
+  <div id="splash">
+    <div class="splash-logo">
+      <svg viewBox="30 55 440 290" fill="currentColor">
+        <path d="M 35 60 L 315 200 L 35 340 L 35 260 L 155 200 L 35 140 Z" />
+        <rect x="228" y="60" width="237" height="80" />
+        <rect x="228" y="260" width="237" height="80" />
+      </svg>
+    </div>
+    <div class="splash-bar">
+      <div class="splash-bar-fill"></div>
+    </div>
+  </div>
+  <!-- Profile picker (shown at boot when >1 profile or none chosen yet) -->
+  <div id="profile-picker" style="display:none">
+    <div class="pp-inner">
+      <div class="pp-title">Choose a profile</div>
+      <div id="pp-grid"></div>
+    </div>
+  </div>
+  <!-- Tab search overlay (Ctrl+Shift+O) -->
+  <div id="tab-search" style="display:none">
+    <div class="ts-inner" role="dialog" aria-modal="true" aria-label="Find tabs and commands">
+      <div class="ts-modes" role="group" aria-label="Search in">
+        <button type="button" data-palette-mode="tabs" aria-pressed="true">Tabs</button>
+        <button type="button" data-palette-mode="threads" aria-pressed="false">Threads</button>
+        <button type="button" data-palette-mode="cmds" aria-pressed="false">Commands</button>
+        <button type="button" data-palette-mode="snips" aria-pressed="false">Snippets</button>
+        <button type="button" data-palette-mode="history" aria-pressed="false">History</button>
+      </div>
+      <div class="ts-input-row">
+        <i class="ph ph-magnifying-glass ts-search-icon" aria-hidden="true"></i>
+        <button type="button" class="ts-project-back" aria-label="Close project picker"><i class="ph ph-arrow-left" aria-hidden="true"></i></button>
+        <input id="ts-input" role="combobox" aria-label="Search tabs" aria-autocomplete="list" aria-expanded="false" aria-controls="ts-results" placeholder="Search tabs…" spellcheck="false" autocomplete="off">
+      </div>
+      <div class="ts-project-heading" id="ts-project-heading">Projects</div>
+      <div id="ts-results" role="listbox" aria-label="Search results"></div>
+      <div class="ts-footer"><span><kbd>↑</kbd><kbd>↓</kbd> Navigate <kbd>Enter</kbd> <span id="ts-enter-label">Open</span></span><span><kbd>Esc</kbd> Close</span></div>
+      <span id="ts-status" class="sr-only" role="status"></span>
+    </div>
+  </div>
+  <div id="titlebar">
+    <svg class="titlebar-logo" viewBox="30 55 440 290" fill="currentColor" aria-label="TerminalVibe">
+      <path d="M 35 60 L 315 200 L 35 340 L 35 260 L 155 200 L 35 140 Z" />
+      <rect x="228" y="60" width="237" height="80" />
+      <rect x="228" y="260" width="237" height="80" />
+    </svg>
+    <button id="btn-sidebar-toggle" class="titlebar-btn" title="Toggle sidebar" aria-label="Toggle workspaces sidebar">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+        <rect x="3" y="4" width="18" height="16" rx="2" />
+        <line x1="9" y1="4" x2="9" y2="20" />
+      </svg>
+    </button>
+    <div class="titlebar-spacer"></div>
+    <button id="btn-profiles" class="titlebar-btn no-drag" title="Profiles" aria-label="Choose a profile">
+      <i class="ph ph-users"></i>
+    </button>
+    <button id="btn-servers" class="titlebar-btn no-drag" title="Task manager" aria-label="Task manager" aria-expanded="false" aria-controls="task-manager">
+      <i class="ph ph-square-activity"></i>
+    </button>
+    <button id="btn-threads" class="titlebar-btn no-drag" title="Threads" aria-label="Toggle threads sidebar" aria-expanded="false" aria-controls="threads-sidebar">
+      <i class="ph ph-sidebar-simple" style="transform:scaleX(-1)"></i>
+    </button>
+    <div class="titlebar-overlay-gap"></div>
+  </div>
+  <div id="app">
+    <!-- ── Sidebar ── -->
+    <nav id="sidebar" class="expanded" aria-label="Workspaces">
+      <div id="sidebar-inner">
+        <!-- workspace buttons injected here -->
+        <div class="sidebar-actions">
+          <button class="sa-btn" id="btn-settings" title="Settings (Ctrl+,)" aria-label="Open settings">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+              <circle cx="12" cy="12" r="3" />
+              <path
+                d="M19.4 15a1.65 1.65 0 00.33 1.82l.06.06a2 2 0 01-2.83 2.83l-.06-.06a1.65 1.65 0 00-1.82-.33 1.65 1.65 0 00-1 1.51V21a2 2 0 01-4 0v-.09A1.65 1.65 0 009 19.4a1.65 1.65 0 00-1.82.33l-.06.06a2 2 0 01-2.83-2.83l.06-.06A1.65 1.65 0 004.68 15a1.65 1.65 0 00-1.51-1H3a2 2 0 010-4h.09A1.65 1.65 0 004.6 9a1.65 1.65 0 00-.33-1.82l-.06-.06a2 2 0 012.83-2.83l.06.06A1.65 1.65 0 009 4.68a1.65 1.65 0 001-1.51V3a2 2 0 014 0v.09a1.65 1.65 0 001 1.51 1.65 1.65 0 001.82-.33l.06-.06a2 2 0 012.83 2.83l-.06.06A1.65 1.65 0 0019.4 9a1.65 1.65 0 001.51 1H21a2 2 0 010 4h-.09a1.65 1.65 0 00-1.51 1z" />
+            </svg>
+          </button>
+        </div>
+      </div>
+    </nav>
+    <div id="main">
+      <!-- ── Pane area ── -->
+      <div id="pane-area">
+        <!-- split containers injected here -->
+
+        <!-- Search overlay -->
+        <div id="searchbar">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+            stroke-linecap="round" style="opacity:0.5;flex-shrink:0">
+            <circle cx="11" cy="11" r="8" />
+            <line x1="21" y1="21" x2="16.65" y2="16.65" />
+          </svg>
+          <input id="search-input" aria-label="Find in terminal" placeholder="Search…" spellcheck="false" autocomplete="off">
+          <button type="button" class="sb-nav" id="search-prev" title="Previous match (Shift+Enter)" aria-label="Previous match"><i class="ph ph-caret-up" aria-hidden="true"></i></button>
+          <button type="button" class="sb-nav" id="search-next" title="Next match (Enter)" aria-label="Next match"><i class="ph ph-caret-down" aria-hidden="true"></i></button>
+        </div>
+      </div>
+
+
+    </div>
+    <!-- ── Threads sidebar (right): every workspace chat ── -->
+    <aside id="threads-sidebar" class="collapsed" aria-label="Threads" inert>
+      <div class="ts-sash" aria-hidden="true"></div>
+      <div class="ts-head">
+        <label class="ts-search"><i class="ph ph-magnifying-glass" aria-hidden="true"></i><input id="ts-search" type="text" placeholder="Search" aria-label="Search threads" spellcheck="false" autocomplete="off"></label>
+        <button type="button" class="ts-icon-btn" id="ts-filter" title="Filter by project" aria-label="Filter by project"><i class="ph ph-funnel-simple"></i></button>
+        <button type="button" class="ts-icon-btn" id="ts-new" title="New thread" aria-label="New thread" aria-haspopup="dialog"><i class="ph ph-note-pencil"></i></button>
+      </div>
+      <div class="ts-list" id="ts-list" role="list"></div>
+      <div class="sb-foot-btns" hidden><button type="button" id="btn-agent-updates" title="Agent updates" aria-label="Agent updates" aria-haspopup="dialog" aria-controls="agent-updates" hidden><i class="ph ph-arrow-circle-up" aria-hidden="true"></i></button><button type="button" class="ts-pulls" id="ts-pulls" title="Pull requests" aria-label="Pull requests" aria-haspopup="dialog"><i class="ph ph-git-pull-request" aria-hidden="true"></i></button><button type="button" class="ts-pulls" id="ts-issues" title="Issues" aria-label="Issues" aria-haspopup="dialog"><i class="ph ph-circle-dot" aria-hidden="true"></i></button><button type="button" class="ts-usage" id="ts-usage" title="Usage limits" aria-label="Usage limits" aria-haspopup="dialog"><i class="ph ph-chart-bar" aria-hidden="true"></i></button></div>
+    </aside>
+  </div>
+
+  <!-- Chat page: moved into the workspace's Chat tab when one is open -->
+  <div id="sbr-thread" class="sbr-page" style="display:none">
+    <div class="thr-find" id="sbr-thread-find" role="search" hidden>
+      <i class="ph ph-magnifying-glass" aria-hidden="true"></i>
+      <input id="sbr-thread-find-input" type="text" aria-label="Find in thread history" placeholder="Find in history" spellcheck="false" autocomplete="off">
+      <span class="thr-find-count" id="sbr-thread-find-count" aria-live="polite"></span>
+      <button type="button" class="sbr-btn" id="sbr-thread-find-prev" title="Previous match (Shift+Enter)" aria-label="Previous match"><i class="ph ph-caret-up"></i></button>
+      <button type="button" class="sbr-btn" id="sbr-thread-find-next" title="Next match (Enter)" aria-label="Next match"><i class="ph ph-caret-down"></i></button>
+      <button type="button" class="sbr-btn" id="sbr-thread-find-close" title="Close (Esc)" aria-label="Close find"><i class="ph ph-x"></i></button>
+    </div>
+    <div class="thr-parent" id="sbr-thread-parent" role="navigation" aria-label="Parent thread" hidden></div>
+    <div id="sbr-thread-flow" class="thr-flow" tabindex="-1" aria-live="polite" aria-label="Thread messages">
+      <div class="thr-queue" id="sbr-thread-queue" aria-label="Queued messages" hidden></div>
+    </div>
+    <button type="button" class="thr-prompts" id="sbr-thread-prompts" aria-label="Jump to a prompt" hidden>
+      <span class="thr-prompt-ticks" aria-hidden="true"></span>
+      <span class="thr-prompt-preview" aria-hidden="true" hidden>
+        <span class="thr-prompt-preview-title"></span>
+        <span class="thr-prompt-preview-reply"></span>
+      </span>
+    </button>
+    <div class="thr-composer-wrap">
+      <div class="thr-new-head" id="sbr-thread-new-head">What should we work on?</div>
+      <button type="button" class="thr-scroll-end" id="sbr-thread-scroll-end" hidden><i class="ph ph-caret-down" aria-hidden="true"></i>Scroll to end<span class="thr-scroll-end-queued" hidden></span></button>
+      <div class="thr-sides" id="sbr-thread-sides" role="navigation" aria-label="Side chats" hidden></div>
+      <div class="thr-ask" id="sbr-thread-ask" role="group" aria-label="The agent's question" hidden></div>
+      <section class="thr-sides thr-quota-resume" aria-label="Quota reset" hidden>
+        <div class="thr-side-row thr-quota-row">
+          <i class="ph ph-clock" aria-hidden="true"></i>
+          <span class="thr-quota-summary"><span class="thr-quota-title">Quota reached</span> · <span role="status"></span></span>
+          <button type="button" class="thr-side-chip thr-quota-action"></button>
+        </div>
+      </section>
+      <form class="thr-composer" id="sbr-thread-composer" autocomplete="off">
+        <div class="thr-complete" id="sbr-thread-complete" role="listbox" aria-label="Suggestions" hidden></div>
+        <div class="thr-reply" id="sbr-thread-reply" role="group" aria-label="Replying to" hidden></div>
+        <div class="thr-attachments" id="sbr-thread-attachments" aria-label="Attached files" hidden></div>
+        <div class="thr-input-wrap">
+          <textarea id="sbr-thread-input" rows="2" aria-hidden="true" tabindex="-1" placeholder="Ask anything. @ files, $ skills, / commands" spellcheck="false"></textarea>
+          <div class="thr-input-links" id="sbr-thread-input-links" contenteditable="true" role="textbox" aria-multiline="true" aria-label="Message the agent" spellcheck="true" data-placeholder="Ask anything. @ files, $ skills, / commands"></div>
+        </div>
+        <div class="thr-mic-strip" id="sbr-thread-mic-strip" aria-hidden="true" hidden></div>
+        <div class="thr-composer-bar">
+          <button type="button" class="thr-attach" id="sbr-thread-attach" title="Attach files (or drop / paste them)" aria-label="Attach files"><i class="ph ph-paperclip"></i></button>
+          <input type="file" id="sbr-thread-file" multiple hidden>
+          <button type="button" class="thr-ctx-ring" id="sbr-thread-ctx" aria-haspopup="dialog" hidden></button>
+          <button type="button" class="thr-genui-toggle" id="sbr-thread-genui" aria-haspopup="menu" data-tip="Interactive UI" aria-label="Interactive UI"><i class="ph ph-squares-four" aria-hidden="true"></i></button>
+          <button type="button" class="thr-mode-chip" id="sbr-thread-mode" aria-haspopup="menu" title="Permission mode"></button>
+          <button type="button" class="thr-model-chip" id="sbr-thread-model" aria-haspopup="dialog" aria-expanded="false" title="Agent, model and reasoning"></button>
+          <button type="button" class="thr-mic" id="sbr-thread-mic" title="Dictate" aria-label="Dictate" aria-pressed="false" hidden><i class="ph ph-microphone" aria-hidden="true"></i></button>
+          <button type="submit" class="thr-send" id="sbr-thread-send" title="Send (Enter)" aria-label="Send" disabled><span class="thr-send-icon" aria-hidden="true"><i class="ph ph-arrow-up"></i></span></button>
+        </div>
+      </form>
+      <div class="thr-composer-foot">
+        <button type="button" class="thr-foot-item thr-cwd" id="sbr-thread-cwd" aria-haspopup="menu"></button>
+        <button type="button" class="thr-foot-item thr-foot-btn thr-foot-pr" id="sbr-thread-pr" hidden><i class="ph ph-git-pull-request" aria-hidden="true"></i><span></span></button>
+        <button type="button" class="thr-foot-item thr-foot-branch" id="sbr-thread-branch" aria-haspopup="menu" title="Switch branch" hidden></button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Context menu -->
+  <div id="ctx"></div>
+  <dialog id="prov-add-dialog" aria-labelledby="prov-add-title" closedby="any">
+    <header class="prov-add-head">
+      <h2 id="prov-add-title" tabindex="-1">New provider</h2>
+      <form method="dialog" class="prov-add-xform">
+        <button type="submit" class="prov-add-x" id="prov-add-close" title="Close" aria-label="Close">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M6 6l12 12M6 18L18 6" />
+          </svg>
+        </button>
+      </form>
+    </header>
+    <div class="prov-add-bar">
+      <i class="ph ph-magnifying-glass" aria-hidden="true"></i>
+      <input type="search" id="prov-acp-search" placeholder="Search providers and the ACP Registry" aria-label="Search providers and the ACP Registry" spellcheck="false" autocomplete="off">
+    </div>
+    <p class="prov-add-status" role="status"></p>
+    <div class="prov-add-body">
+      <div class="prov-add-listcol">
+        <div class="prov-add-sec" data-sec="builtins">TerminalVibe providers</div>
+        <ul class="prov-add-list prov-add-builtins"></ul>
+        <div class="prov-add-sec">ACP Registry</div>
+        <ul class="prov-add-list prov-add-acp"></ul>
+        <ul class="prov-add-list prov-add-localrow"></ul>
+      </div>
+      <div class="prov-add-detailcol">
+        <div class="prov-add-detail"></div>
+        <div class="prov-add-local" hidden>
+          <span class="prov-add-d-icon" style="--prov-color:var(--fg)"><i class="ph ph-terminal-window" aria-hidden="true"></i></span>
+          <span class="prov-add-d-name">Local ACP command</span>
+          <p class="prov-add-d-desc">Any ACP-compatible command that isn't in the registry. Arguments are passed literally, with no shell expansion.</p>
+          <div class="prov-add-field"><label class="prov-add-lbl" for="prov-local-cmd">Command</label>
+            <input type="text" id="prov-local-cmd" class="prov-add-input prov-mono" placeholder="Path or name on PATH" spellcheck="false" autocomplete="off"></div>
+          <div class="prov-add-field"><label class="prov-add-lbl" for="prov-local-args">Arguments</label>
+            <input type="text" id="prov-local-args" class="prov-add-input prov-mono" placeholder="Space-separated" spellcheck="false" autocomplete="off"></div>
+          <div class="prov-add-field"><label class="prov-add-lbl" for="prov-local-name">Display name</label>
+            <input type="text" id="prov-local-name" class="prov-add-input" placeholder="Optional" autocomplete="off"></div>
+          <p class="prov-add-local-error prov-error" hidden></p>
+        </div>
+        <button type="button" id="prov-add-action" class="prov-add-d-btn" disabled>Add</button>
+      </div>
+    </div>
+    <footer class="prov-add-foot">
+      <span class="prov-add-foot-note">Registry agents are third-party code — review before adding.</span>
+      <button type="button" data-prov-foot="add" disabled><kbd>↵</kbd>Add</button>
+      <button type="button" data-prov-foot="close"><kbd>Esc</kbd>Close</button>
+    </footer>
+  </dialog>
+  <dialog id="agent-updates" aria-labelledby="agent-updates-title" closedby="any">
+    <header>
+      <h2 id="agent-updates-title" tabindex="-1" autofocus>Agent updates</h2>
+      <form method="dialog"><button type="submit" aria-label="Close agent updates"><i class="ph ph-x" aria-hidden="true"></i></button></form>
+    </header>
+    <p class="agent-update-status" role="status" hidden><i class="ph" aria-hidden="true"></i><span></span></p>
+    <ul class="agent-update-list"></ul>
+    <footer><span class="agent-update-count"></span><button type="button" id="btn-update-all-agents" hidden>Update all</button></footer>
+  </dialog>
+  <dialog id="stt-models" aria-labelledby="stt-models-title" closedby="any">
+    <header>
+      <h2 id="stt-models-title" tabindex="-1" autofocus>Dictation models</h2>
+      <form method="dialog"><button type="submit" aria-label="Close dictation models"><i class="ph ph-x" aria-hidden="true"></i></button></form>
+    </header>
+    <p class="stt-model-status" role="status" hidden><i class="ph ph-warning-circle" aria-hidden="true"></i><span></span></p>
+    <ul class="stt-model-list"></ul>
+    <footer><span class="stt-model-count"></span></footer>
+  </dialog>
+  <dialog id="chat-schedule" aria-labelledby="chat-schedule-title">
+    <form>
+      <h2 id="chat-schedule-title"><i class="ph ph-clock" aria-hidden="true"></i> Schedule message</h2>
+      <div class="chat-schedule-tabs" role="tablist" aria-label="Schedule type">
+        <button type="button" id="chat-schedule-countdown-tab" role="tab" aria-controls="chat-schedule-countdown" aria-selected="true" data-schedule-mode="countdown">Countdown</button>
+        <button type="button" id="chat-schedule-clock-tab" role="tab" aria-controls="chat-schedule-clock" aria-selected="false" tabindex="-1" data-schedule-mode="clock">Clock time</button>
+      </div>
+      <div id="chat-schedule-countdown" class="chat-schedule-countdown" role="tabpanel" aria-labelledby="chat-schedule-countdown-tab">
+        <div class="chat-timer-part">
+          <button type="button" data-timer-field="hours" data-timer-step="1" aria-label="Increase hours"><i class="ph ph-caret-up" aria-hidden="true"></i></button>
+          <label><input name="hours" type="number" min="0" step="1" value="00" required><span>Hours</span></label>
+          <button type="button" data-timer-field="hours" data-timer-step="-1" aria-label="Decrease hours"><i class="ph ph-caret-down" aria-hidden="true"></i></button>
+        </div>
+        <span class="chat-time-colon" aria-hidden="true">:</span>
+        <div class="chat-timer-part">
+          <button type="button" data-timer-field="minutes" data-timer-step="1" aria-label="Increase minutes"><i class="ph ph-caret-up" aria-hidden="true"></i></button>
+          <label><input name="minutes" type="number" min="0" max="59" step="1" value="00" required><span>Minutes</span></label>
+          <button type="button" data-timer-field="minutes" data-timer-step="-1" aria-label="Decrease minutes"><i class="ph ph-caret-down" aria-hidden="true"></i></button>
+        </div>
+        <span class="chat-time-colon" aria-hidden="true">:</span>
+        <div class="chat-timer-part">
+          <button type="button" data-timer-field="seconds" data-timer-step="1" aria-label="Increase seconds"><i class="ph ph-caret-up" aria-hidden="true"></i></button>
+          <label><input name="seconds" type="number" min="0" max="59" step="1" value="50" required><span>Seconds</span></label>
+          <button type="button" data-timer-field="seconds" data-timer-step="-1" aria-label="Decrease seconds"><i class="ph ph-caret-down" aria-hidden="true"></i></button>
+        </div>
+      </div>
+      <div id="chat-schedule-clock" class="chat-schedule-clock" role="tabpanel" aria-labelledby="chat-schedule-clock-tab" hidden>
+        <div class="chat-clock-readout">
+          <label>Hour <input name="clockHour" type="number" min="1" max="12" step="1" value="9" required disabled></label>
+          <span class="chat-time-colon" aria-hidden="true">:</span>
+          <label>Minute <input name="clockMinute" type="number" min="0" max="59" step="1" value="00" required disabled></label>
+          <div class="chat-clock-period" role="group" aria-label="AM or PM">
+            <label><input name="clockPeriod" type="radio" value="AM" checked disabled><span>AM</span></label>
+            <label><input name="clockPeriod" type="radio" value="PM" disabled><span>PM</span></label>
+          </div>
+        </div>
+        <div class="chat-clock-face" role="group" aria-label="Choose hour">
+          <span class="chat-clock-hand" aria-hidden="true"></span>
+          <div class="chat-clock-ticks"></div>
+        </div>
+        <span class="chat-clock-hint">Sends at the next occurrence of this time.</span>
+      </div>
+      <div class="prompt-actions">
+        <button type="button" data-schedule-cancel>Cancel</button>
+        <button type="submit"><i class="ph ph-clock" aria-hidden="true"></i> Schedule</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Prompt modal -->
+  <div id="prompt-overlay">
+    <div id="prompt-modal" role="dialog" aria-modal="true" aria-labelledby="prompt-label">
+      <div id="prompt-input-row">
+        <div id="prompt-icon-btn" style="display:none" title="Set workspace icon">
+          <i class="ph ph-image" id="prompt-icon-placeholder" aria-hidden="true"></i>
+          <img id="prompt-icon-img" alt="" draggable="false" />
+          <i class="ph" id="prompt-icon-glyph" aria-hidden="true"></i>
+          <span id="prompt-icon-clear" title="Remove icon"><i class="ph ph-x" aria-hidden="true"></i></span>
+        </div>
+        <div id="prompt-label"></div>
+        <input id="prompt-input" type="text" spellcheck="false" aria-labelledby="prompt-label" />
+      </div>
+      <input type="file" id="prompt-icon-file" accept="image/*" style="display:none" />
+      <div id="prompt-colors" style="display:none">
+        <div class="prompt-colors-label">Tab color</div>
+        <div class="prompt-colors-row">
+          <button type="button" class="prompt-swatch active" data-color="" title="None" aria-label="None"><span aria-hidden="true">✕</span></button>
+          <button type="button" class="prompt-swatch" data-color="#f38ba8" title="Red" aria-label="Red" style="background:#f38ba8"></button>
+          <button type="button" class="prompt-swatch" data-color="#fab387" title="Orange" aria-label="Orange" style="background:#fab387"></button>
+          <button type="button" class="prompt-swatch" data-color="#f9e2af" title="Yellow" aria-label="Yellow" style="background:#f9e2af"></button>
+          <button type="button" class="prompt-swatch" data-color="#a6e3a1" title="Green" aria-label="Green" style="background:#a6e3a1"></button>
+          <button type="button" class="prompt-swatch" data-color="#89b4fa" title="Blue" aria-label="Blue" style="background:#89b4fa"></button>
+          <button type="button" class="prompt-swatch" data-color="#cba6f7" title="Purple" aria-label="Purple" style="background:#cba6f7"></button>
+          <button type="button" class="prompt-swatch" data-color="#f5c2e7" title="Pink" aria-label="Pink" style="background:#f5c2e7"></button>
+          <button type="button" class="prompt-swatch prompt-swatch-custom" data-color="" title="Custom color…" aria-label="Custom color…"><span aria-hidden="true">+</span></button>
+        </div>
+      </div>
+      <div class="prompt-actions">
+        <div id="prompt-hint"></div>
+        <button id="prompt-cancel">Cancel</button>
+        <button id="prompt-ok"><span id="prompt-ok-label">OK</span></button>
+      </div>
+    </div>
+  </div>
+  <!-- Close-tab confirmation modal (running process) -->
+  <dialog id="close-confirm-overlay" aria-labelledby="cc-title" aria-describedby="cc-message">
+    <div id="close-confirm-modal">
+      <div class="cc-body">
+        <div class="cc-head"><div class="cc-icon"><i class="ph ph-warning-circle"></i></div><div id="cc-title">Close tab?</div></div>
+        <div id="cc-message"></div>
+      </div>
+      <div class="prompt-actions">
+        <label class="cc-dont-again" id="cc-dont-again-row">
+          <input type="checkbox" id="cc-dontagain">
+          <span>Don't ask again</span>
+        </label>
+        <button id="cc-cancel">Cancel</button>
+        <button id="cc-close">Close tab</button>
+      </div>
+    </div>
+  </dialog>
+  <!-- Agent secret request modal (value goes straight to main-process memory; agent only gets the variable name) -->
+  <dialog id="secret-request-overlay" aria-labelledby="sr-title" aria-describedby="sr-note">
+    <form id="secret-request-modal" method="dialog" autocomplete="off">
+      <div class="sr-body">
+        <div class="sr-head">
+          <i class="ph ph-lock sr-icon" aria-hidden="true"></i>
+          <div id="sr-title">Secret request</div>
+          <span id="sr-source" class="sr-source" hidden></span>
+          <span id="sr-queue" class="sr-queue" hidden></span>
+        </div>
+        <div id="sr-reason" class="sr-reason" hidden></div>
+        <div class="sr-field">
+          <label class="sr-label" for="sr-name">Variable name</label>
+          <input id="sr-name" class="sr-input sr-mono" type="text" autocomplete="off" spellcheck="false" />
+        </div>
+        <div class="sr-field">
+          <label class="sr-label" for="sr-value">Secret value</label>
+          <div class="sr-secret-wrap">
+            <input id="sr-value" class="sr-secret-input" type="password" autocomplete="off" spellcheck="false" placeholder="Enter secret value…" />
+            <button type="button" id="sr-toggle" class="sr-toggle" title="Show secret" aria-label="Show secret" aria-pressed="false">
+              <i class="ph ph-eye" aria-hidden="true"></i>
+            </button>
+          </div>
+        </div>
+        <div id="sr-note" class="sr-note">Stored in memory for this session only. The agent receives only the variable name, never the secret value.</div>
+      </div>
+      <div class="prompt-actions">
+        <div id="sr-error" class="sr-error" role="alert"></div>
+        <button type="button" id="sr-deny">Deny</button>
+        <button type="submit" id="sr-approve" disabled>Provide secret</button>
+      </div>
+    </form>
+  </dialog>
+  <!-- Settings -->
+  <div id="settings-overlay" tabindex="-1"
+    class="fixed inset-0 z-[10000] hidden flex flex-col opacity-0 transition-opacity duration-150">
+    <div id="settings-modal" role="dialog" aria-modal="true" aria-label="Settings" class="w-full h-full flex flex-col select-none bg-[var(--bg)]">
+      <div class="settings-header flex items-center gap-1.5 pl-3 pr-2 h-8 shrink-0 border-b border-[var(--border)]">
+        <button type="button" id="settings-close" class="settings-back-btn no-drag" title="Close settings" aria-label="Close settings">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"
+            stroke-linejoin="round" class="w-[16px] h-[16px]">
+            <path d="M6 6l12 12M6 18L18 6" />
+          </svg>
+        </button>
+        <h2 class="settings-breadcrumb text-[12.5px] font-semibold text-[var(--fg)] m-0">Settings <span aria-hidden="true">/</span> <span id="settings-category-title">General</span></h2>
+      </div>
+      <div class="settings-layout flex flex-1 min-h-0 overflow-hidden">
+        <div
+          class="settings-nav w-[200px] shrink-0 bg-[color-mix(in_srgb,var(--bg)_60%,rgba(0,0,0,0.2))] border-r border-[var(--border)] flex flex-col overflow-y-auto">
+          <label class="settings-nav-search"><i class="ph ph-magnifying-glass" aria-hidden="true"></i><input id="settings-nav-search" type="search" placeholder="Search settings" aria-label="Search settings" aria-controls="settings-search-results"></label>
+          <div id="settings-search-results" class="settings-search-results" hidden>
+            <p class="settings-search-status" role="status"></p>
+            <div class="settings-search-matches"></div>
+          </div>
+          <div class="settings-nav-group">
+            <div class="settings-nav-group-label">App</div>
+            <div
+              class="settings-cat-btn flex items-center w-full gap-2.5 px-3.5 py-2.5 cursor-pointer text-[12.5px] text-[var(--muted-text)] font-medium transition-all duration-150 select-none"
+              data-cat="general">
+              <i class="ph ph-gear-six shrink-0"></i>
+              <span>General</span>
+            </div>
+            <div
+              class="settings-cat-btn flex items-center w-full gap-2.5 px-3.5 py-2.5 cursor-pointer text-[12.5px] text-[var(--muted-text)] font-medium transition-all duration-150 select-none"
+              data-cat="appearance">
+              <i class="ph ph-sun shrink-0"></i>
+              <span>Appearance</span>
+            </div>
+            <div
+              class="settings-cat-btn flex items-center w-full gap-2.5 px-3.5 py-2.5 cursor-pointer text-[12.5px] text-[var(--muted-text)] font-medium transition-all duration-150 select-none"
+              data-cat="terminal">
+              <i class="ph ph-terminal-window shrink-0"></i>
+              <span>Terminal</span>
+            </div>
+            <div
+              class="settings-cat-btn flex items-center w-full gap-2.5 px-3.5 py-2.5 cursor-pointer text-[12.5px] text-[var(--muted-text)] font-medium transition-all duration-150 select-none"
+              data-cat="shortcuts">
+              <i class="ph ph-keyboard shrink-0"></i>
+              <span>Shortcuts</span>
+            </div>
+          </div>
+          <div class="settings-nav-group">
+            <div class="settings-nav-group-label">Agents</div>
+            <div
+              class="settings-cat-btn flex items-center w-full gap-2.5 px-3.5 py-2.5 cursor-pointer text-[12.5px] text-[var(--muted-text)] font-medium transition-all duration-150 select-none"
+              data-cat="threads">
+              <i class="ph ph-chats-circle shrink-0"></i>
+              <span>Threads</span>
+            </div>
+            <div class="settings-cat-btn flex items-center w-full gap-2.5 px-3.5 py-2.5 cursor-pointer text-[12.5px] text-[var(--muted-text)] font-medium transition-all duration-150 select-none" data-cat="providers">
+              <i class="ph ph-robot shrink-0"></i>
+              <span>Providers</span>
+            </div>
+            <div class="settings-cat-btn flex items-center w-full gap-2.5 px-3.5 py-2.5 cursor-pointer text-[12.5px] text-[var(--muted-text)] font-medium transition-all duration-150 select-none" data-cat="skills">
+              <i class="ph ph-sparkle shrink-0"></i>
+              <span>Skills</span>
+            </div>
+          </div>
+          <div class="settings-nav-group">
+            <div class="settings-nav-group-label">System</div>
+            <div
+              class="settings-cat-btn flex items-center w-full gap-2.5 px-3.5 py-2.5 cursor-pointer text-[12.5px] text-[var(--muted-text)] font-medium transition-all duration-150 select-none"
+              data-cat="advanced">
+              <i class="ph ph-faders-horizontal shrink-0"></i>
+              <span>Advanced</span>
+            </div>
+          </div>
+        </div>
+        <div class="settings-content flex-1 p-4 px-6 overflow-y-auto relative">
+          <!-- General -->
+          <div class="settings-section active select-none" data-cat="general">
+            <div class="settings-section-label mt-0 mb-1.5 ml-1">Privacy</div>
+            <div id="streamer-mode-card" data-streamer-on="false"
+              class="settings-card streamer-card bg-[color-mix(in_srgb,var(--bg)_70%,rgba(255,255,255,0.02))] border border-[var(--border)] mb-3 flex flex-col">
+              <div
+                data-setting="streamer mode privacy blur hide redact screen share recording broadcast"
+                class="settings-row streamer-master-row flex items-center justify-between px-3 py-2.5 gap-4">
+                <div class="settings-row-copy flex flex-col">
+                  <label for="set-streamer-mode" class="settings-row-title text-[12.5px] font-medium text-[var(--fg)]">Streamer mode</label>
+                  <span class="settings-row-desc text-[11px] text-[var(--muted-text)] leading-tight">Hide emails, usernames, IPs, and pairing keys while streaming, screen-sharing, or taking screenshots</span>
+                </div>
+                <div class="flex items-center justify-end gap-3 shrink-0">
+                  <label class="inline-flex items-center cursor-pointer">
+                    <input type="checkbox" class="sr-only peer" id="set-streamer-mode" role="switch" aria-label="Streamer mode">
+                    <div
+                      class="relative w-9 h-5 bg-white/10 rounded-full peer-focus:outline-none peer-focus:ring-4 peer-focus:ring-[color-mix(in_srgb,var(--accent)_40%,transparent)] peer peer-checked:after:translate-x-full rtl:peer-checked:after:-translate-x-full after:content-[''] after:absolute after:top-[2px] after:start-[2px] after:bg-white after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-[var(--accent)]">
+                    </div>
+                  </label>
+                </div>
+              </div>
+              <div class="settings-subrows">
+                <div
+                  data-setting="streamer mode privacy blur hide email emails address terminal usage account"
+                  class="settings-row settings-subrow flex items-center justify-between gap-4">
+                  <div class="settings-row-copy flex flex-col">
+                    <label for="set-hide-emails" class="settings-row-title text-[12.5px] font-medium text-[var(--fg)]">Blur email addresses</label>
+                    <span class="settings-row-desc text-[11px] text-[var(--muted-text)] leading-tight">Blur emails in terminals, Usage Limits, and provider accounts. Click any blurred email to reveal it</span>
+                  </div>
+                  <div class="flex items-center justify-end gap-3 shrink-0">
+                    <label class="inline-flex items-center cursor-pointer">
+                      <input type="checkbox" class="sr-only peer" id="set-hide-emails" role="switch" aria-label="Blur email addresses">
+                      <div
+                        class="relative w-9 h-5 bg-white/10 rounded-full peer-focus:outline-none peer-focus:ring-4 peer-focus:ring-[color-mix(in_srgb,var(--accent)_40%,transparent)] peer peer-checked:after:translate-x-full rtl:peer-checked:after:-translate-x-full after:content-[''] after:absolute after:top-[2px] after:start-[2px] after:bg-white after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-[var(--accent)]">
+                      </div>
+                    </label>
+                  </div>
+                </div>
+                <div
+                  data-setting="streamer mode privacy blur hide username usernames path work details redact copy"
+                  class="settings-row settings-subrow flex items-center justify-between gap-4">
+                  <div class="settings-row-copy flex flex-col">
+                    <label for="set-thread-usernames" class="settings-row-title text-[12.5px] font-medium text-[var(--fg)]">Blur usernames</label>
+                    <span class="settings-row-desc text-[11px] text-[var(--muted-text)] leading-tight">Blur home-directory usernames in terminals, tab titles, and thread work details, and redact on copy</span>
+                  </div>
+                  <div class="flex items-center justify-end gap-3 shrink-0">
+                    <label class="inline-flex items-center cursor-pointer">
+                      <input type="checkbox" class="sr-only peer" id="set-thread-usernames" role="switch" aria-label="Blur usernames">
+                      <div
+                        class="relative w-9 h-5 bg-white/10 rounded-full peer-focus:outline-none peer-focus:ring-4 peer-focus:ring-[color-mix(in_srgb,var(--accent)_40%,transparent)] peer peer-checked:after:translate-x-full rtl:peer-checked:after:-translate-x-full after:content-[''] after:absolute after:top-[2px] after:start-[2px] after:bg-white after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-[var(--accent)]">
+                      </div>
+                    </label>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div class="settings-section-label mt-4 mb-1.5 ml-1">Notifications</div>
+            <div
+              class="settings-card bg-[color-mix(in_srgb,var(--bg)_70%,rgba(255,255,255,0.02))] border border-[var(--border)] mb-3 flex flex-col">
+              <div
+                data-setting class="settings-row flex items-center justify-between px-3 py-2.5 gap-4 hover:bg-white/[0.01]">
+                <div class="flex flex-col gap-1">
+                  <label for="set-notify-finish" class="settings-row-title text-[12.5px] font-medium text-[var(--fg)]">Notify when a command or agent finishes</label>
+                  <span class="settings-row-desc text-[11px] text-[var(--muted-text)] leading-tight">When a command ends or Claude Code / Codex finishes a response in an inactive tab</span>
+                </div>
+                <div class="flex items-center justify-end gap-3 shrink-0">
+                  <label class="inline-flex items-center cursor-pointer">
+                    <input type="checkbox" class="sr-only peer" id="set-notify-finish" role="switch">
+                    <div
+                      class="relative w-9 h-5 bg-white/10 rounded-full peer-focus:outline-none peer-focus:ring-4 peer-focus:ring-[color-mix(in_srgb,var(--accent)_40%,transparent)] peer peer-checked:after:translate-x-full rtl:peer-checked:after:-translate-x-full after:content-[''] after:absolute after:top-[2px] after:start-[2px] after:bg-white after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-[var(--accent)]">
+                    </div>
+                  </label>
+                </div>
+              </div>
+              <div
+                data-setting class="settings-row flex items-center justify-between px-3 py-2.5 gap-4 hover:bg-white/[0.01]">
+                <div class="flex flex-col gap-1">
+                  <label for="set-notify-sound" class="settings-row-title text-[12.5px] font-medium text-[var(--fg)]">Notification sound</label>
+                  <span class="settings-row-desc text-[11px] text-[var(--muted-text)] leading-tight">Play a chime for agent questions and finish notifications</span>
+                </div>
+                <div class="flex items-center justify-end gap-3 shrink-0">
+                  <label class="inline-flex items-center cursor-pointer">
+                    <input type="checkbox" class="sr-only peer" id="set-notify-sound" role="switch">
+                    <div
+                      class="relative w-9 h-5 bg-white/10 rounded-full peer-focus:outline-none peer-focus:ring-4 peer-focus:ring-[color-mix(in_srgb,var(--accent)_40%,transparent)] peer peer-checked:after:translate-x-full rtl:peer-checked:after:-translate-x-full after:content-[''] after:absolute after:top-[2px] after:start-[2px] after:bg-white after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-[var(--accent)]">
+                    </div>
+                  </label>
+                </div>
+              </div>
+            </div>
+
+            <div class="settings-section-label mt-4 mb-1.5 ml-1">Browser &amp; links</div>
+            <div
+              class="settings-card bg-[color-mix(in_srgb,var(--bg)_70%,rgba(255,255,255,0.02))] border border-[var(--border)] mb-3 flex flex-col">
+              <div
+                data-setting class="settings-row flex items-center justify-between px-3 py-2.5 gap-4 hover:bg-white/[0.01]">
+                <div class="flex flex-col gap-1">
+                  <span class="settings-row-title text-[12.5px] font-medium text-[var(--fg)]">Open terminal links in</span>
+                  <span class="settings-row-desc text-[11px] text-[var(--muted-text)] leading-tight">Where web links from a terminal open on Ctrl+click. Ctrl+Shift+click uses the other option</span>
+                </div>
+                <div class="flex items-center justify-end gap-3 shrink-0">
+                  <select id="set-link-target" class="native-select-hidden">
+                    <option value="tab">Browser tab</option>
+                    <option value="external">System browser</option>
+                  </select>
+                  <div class="custom-dropdown" data-for="set-link-target"></div>
+                </div>
+              </div>
+              <div data-setting class="settings-row flex items-center justify-between px-3 py-2.5 gap-4 hover:bg-white/[0.01]">
+                <div class="flex flex-col gap-1">
+                  <span class="settings-row-title text-[12.5px] font-medium text-[var(--fg)]">Search engine</span>
+                  <span class="settings-row-desc text-[11px] text-[var(--muted-text)] leading-tight">Used when typing search queries in browser tabs</span>
+                </div>
+                <div class="flex items-center justify-end gap-3 shrink-0">
+                  <select id="set-search-engine" class="native-select-hidden">
+                    <option value="google">Google</option>
+                    <option value="duckduckgo">DuckDuckGo</option>
+                    <option value="brave">Brave</option>
+                    <option value="startpage">Startpage</option>
+                    <option value="custom">Custom</option>
+                  </select>
+                  <div class="custom-dropdown" data-for="set-search-engine"></div>
+                </div>
+              </div>
+              <div id="set-custom-search-row"
+                data-setting="custom search engine" class="settings-row hidden items-center justify-between px-3 py-2.5 gap-4 hover:bg-white/[0.01]">
+                <div class="flex flex-col gap-1">
+                  <span class="settings-row-title text-[12.5px] font-medium text-[var(--fg)]">Custom search URL</span>
+                  <span class="settings-row-desc text-[11px] text-[var(--muted-text)] leading-tight">Use %s as the search query placeholder</span>
+                </div>
+                <div class="flex items-center justify-end gap-3 shrink-0">
+                  <input type="text" id="set-custom-search-url" aria-label="Custom search URL" spellcheck="false" autocomplete="off"
+                    placeholder="https://example.com/search?q=%s"
+                    class="bg-black/20 border border-[var(--border)] rounded text-[var(--fg)] px-2.5 py-1.5 text-[12px] w-[260px] text-left transition-all duration-200 font-inherit placeholder:text-[var(--dim-text)] focus:border-[var(--accent)] focus:bg-black/30 focus:shadow-[0_0_0_2px_color-mix(in_srgb,var(--accent)_20%,transparent)] focus:outline-none">
+                </div>
+              </div>
+            </div>
+          </div>
+          <!-- Appearance -->
+          <div class="settings-section select-none" data-cat="appearance">
+            <section data-setting="dark mode light mode system theme" class="scheme-gallery" aria-labelledby="scheme-gallery-title">
+              <h3 id="scheme-gallery-title">Color scheme</h3>
+              <div class="scheme-card-grid" role="group" aria-label="Color scheme">
+                <button type="button" class="scheme-choice" data-scheme="system" aria-pressed="false"><span class="scheme-preview scheme-preview-system" aria-hidden="true"><span class="scheme-preview-nav"><i></i><i></i><i></i></span><span class="scheme-preview-main"><i></i><i></i><i></i><span class="scheme-preview-input"></span></span></span><span>System</span></button>
+                <button type="button" class="scheme-choice" data-scheme="light" aria-pressed="false"><span class="scheme-preview scheme-preview-light" aria-hidden="true"><span class="scheme-preview-nav"><i></i><i></i><i></i></span><span class="scheme-preview-main"><i></i><i></i><i></i><span class="scheme-preview-input"></span></span></span><span>Light</span></button>
+                <button type="button" class="scheme-choice" data-scheme="dark" aria-pressed="true"><span class="scheme-preview scheme-preview-dark" aria-hidden="true"><span class="scheme-preview-nav"><i></i><i></i><i></i></span><span class="scheme-preview-main"><i></i><i></i><i></i><span class="scheme-preview-input"></span></span></span><span>Dark</span></button>
+              </div>
+            </section>
+            <section data-setting="color palette import theme" class="theme-gallery" aria-labelledby="theme-gallery-title">
+              <div class="theme-gallery-header">
+                <h3 id="theme-gallery-title">Themes</h3>
+                <div class="theme-gallery-actions">
+                  <button type="button" id="theme-gallery-import"><i class="ph ph-plus" aria-hidden="true"></i>Import theme</button>
+                </div>
+              </div>
+              <p class="theme-gallery-description">Choose a palette for your workspace and terminals.</p>
+              <input type="file" id="theme-import-input" accept=".json,application/json" hidden>
+              <p id="theme-import-status" class="theme-import-status" role="status" aria-live="polite" hidden></p>
+              <select id="set-theme" hidden aria-label="Theme"></select>
+              <div id="theme-card-grid" class="theme-card-grid" role="group" aria-label="Available themes"></div>
+            </section>
+            <div class="settings-section-label mt-4 mb-1.5 ml-1">Interface</div>
+            <div class="settings-card bg-[color-mix(in_srgb,var(--bg)_70%,rgba(255,255,255,0.02))] border border-[var(--border)] mb-3 flex flex-col">
+              <div data-setting class="settings-row flex items-center justify-between px-3 py-2.5 gap-4 hover:bg-white/[0.01]">
+                <div class="flex flex-col gap-1">
+                  <label for="set-animations" class="settings-row-title text-[12.5px] font-medium text-[var(--fg)]">Animations</label>
+                  <span id="animations-description" class="settings-row-desc text-[11px] text-[var(--muted-text)] leading-tight">Fade and scale modals, fade menus, and slide drawers. Respects reduced motion; off automatically on low-power machines</span>
+                </div>
+                <div class="flex items-center justify-end gap-3 shrink-0">
+                  <label class="inline-flex items-center cursor-pointer">
+                    <input type="checkbox" class="sr-only peer" id="set-animations" role="switch" aria-describedby="animations-description" aria-label="Animations" checked>
+                    <div class="relative w-9 h-5 bg-white/10 rounded-full peer-focus:outline-none peer-focus:ring-4 peer-focus:ring-[color-mix(in_srgb,var(--accent)_40%,transparent)] peer peer-checked:after:translate-x-full after:content-[''] after:absolute after:top-[2px] after:start-[2px] after:bg-white after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-[var(--accent)]"></div>
+                  </label>
+                </div>
+              </div>
+              <div data-setting class="settings-row flex items-center justify-between px-3 py-2.5 gap-4 hover:bg-white/[0.01]">
+                <div class="flex flex-col gap-1">
+                  <label for="set-lowmem" class="settings-row-title text-[12.5px] font-medium text-[var(--fg)]">Low-memory mode</label>
+                  <span id="lowmem-description" class="settings-row-desc text-[11px] text-[var(--muted-text)] leading-tight">Canvas terminal rendering and no GPU acceleration. Lowest RAM on weak machines; browser-tab WebGL and hardware video fall back to software. Restart to apply the GPU part</span>
+                </div>
+                <div class="flex items-center justify-end gap-3 shrink-0">
+                  <label class="inline-flex items-center cursor-pointer">
+                    <input type="checkbox" class="sr-only peer" id="set-lowmem" role="switch" aria-describedby="lowmem-description" aria-label="Low-memory mode">
+                    <div class="relative w-9 h-5 bg-white/10 rounded-full peer-focus:outline-none peer-focus:ring-4 peer-focus:ring-[color-mix(in_srgb,var(--accent)_40%,transparent)] peer peer-checked:after:translate-x-full after:content-[''] after:absolute after:top-[2px] after:start-[2px] after:bg-white after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-[var(--accent)]"></div>
+                  </label>
+                </div>
+              </div>
+              <div
+                data-setting class="settings-row flex items-center justify-between px-3 py-2.5 gap-4 hover:bg-white/[0.01]">
+                <div class="flex flex-col gap-1">
+                  <span class="settings-row-title text-[12.5px] font-medium text-[var(--fg)]">Sidebar style</span>
+                  <span class="settings-row-desc text-[11px] text-[var(--muted-text)] leading-tight">How the workspaces sidebar is shown</span>
+                </div>
+                <div class="flex items-center justify-end gap-3 shrink-0">
+                  <select id="set-sidebar-mode" class="native-select-hidden">
+                    <option value="normal">Default</option>
+                    <option value="hover">Expand on hover</option>
+                    <option value="hidden">Hidden (toggle button)</option>
+                  </select>
+                  <div class="custom-dropdown" data-for="set-sidebar-mode"></div>
+                </div>
+              </div>
+              <div data-setting class="settings-row flex items-center justify-between px-3 py-2.5 gap-4 hover:bg-white/[0.01]">
+                <div class="flex flex-col gap-1">
+                  <label for="set-wsprocs" class="settings-row-title text-[12.5px] font-medium text-[var(--fg)]">Workspace process details</label>
+                  <span class="settings-row-desc text-[11px] text-[var(--muted-text)] leading-tight">Show running processes under each workspace button</span>
+                </div>
+                <div class="flex items-center justify-end gap-3 shrink-0">
+                  <label class="inline-flex items-center cursor-pointer">
+                    <input type="checkbox" class="sr-only peer" id="set-wsprocs" role="switch">
+                    <div
+                      class="relative w-9 h-5 bg-white/10 rounded-full peer-focus:outline-none peer-focus:ring-4 peer-focus:ring-[color-mix(in_srgb,var(--accent)_40%,transparent)] peer peer-checked:after:translate-x-full rtl:peer-checked:after:-translate-x-full after:content-[''] after:absolute after:top-[2px] after:start-[2px] after:bg-white after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-[var(--accent)]">
+                    </div>
+                  </label>
+                </div>
+              </div>
+            </div>
+            <div class="settings-section-label mt-4 mb-1.5 ml-1">Typography</div>
+            <div
+              class="settings-card bg-[color-mix(in_srgb,var(--bg)_70%,rgba(255,255,255,0.02))] border border-[var(--border)] mb-3 flex flex-col">
+              <div data-setting="font preview" class="font-preview-row">
+                <pre id="font-preview" aria-label="Font preview"><span class="fp-dim">~/projects/terminalvibe</span> <span class="fp-accent">main</span> $ npm run dev
+<span class="fp-ok">✓</span> ready in 412ms  →  http://localhost:6969
+The quick brown fox jumps over the lazy dog
+0O 1lI {} [] () =&gt; != === -&gt; &lt;= &gt;=</pre>
+              </div>
+              <div
+                data-setting class="settings-row flex items-center justify-between px-3 py-2.5 gap-4 hover:bg-white/[0.01]">
+                <div class="flex flex-col gap-1">
+                  <span class="settings-row-title text-[12.5px] font-medium text-[var(--fg)]">Font family</span>
+                  <span class="settings-row-desc text-[11px] text-[var(--muted-text)] leading-tight">Preset, imported, or custom CSS stack</span>
+                </div>
+                <div class="flex items-center justify-end gap-3 shrink-0">
+                  <select id="set-fontpreset" class="native-select-hidden"></select>
+                  <div class="custom-dropdown" data-for="set-fontpreset"></div>
+                </div>
+              </div>
+              <div id="fontfamily-custom-row"
+                data-setting="custom typeface" class="settings-row hidden items-center justify-between px-3 py-2.5 gap-4 hover:bg-white/[0.01]">
+                <div class="flex flex-col gap-1">
+                  <span class="settings-row-title text-[12.5px] font-medium text-[var(--fg)]">Custom CSS font-family</span>
+                </div>
+                <div class="flex items-center justify-end gap-3 shrink-0">
+                  <input type="text" id="set-fontfamily" aria-label="Terminal font family" spellcheck="false" autocomplete="off"
+                    placeholder="'JetBrains Mono', monospace"
+                    class="bg-black/20 border border-[var(--border)] rounded text-[var(--fg)] px-2.5 py-1.5 text-[12px] w-[200px] text-left transition-all duration-200 font-inherit placeholder:text-[var(--dim-text)] focus:border-[var(--accent)] focus:bg-black/30 focus:shadow-[0_0_0_2px_color-mix(in_srgb,var(--accent)_20%,transparent)] focus:outline-none">
+                </div>
+              </div>
+              <div
+                data-setting class="settings-row flex items-center justify-between px-3 py-2.5 gap-4 hover:bg-white/[0.01]">
+                <div class="flex flex-col gap-1">
+                  <span class="settings-row-title text-[12.5px] font-medium text-[var(--fg)]">Import font</span>
+                  <span class="settings-row-desc text-[11px] text-[var(--muted-text)] leading-tight">TTF, OTF, WOFF or WOFF2 files</span>
+                </div>
+                <div class="flex items-center justify-end gap-3 shrink-0">
+                  <button type="button" id="font-import-btn" class="theme-action-btn">Import</button>
+                  <input type="file" id="font-import-input"
+                    accept=".ttf,.otf,.woff,.woff2,font/ttf,font/otf,font/woff,font/woff2,application/font-woff2"
+                    multiple class="hidden">
+                </div>
+              </div>
+              <div id="custom-fonts-list" class="px-3 py-2 flex flex-col gap-1.5"></div>
+              <div
+                data-setting class="settings-row flex items-center justify-between px-3 py-2.5 gap-4 hover:bg-white/[0.01]">
+                <div class="flex flex-col gap-1">
+                  <span class="settings-row-title text-[12.5px] font-medium text-[var(--fg)]">Font size</span>
+                </div>
+                <div class="flex items-center justify-end gap-3 shrink-0">
+                  <input type="range" id="set-fontsize" min="8" max="32" step="1" class="slider">
+                  <span
+                    class="settings-value bg-black/20 px-2 py-1 rounded text-[11px] min-w-[38px] text-center tabular-nums text-[var(--muted-text)]"
+                    id="set-fontsize-val"></span>
+                </div>
+              </div>
+              <div data-setting class="settings-row flex items-center justify-between px-3 py-2.5 gap-4 hover:bg-white/[0.01]">
+                <div class="flex flex-col gap-1">
+                  <span class="settings-row-title text-[12.5px] font-medium text-[var(--fg)]">Line height</span>
+                </div>
+                <div class="flex items-center justify-end gap-3 shrink-0">
+                  <input type="range" id="set-lineheight" min="1.0" max="2.0" step="0.05" class="slider">
+                  <span
+                    class="settings-value bg-black/20 px-2 py-1 rounded text-[11px] min-w-[38px] text-center tabular-nums text-[var(--muted-text)]"
+                    id="set-lineheight-val"></span>
+                </div>
+              </div>
+            </div>
+            <div class="settings-section-label mt-4 mb-1.5 ml-1">Background image</div>
+            <div
+              class="settings-card bg-[color-mix(in_srgb,var(--bg)_70%,rgba(255,255,255,0.02))] border border-[var(--border)] mb-3 flex flex-col">
+              <div data-setting="wallpaper opacity transparency" class="settings-row flex items-start justify-between px-3 py-2.5 gap-4 hover:bg-white/[0.01]">
+                <div class="flex flex-col gap-1">
+                  <span class="settings-row-title text-[12.5px] font-medium text-[var(--fg)]">Background image mode</span>
+                  <span class="settings-row-desc text-[11px] text-[var(--muted-text)] leading-tight">Show an image per tab, per workspace, or globally</span>
+                </div>
+                <div class="flex flex-col items-end gap-2.5 shrink-0">
+                  <div class="flex items-center gap-3">
+                    <span id="bg-per-tab-note" style="display:none"
+                      class="bg-black/20 px-2 py-1 rounded text-[10.5px] leading-tight text-[var(--muted-text)] whitespace-nowrap">Right-click
+                      a terminal to set its background image</span>
+                    <select id="set-bg-mode" class="native-select-hidden">
+                      <option value="none">Disabled</option>
+                      <option value="per-tab">Per tab</option>
+                      <option value="per-workspace">Per workspace</option>
+                      <option value="global">Global window</option>
+                    </select>
+                    <div class="custom-dropdown" data-for="set-bg-mode"></div>
+                  </div>
+                  <div id="bg-image-controls" style="display:none" class="flex items-center justify-end gap-3">
+                    <div class="flex items-center gap-2">
+                      <input type="range" id="set-bg-opacity" min="0" max="100" step="1" value="85" class="slider">
+                      <span
+                        class="settings-value bg-black/20 px-2 py-1 rounded text-[11px] min-w-[38px] text-center tabular-nums text-[var(--muted-text)]"
+                        id="set-bg-opacity-val"></span>
+                    </div>
+                    <div id="set-bg-image-area" class="bg-upload-area compact" style="display:none">
+                      <svg class="bg-upload-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                        stroke-width="2">
+                        <rect x="3" y="3" width="18" height="18" rx="2" />
+                        <circle cx="8.5" cy="8.5" r="1.5" />
+                        <polyline points="21 15 16 10 5 21" />
+                      </svg>
+                      <span class="bg-upload-text">Select image</span>
+                      <img class="bg-upload-preview" alt="">
+                      <button type="button" class="bg-clear-btn" id="bg-image-clear" title="Remove image" aria-label="Remove image"><i class="ph ph-x"></i></button>
+                      <input type="file" id="set-bg-image-input" accept="image/*" class="hidden">
+                    </div>
+                  </div>
+                </div>
+              </div>
+              <div data-setting="chat thread ui wallpaper opacity transparency background image" class="settings-row flex items-center justify-between px-3 py-2.5 gap-4 hover:bg-white/[0.01]">
+                <div class="flex flex-col gap-1">
+                  <span class="settings-row-title text-[12.5px] font-medium text-[var(--fg)]">Chat background image</span>
+                  <span class="settings-row-desc text-[11px] text-[var(--muted-text)] leading-tight">Show a background image behind chat threads</span>
+                </div>
+                <div class="flex items-center justify-end gap-3 shrink-0">
+                  <div id="chat-bg-opacity-wrap" style="display:none" class="flex items-center gap-2">
+                    <input type="range" id="set-chat-bg-opacity" min="0" max="100" step="1" value="85" class="slider" aria-label="Chat background opacity">
+                    <span
+                      class="settings-value bg-black/20 px-2 py-1 rounded text-[11px] min-w-[38px] text-center tabular-nums text-[var(--muted-text)]"
+                      id="set-chat-bg-opacity-val"></span>
+                  </div>
+                  <div id="set-chat-bg-image-area" class="bg-upload-area compact" role="button" tabindex="0" aria-label="Select chat background image">
+                    <svg class="bg-upload-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                      stroke-width="2" aria-hidden="true">
+                      <rect x="3" y="3" width="18" height="18" rx="2" />
+                      <circle cx="8.5" cy="8.5" r="1.5" />
+                      <polyline points="21 15 16 10 5 21" />
+                    </svg>
+                    <span class="bg-upload-text">Select image</span>
+                    <img class="bg-upload-preview" alt="">
+                    <button type="button" class="bg-clear-btn" id="chat-bg-image-clear" title="Remove image" aria-label="Remove chat background image"><i class="ph ph-x"></i></button>
+                    <input type="file" id="set-chat-bg-image-input" accept="image/*" class="hidden">
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+          <!-- Terminal -->
+          <div class="settings-section select-none" data-cat="terminal">
+            <div class="settings-section-label mt-0 mb-1.5 ml-1">Shell &amp; startup</div>
+            <div
+              class="settings-card bg-[color-mix(in_srgb,var(--bg)_70%,rgba(255,255,255,0.02))] border border-[var(--border)] mb-3 flex flex-col">
+              <div id="set-default-shell-row"
+                data-setting="bash zsh fish" class="settings-row flex items-center justify-between px-3 py-2.5 gap-4 hover:bg-white/[0.01]">
+                <div class="flex flex-col gap-1">
+                  <span class="settings-row-title text-[12.5px] font-medium text-[var(--fg)]">Default shell</span>
+                  <span class="settings-row-desc text-[11px] text-[var(--muted-text)] leading-tight">Shell used by new terminal tabs</span>
+                </div>
+                <div class="flex items-center justify-end gap-3 shrink-0">
+                  <select id="set-default-shell" class="native-select-hidden"></select>
+                  <div class="custom-dropdown" data-for="set-default-shell"></div>
+                </div>
+              </div>
+              <div
+                data-setting class="settings-row flex items-center justify-between px-3 py-2.5 gap-4 hover:bg-white/[0.01]">
+                <div class="flex flex-col gap-1">
+                  <span class="settings-row-title text-[12.5px] font-medium text-[var(--fg)]">Default folder</span>
+                  <span class="settings-row-desc text-[11px] text-[var(--muted-text)] leading-tight">Working directory for new terminals (leave empty to follow current directory)</span>
+                </div>
+                <div class="flex items-center justify-end gap-2 shrink-0">
+                  <input type="text" id="set-default-path" aria-label="Default path" spellcheck="false" autocomplete="off" placeholder="e.g. ~ or /home/projects"
+                    class="bg-black/20 border border-[var(--border)] rounded text-[var(--fg)] px-2.5 py-1.5 text-[12px] w-[210px] text-left transition-all duration-200 font-inherit placeholder:text-[var(--dim-text)] focus:border-[var(--accent)] focus:bg-black/30 focus:shadow-[0_0_0_2px_color-mix(in_srgb,var(--accent)_20%,transparent)] focus:outline-none">
+                  <button type="button" id="set-default-path-browse" class="theme-action-btn !py-1.5 !px-2.5 !text-[12px] flex items-center gap-1.5" title="Browse folder">
+                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path></svg>
+                    <span>Browse</span>
+                  </button>
+                </div>
+              </div>
+              <div data-setting class="settings-row flex items-center justify-between px-3 py-2.5 gap-4 hover:bg-white/[0.01]">
+                <div class="flex flex-col gap-1">
+                  <span class="settings-row-title text-[12.5px] font-medium text-[var(--fg)]">Scrollback lines</span>
+                  <span class="settings-row-desc text-[11px] text-[var(--muted-text)] leading-tight">Number of output lines kept in memory</span>
+                </div>
+                <div class="flex items-center justify-end gap-3 shrink-0">
+                  <input type="range" id="set-scrollback" min="1000" max="100000" step="1000" class="slider">
+                  <span
+                    class="settings-value bg-black/20 px-2 py-1 rounded text-[11px] min-w-[38px] text-center tabular-nums text-[var(--muted-text)]"
+                    id="set-scrollback-val"></span>
+                </div>
+              </div>
+            </div>
+            <div class="settings-section-label mt-4 mb-1.5 ml-1">Cursor</div>
+            <div
+              class="settings-card bg-[color-mix(in_srgb,var(--bg)_70%,rgba(255,255,255,0.02))] border border-[var(--border)] mb-3 flex flex-col">
+              <div
+                data-setting class="settings-row flex items-center justify-between px-3 py-2.5 gap-4 hover:bg-white/[0.01]">
+                <div class="flex flex-col gap-1">
+                  <span class="settings-row-title text-[12.5px] font-medium text-[var(--fg)]">Cursor style</span>
+                </div>
+                <div class="flex items-center justify-end gap-3 shrink-0">
+                  <select id="set-cursor" class="native-select-hidden">
+                    <option value="block">Block</option>
+                    <option value="underline">Underline</option>
+                    <option value="bar">Bar</option>
+                  </select>
+                  <div class="custom-dropdown" data-for="set-cursor"></div>
+                </div>
+              </div>
+              <div data-setting class="settings-row flex items-center justify-between px-3 py-2.5 gap-4 hover:bg-white/[0.01]">
+                <div class="flex flex-col gap-1">
+                  <label for="set-cursorblink" class="settings-row-title text-[12.5px] font-medium text-[var(--fg)]">Cursor blink</label>
+                </div>
+                <div class="flex items-center justify-end gap-3 shrink-0">
+                  <label class="inline-flex items-center cursor-pointer">
+                    <input type="checkbox" class="sr-only peer" id="set-cursorblink" role="switch">
+                    <div
+                      class="relative w-9 h-5 bg-white/10 rounded-full peer-focus:outline-none peer-focus:ring-4 peer-focus:ring-[color-mix(in_srgb,var(--accent)_40%,transparent)] peer peer-checked:after:translate-x-full rtl:peer-checked:after:-translate-x-full after:content-[''] after:absolute after:top-[2px] after:start-[2px] after:bg-white after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-[var(--accent)]">
+                    </div>
+                  </label>
+                </div>
+              </div>
+            </div>
+            <div id="ssh-hosts-section" hidden>
+              <div data-setting="ssh hosts remote server phone tmux" class="settings-section-label mt-4 mb-1.5 ml-1">SSH hosts</div>
+              <div class="ssh-hosts-card">
+                <div id="ssh-hosts-list"></div>
+                <form id="ssh-host-form" class="ssh-host-form" autocomplete="off">
+                  <input type="text" id="ssh-host-name" placeholder="Name, e.g. phone" spellcheck="false" aria-label="Name" required>
+                  <input type="text" id="ssh-host-address" placeholder="user@192.168.1.10" spellcheck="false" aria-label="Host" required>
+                  <input type="text" id="ssh-host-port" value="22" placeholder="22" inputmode="numeric" spellcheck="false" aria-label="Port" title="Port">
+                  <div class="ssh-host-form-actions">
+                    <button type="button" id="ssh-host-cancel" class="theme-action-btn" hidden>Cancel</button>
+                    <button type="submit" id="ssh-host-submit" class="theme-action-btn ssh-host-add">Add host</button>
+                  </div>
+                </form>
+                <div id="ssh-host-error" class="ssh-host-error" role="alert" hidden></div>
+                <div class="ssh-hosts-hint">Saved to <code>~/.ssh/config</code>. Open one from the tab bar's right-click menu.</div>
+              </div>
+            </div>
+          </div>
+          <!-- Shortcuts -->
+          <div class="settings-section select-none" data-cat="shortcuts">
+            <div class="settings-section-label mt-0 mb-1.5 ml-1">Keyboard shortcuts</div>
+            <div
+              class="settings-card bg-[color-mix(in_srgb,var(--bg)_70%,rgba(255,255,255,0.02))] border border-[var(--border)] mb-3 flex flex-col px-4 py-2.5">
+              <div class="shortcuts-search-box relative mb-2">
+                <input type="text" id="shortcuts-search" aria-label="Search keyboard shortcuts" placeholder="Search shortcuts…" spellcheck="false"
+                  autocomplete="off">
+                <i class="ph ph-magnifying-glass"></i>
+              </div>
+              <div class="settings-shortcuts" id="shortcuts-list"></div>
+              <div class="flex justify-end mt-2 pt-2 border-t border-[var(--border)]">
+                <span
+                  class="shortcuts-reset text-[11px] cursor-pointer text-[#e55] transition-colors duration-150 hover:text-[#f77] hover:underline"
+                  data-setting="restore keyboard shortcuts" id="shortcuts-reset">Reset to defaults</span>
+              </div>
+            </div>
+          </div>
+          <!-- Threads -->
+          <div class="settings-section select-none" data-cat="threads">
+            <div class="settings-section-label mt-0 mb-1.5 ml-1">Sidebar</div>
+            <div
+              class="settings-card bg-[color-mix(in_srgb,var(--bg)_70%,rgba(255,255,255,0.02))] border border-[var(--border)] mb-3 flex flex-col">
+              <div data-setting class="settings-row flex items-center justify-between px-3 py-2.5 gap-4 hover:bg-white/[0.01]">
+                <div class="flex flex-col gap-1">
+                  <label for="set-threads-place" class="settings-row-title text-[12.5px] font-medium text-[var(--fg)]">Threads position</label>
+                  <span class="settings-row-desc text-[11px] text-[var(--muted-text)] leading-tight">Show threads in their own sidebar (right or left) or under the workspaces</span>
+                </div>
+                <div class="flex items-center justify-end gap-3 shrink-0">
+                  <select id="set-threads-place" class="native-select-hidden">
+                    <option value="right">Right sidebar</option>
+                    <option value="swap">Left sidebar (workspaces on the right)</option>
+                    <option value="left">Under the workspaces</option>
+                  </select>
+                  <div class="custom-dropdown" data-for="set-threads-place"></div>
+                </div>
+              </div>
+              <div data-setting class="settings-row flex items-center justify-between px-3 py-2.5 gap-4 hover:bg-white/[0.01]">
+                <div class="flex flex-col gap-1">
+                  <label for="set-thread-layout" class="settings-row-title text-[12.5px] font-medium text-[var(--fg)]">Thread arrangement</label>
+                  <span class="settings-row-desc text-[11px] text-[var(--muted-text)] leading-tight">Choose how threads are grouped in the sidebar</span>
+                </div>
+                <div class="flex items-center justify-end gap-3 shrink-0">
+                  <select id="set-thread-layout" class="native-select-hidden">
+                    <option value="status">By Status</option>
+                    <option value="project">By Project</option>
+                  </select>
+                  <div class="custom-dropdown" data-for="set-thread-layout"></div>
+                </div>
+              </div>
+            </div>
+            <div class="settings-section-label mt-4 mb-1.5 ml-1">New threads</div>
+            <div
+              class="settings-card bg-[color-mix(in_srgb,var(--bg)_70%,rgba(255,255,255,0.02))] border border-[var(--border)] mb-3 flex flex-col">
+              <div
+                data-setting class="settings-row flex items-center justify-between px-3 py-2.5 gap-4 hover:bg-white/[0.01]">
+                <div class="flex flex-col gap-1">
+                  <span class="settings-row-title text-[12.5px] font-medium text-[var(--fg)]">Default agent</span>
+                  <span class="settings-row-desc text-[11px] text-[var(--muted-text)] leading-tight">The agent a new thread starts with. It can still be changed in the thread's model picker</span>
+                </div>
+                <div class="flex items-center justify-end gap-3 shrink-0">
+                  <select id="set-thread-harness" class="native-select-hidden">
+                    <option value="">Last used</option>
+                  </select>
+                  <div class="custom-dropdown" data-for="set-thread-harness"></div>
+                </div>
+              </div>
+              <div
+                data-setting class="settings-row flex items-center justify-between px-3 py-2.5 gap-4 hover:bg-white/[0.01]">
+                <div class="flex flex-col gap-1">
+                  <span class="settings-row-title text-[12.5px] font-medium text-[var(--fg)]">Default folder</span>
+                  <span class="settings-row-desc text-[11px] text-[var(--muted-text)] leading-tight">Where a new thread's agent works. No project gives each thread its own scratch folder</span>
+                </div>
+                <div class="flex items-center justify-end gap-3 shrink-0">
+                  <select id="set-thread-folder" class="native-select-hidden">
+                    <option value="scratch">No project</option>
+                    <option value="workspace">Workspace folder</option>
+                  </select>
+                  <div class="custom-dropdown" data-for="set-thread-folder"></div>
+                </div>
+              </div>
+              <div data-setting class="settings-row flex items-center justify-between px-3 py-2.5 gap-4 hover:bg-white/[0.01]">
+                <div class="flex flex-col gap-1">
+                  <span class="settings-row-title text-[12.5px] font-medium text-[var(--fg)]">Title generator</span>
+                  <span class="settings-row-desc text-[11px] text-[var(--muted-text)] leading-tight">Writes a short title from a thread's first message. Off keeps the first line</span>
+                </div>
+                <div class="flex items-center justify-end gap-3 shrink-0">
+                  <select id="set-thread-titles" class="native-select-hidden" data-search>
+                    <option value="agent">The thread's agent</option>
+                    <option value="off">Off</option>
+                  </select>
+                  <div class="custom-dropdown" data-for="set-thread-titles"></div>
+                </div>
+              </div>
+            </div>
+            <div class="settings-section-label mt-4 mb-1.5 ml-1">Side chats</div>
+            <div
+              class="settings-card bg-[color-mix(in_srgb,var(--bg)_70%,rgba(255,255,255,0.02))] border border-[var(--border)] mb-3 flex flex-col">
+              <div
+                data-setting class="settings-row flex items-center justify-between px-3 py-2.5 gap-4 hover:bg-white/[0.01]">
+                <div class="flex flex-col gap-1">
+                  <span class="settings-row-title text-[12.5px] font-medium text-[var(--fg)]">Side chat model</span>
+                  <span class="settings-row-desc text-[11px] text-[var(--muted-text)] leading-tight">The model a new side chat (/btw) starts with. Another agent than the thread's gets its history to read</span>
+                </div>
+                <div class="flex items-center justify-end gap-3 shrink-0">
+                  <select id="set-thread-side-model" class="native-select-hidden">
+                    <option value="">Same as thread</option>
+                  </select>
+                  <div class="custom-dropdown" data-for="set-thread-side-model"></div>
+                </div>
+              </div>
+              <div
+                data-setting class="settings-row flex items-center justify-between px-3 py-2.5 gap-4 hover:bg-white/[0.01]">
+                <div class="flex flex-col gap-1">
+                  <span class="settings-row-title text-[12.5px] font-medium text-[var(--fg)]">Side chat effort</span>
+                  <span class="settings-row-desc text-[11px] text-[var(--muted-text)] leading-tight">Reasoning effort for a new side chat. A model without that level uses its default</span>
+                </div>
+                <div class="flex items-center justify-end gap-3 shrink-0">
+                  <select id="set-thread-side-effort" class="native-select-hidden">
+                    <option value="">Same as thread</option>
+                    <option value="low">Low</option>
+                    <option value="medium">Medium</option>
+                    <option value="high">High</option>
+                    <option value="xhigh">Extra High</option>
+                    <option value="max">Max</option>
+                  </select>
+                  <div class="custom-dropdown" data-for="set-thread-side-effort"></div>
+                </div>
+              </div>
+            </div>
+            <div class="settings-section-label mt-4 mb-1.5 ml-1">Composer &amp; usage</div>
+            <div
+              class="settings-card bg-[color-mix(in_srgb,var(--bg)_70%,rgba(255,255,255,0.02))] border border-[var(--border)] mb-3 flex flex-col">
+              <div
+                data-setting class="settings-row flex items-center justify-between px-3 py-2.5 gap-4 hover:bg-white/[0.01]">
+                <div class="flex flex-col gap-1">
+                  <span class="settings-row-title text-[12.5px] font-medium text-[var(--fg)]">Composer markdown</span>
+                  <span class="settings-row-desc text-[11px] text-[var(--muted-text)] leading-tight">Renders markdown in the message box as you type. The text sent is unchanged</span>
+                </div>
+                <div class="flex items-center justify-end gap-3 shrink-0">
+                  <select id="set-thread-markdown" class="native-select-hidden">
+                    <option value="on">Rendered</option>
+                    <option value="markers">Show markers</option>
+                    <option value="off">Plain text</option>
+                  </select>
+                  <div class="custom-dropdown" data-for="set-thread-markdown"></div>
+                </div>
+              </div>
+              <div data-setting class="settings-row flex items-center justify-between px-3 py-2.5 gap-4 hover:bg-white/[0.01]">
+                <div class="flex flex-col gap-1">
+                  <span class="settings-row-title text-[12.5px] font-medium text-[var(--fg)]" id="set-thread-dictation-label">Dictation language</span>
+                  <span class="settings-row-desc text-[11px] text-[var(--muted-text)] leading-tight">Speech-to-text for the composer's mic. Downloaded models run offline, on this device</span>
+                </div>
+                <div class="flex items-center justify-end gap-3 shrink-0">
+                  <span class="text-[12.5px] text-[var(--muted-text)]" id="set-thread-dictation-current">English (US)</span>
+                  <button type="button" id="set-thread-dictation-manage" class="theme-action-btn" aria-haspopup="dialog" aria-controls="stt-models">Manage models</button>
+                </div>
+              </div>
+              <div data-setting class="settings-row flex items-center justify-between px-3 py-2.5 gap-4 hover:bg-white/[0.01]">
+                <div class="flex flex-col gap-1">
+                  <label for="set-thread-max-messages" class="settings-row-title text-[12.5px] font-medium text-[var(--fg)]">Max visible messages</label>
+                  <span class="settings-row-desc text-[11px] text-[var(--muted-text)] leading-tight">Initial messages shown per thread. Older messages can be loaded with one click</span>
+                </div>
+                <div class="flex items-center justify-end gap-3 shrink-0">
+                  <select id="set-thread-max-messages" class="native-select-hidden">
+                    <option value="10">10 messages</option>
+                    <option value="20">20 messages</option>
+                    <option value="40">40 messages</option>
+                    <option value="80">80 messages</option>
+                    <option value="150">150 messages</option>
+                    <option value="0">All messages</option>
+                  </select>
+                  <div class="custom-dropdown" data-for="set-thread-max-messages"></div>
+                </div>
+              </div>
+              <div data-setting class="settings-row flex items-center justify-between px-3 py-2.5 gap-4 hover:bg-white/[0.01]">
+                <div class="flex flex-col gap-1">
+                  <label for="set-thread-usage" class="settings-row-title text-[12.5px] font-medium text-[var(--fg)]">Usage display</label>
+                  <span class="settings-row-desc text-[11px] text-[var(--muted-text)] leading-tight">Show remaining or consumed quota in usage limits</span>
+                </div>
+                <div class="flex items-center justify-end gap-3 shrink-0">
+                  <select id="set-thread-usage" class="native-select-hidden">
+                    <option value="consumed">Consumed</option>
+                    <option value="remaining">Remaining</option>
+                  </select>
+                  <div class="custom-dropdown" data-for="set-thread-usage"></div>
+                </div>
+              </div>
+            </div>
+          </div>
+          <!-- Providers: built by renderProvidersSettings() in app.js -->
+          <div class="settings-section" data-cat="providers">
+            <div class="prov-head">
+              <div data-setting="providers agents claude codex antigravity opencode enable binary path config folder CLAUDE_CONFIG_DIR CODEX_HOME launch arguments environment variables account" class="settings-section-label">Providers</div>
+              <button type="button" id="providers-refresh" class="prov-refresh" aria-label="Refresh provider status" title="Refresh provider status"><i class="ph ph-arrows-clockwise" aria-hidden="true"></i><span id="providers-checked"></span></button>
+            </div>
+            <div id="providers-panel"></div>
+            <p id="providers-status" class="skills-description" role="status" aria-live="polite"></p>
+          </div>
+          <div class="settings-section select-none" data-cat="skills">
+            <div class="skills-toolbar" data-setting="TerminalVibe orchestration agent splits panes skills">
+              <label class="skills-search">
+                <i class="ph ph-magnifying-glass" aria-hidden="true"></i>
+                <input id="skills-search" type="search" placeholder="Filter skills by name or description…" aria-label="Filter skills" spellcheck="false" autocomplete="off">
+              </label>
+              <div class="skills-segs" role="tablist" aria-label="Filter skills by status">
+                <button type="button" role="tab" class="skills-seg on" data-filter="all" aria-selected="true">All <span id="skills-count-all" class="skills-seg-cnt"></span></button>
+                <button type="button" role="tab" class="skills-seg" data-filter="active" aria-selected="false">Active</button>
+                <button type="button" role="tab" class="skills-seg" data-filter="disabled" aria-selected="false">Disabled</button>
+              </div>
+              <button type="button" id="skills-open-folder" class="skills-icon-btn" title="Open skills folder" aria-label="Open skills folder"><i class="ph ph-folder-open" aria-hidden="true"></i></button>
+              <button type="button" id="skills-refresh" class="skills-icon-btn" title="Refresh skills" aria-label="Refresh skills"><i class="ph ph-arrows-clockwise" aria-hidden="true"></i></button>
+            </div>
+            <div id="skills-list" aria-busy="false"></div>
+            <p id="skills-status" class="skills-status" role="status" aria-live="polite"></p>
+            <p class="skills-note"><i class="ph ph-info" aria-hidden="true"></i><span>Changes take effect in new agent sessions. Chat threads include TerminalVibe orchestration automatically.</span></p>
+          </div>
+          <!-- Advanced -->
+          <div class="settings-section select-none" data-cat="advanced">
+            <div id="mobile-pairing-section" hidden>
+              <div data-setting="phone app mobile companion pairing key token address qr scan" class="settings-section-label mt-0 mb-1.5 ml-1">Phone app</div>
+              <div class="ssh-hosts-card">
+                <div id="mobile-pairing-list"></div>
+                <div class="ssh-hosts-hint">Scan the QR code or enter the address and key in TerminalVibe mobile. Saved in <code>~/.terminalvibe/mobile.json</code>.</div>
+              </div>
+            </div>
+            <div data-setting="cli commands" class="settings-section-label mt-3 mb-1.5 ml-1">Command line</div>
+            <div
+              class="settings-card bg-[color-mix(in_srgb,var(--bg)_70%,rgba(255,255,255,0.02))] border border-[var(--border)] mb-3 flex flex-col">
+              <div class="px-3 pt-2.5">
+                <input type="text" id="cli-doc-search" aria-label="Search commands" placeholder="Search commands…" spellcheck="false"
+                  autocomplete="off"
+                  class="w-full bg-black/20 border border-[var(--border)] rounded text-[var(--fg)] px-2.5 py-1.5 text-[12px] font-inherit placeholder:text-[var(--dim-text)] focus:border-[var(--accent)] focus:bg-black/30 focus:shadow-[0_0_0_2px_color-mix(in_srgb,var(--accent)_20%,transparent)] focus:outline-none">
+              </div>
+              <pre id="cli-doc-pre"
+                class="m-0 p-3.5 text-[11.5px] leading-relaxed text-[var(--muted-text)] font-mono overflow-x-auto whitespace-pre">Usage: terminalvibe &lt;command&gt; [options]
+
+Commands:
+  new NAME [-t S] [-s v|h S] [--split-back] [--workspace NAME ...] [--profile ID] [--cwd DIR]
+  create -f FILE|- [-w NAME ...] [--profile ID] [--cwd DIR]
+  list [--profile ID]
+  close NAME [--profile ID]
+  attach NAME [--profile ID]
+
+Tab spec S = name:type:cmd_or_url
+  type: terminal (default) or browser
+  Examples:
+    "code:terminal:nvim ."
+    "web:browser:https://example.com"
+    "logs:terminal:tail -f /var/log/syslog"
+
+Options:
+  -t, --tab S              Add a tab to the current workspace
+  -s, --split v|h S        Split the current pane and add S in the new pane
+  --split-back             Move the cursor up one split level
+  --workspace NAME         Start a new workspace segment
+  -f, --file FILE          YAML file (or '-' for stdin)
+  -w, --workspace NAME     Filter to named workspace(s) from YAML
+  --profile ID             Use an existing profile instead of a temp one
+  --cwd DIR                Starting directory for all terminals
+
+Examples:
+  terminalvibe new Fullstack -t "editor:terminal:nvim ." -s v "backend:terminal:python runserver"
+  terminalvibe new Dev -t "web:browser:https://localhost:3000" -t "logs:terminal:tail -f log.txt"
+  terminalvibe create -f workspaces.yaml
+  terminalvibe list
+  terminalvibe close "My Workspace"
+  terminalvibe attach "My Workspace"</pre>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- All scripts deferred in exact dependency order so #splash parses and paints immediately on frame 0. -->
+  <script defer src="vendor/xterm/xterm.js"></script>
+  <script defer src="vendor/xterm/xterm-addon-fit.js"></script>
+  <script defer src="vendor/xterm/xterm-addon-web-links.js"></script>
+  <script defer src="vendor/xterm/xterm-addon-search.js"></script>
+  <script defer src="vendor/xterm/xterm-addon-unicode11.js"></script>
+  <script defer src="vendor/coloris.min.js"></script>
+  <script defer src="vendor/split.min.js"></script>
+  <!-- highlight.min.js, qrcode.js, git-diff-view-core.min.js, vendor/openui.min.js,
+       openui.js, xterm-addon-image.js and the xterm webgl/canvas renderers are NOT
+       loaded here: app.js fetches them on first use (chat code highlighting, OpenUI
+       blocks, diff panel, mobile pairing QR, first terminal image/renderer) so their
+       parse cost isn't paid at boot. -->
+  <script defer src="browser-snapshot.js"></script>
+  <script defer src="browser-act.js"></script>
+  <script defer src="proc-icons.js"></script>
+  <script defer src="acp-icons.js"></script>
+  <script defer src="app.js"></script>
+  <script>
+    // Boot watchdog: if app.js never executed (parse error, missing vendor
+    // asset in a packaged build), the splash screen would spin forever.
+    // Release it with an actionable message instead. Normal boots set
+    // window.__tvAppJsRan synchronously, so this never fires for them.
+    window.addEventListener('load', function () {
+      setTimeout(function () {
+        if (window.__tvAppJsRan) return;
+        console.error('[BOOT-WATCHDOG] app.js did not boot — releasing splash');
+        var s = document.getElementById('splash');
+        if (s) s.classList.add('hide');
+        var msg = document.createElement('div');
+        msg.style.cssText = 'position:fixed;inset:0;display:flex;align-items:center;justify-content:center;z-index:10001;background:var(--bg,#1e1e2e);color:var(--fg,#cdd6f4);font:13px system-ui,sans-serif;text-align:center;padding:24px;';
+        msg.textContent = 'TerminalVibe failed to start (frontend assets missing or failed to load). Open DevTools (F12) for details.';
+        document.body.appendChild(msg);
+      }, 8000);
+    });
+  </script>
+</body>
+
+</html>

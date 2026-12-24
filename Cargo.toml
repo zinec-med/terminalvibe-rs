@@ -1,0 +1,22 @@
+[workspace]
+resolver = "2"
+members = ["crates/core", "crates/app", "crates/web", "crates/ui", "crates/native"]
+default-members = ["crates/core"]
+
+[workspace.package]
+version = "0.9.0"
+edition = "2021"
+publish = false
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+
+[profile.dev]
+opt-level = 1
+
+# winit 0.30.13 with one change for X11: the keyboard in a window inside ours is still ours (see `TerminalVibe:` in event_processor.rs).
+[patch.crates-io]
+winit = { path = "vendor/winit" }

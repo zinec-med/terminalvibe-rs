@@ -1,0 +1,213 @@
+//! The other half of dictation (dictate.rs): this program once more, with no window, for as long as somebody dictates. It listens to the
+//! microphone and writes down what is said, with Vosk's own library or with Whisper (whisper.rs). What it takes in memory is given back
+//! with its end, and a speech engine that falls over takes nobody else with it.
+//!
+//! In: a line of JSON for each thing to do. Out: a line for each thing to know.
+use serde_json::{json, Value};
+use std::io::{BufRead, Write};
+use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::Arc;
+
+/// The word this program is started with for it.
+pub const WORD: &str = "listen-to-the-microphone";
+/// Every engine wants it like this: one channel, so many samples a second.
+pub const RATE: u32 = 16000;
+/// How many samples come at a time: 64 ms.
+const PART: usize = 1024;
+
+enum In { Do(Value), Sound(u64, Vec<i16>, bool), Over(u64, Option<String>) }
+fn say(n: u64, mut v: Value) { v["n"] = json!(n); let mut o = std::io::stdout().lock(); let _ = writeln!(o, "{v}").and_then(|_| o.flush()); }
+
+pub fn run() {
+    let (tx, rx) = channel();
+    let t = tx.clone(); std::thread::spawn(move || { for l in std::io::stdin().lock().lines().map_while(Result::ok) { if let Ok(v) = serde_json::from_str(&l) { let _ = t.send(In::Do(v)); } } tv_core::sys::leave(); /* an engine at work would fall over an orderly end */ });
+    Hear { tx, rx, later: Default::default(), vosk: None, whisper: None, run: None }.go();
+}
+
+enum Kind { Vosk(vosk::Rec), /** `voiced`: how many of the pieces somebody speaks in. */ Whisper { parts: Vec<f32>, quiet: f32, voiced: u32 }, Level }
+/// How loud a quiet microphone would be if it were a good one, as browsers make it: by what is spoken, never by the noise between.
+/// The engines get the sound as it is: that they understand better.
+struct Gain { by: f32, floor: f32 }
+impl Gain {
+    fn new() -> Gain { Gain { by: 1.0, floor: 0.01 } }
+    /// How loud it is now.
+    fn on(&mut self, s: &[i16]) -> f32 {
+        let r = loud(s); self.floor = if r < self.floor { r.max(0.0013) } else { self.floor * 1.002 }; if r > self.hush() { let want = (0.12 / r).clamp(1.0, 12.0); self.by += (want - self.by) * if want < self.by { 0.5 } else { 0.06 }; }
+        r * self.by
+    }
+    /// Below this nobody speaks.
+    fn hush(&self) -> f32 { self.floor * 3.0 }
+    fn speaks(&self, s: &[i16]) -> bool { loud(s) > self.hush() }
+}
+struct Run { n: u64, kind: Kind, stop: Arc<AtomicBool>, done: String, told: (String, String) }
+struct Hear { tx: Sender<In>, rx: Receiver<In>, later: std::collections::VecDeque<In>, vosk: Option<(String, vosk::Model)>, whisper: Option<crate::whisper::Whisper>, run: Option<Run> }
+fn loud(s: &[i16]) -> f32 { (s.iter().map(|v| (*v as f32 / 32768.0).powi(2)).sum::<f32>() / s.len().max(1) as f32).sqrt() }
+fn join(a: &mut String, b: &str) { let b = b.trim(); if b.is_empty() { return; } if !a.is_empty() { a.push(' '); } a.push_str(b); }
+impl Run { fn tell(&mut self, part: &str) { if self.told.0 != self.done || self.told.1 != part { self.told = (self.done.clone(), part.into()); say(self.n, json!({ "is": "text", "done": self.done, "part": part })); } } }
+
+impl Hear {
+    fn go(mut self) {
+        while let Some(i) = self.later.pop_front().or_else(|| self.rx.recv().ok()) {
+            match i {
+                In::Do(v) => match v["do"].as_str().unwrap_or("") {
+                    "start" => { self.drop_run(); let n = v["n"].as_u64().unwrap_or(0); match self.start(n, &v) { Ok(()) => {} Err((denied, e)) => { self.drop_run(); say(n, json!({ "is": "failed", "denied": denied, "error": e })); } } }
+                    "stop" if v["keep"] == true => if let Some(r) = &self.run { r.stop.store(true, SeqCst); }, "stop" => self.drop_run(), _ => {}
+                },
+                In::Sound(n, s, on) => if self.run.as_ref().is_some_and(|r| r.n == n) { self.sound(&s, on); },
+                In::Over(n, bad) => if self.run.as_ref().is_some_and(|r| r.n == n) { self.over(bad); },
+            }
+        }
+    }
+    fn drop_run(&mut self) { if let Some(r) = self.run.take() { r.stop.store(true, SeqCst); } }
+    /// Err: whether there is no microphone to be had, and why it failed.
+    fn start(&mut self, n: u64, v: &Value) -> Result<(), (bool, String)> {
+        let (name, label) = (v["name"].as_str().unwrap_or(""), v["label"].as_str().unwrap_or("")); let mut mic = mic::Mic::open().map_err(|e| (true, e))?;
+        let kind = match v["kind"].as_str().unwrap_or("") {
+            "vosk" => {
+                if self.vosk.as_ref().is_none_or(|m| m.0 != name) { self.vosk = None; self.vosk = Some((name.into(), vosk::Model::load(name).map_err(|e| (false, if e.is_empty() { format!("The {label} speech model failed to load.") } else { e }))?)); }
+                Kind::Vosk(self.vosk.as_ref().unwrap().1.listen().ok_or((false, "The speech engine failed to start.".to_owned()))?)
+            }
+            "whisper" => { if self.whisper.is_none() { self.whisper = Some(crate::whisper::Whisper::load().map_err(|e| (false, e))?); } self.whisper.as_mut().unwrap().fresh(); Kind::Whisper { parts: vec![], quiet: 0.0, voiced: 0 } }
+            _ => Kind::Level,
+        };
+        // Loading takes a while: it may not be wanted any more.
+        let mut off = false; while let Ok(i) = self.rx.try_recv() { off |= matches!(&i, In::Do(v) if v["do"] == "stop"); self.later.push_back(i); } if off { return Ok(()); }
+        let stop = Arc::new(AtomicBool::new(false)); self.run = Some(Run { n, kind, stop: stop.clone(), done: String::new(), told: Default::default() }); let tx = self.tx.clone();
+        std::thread::spawn(move || { mic.begin(); let mut b = vec![0i16; PART]; let mut gain = Gain::new(); let mut bad = None;
+            while !stop.load(SeqCst) { if let Err(e) = mic.read(&mut b) { bad = Some(e); break; } let now = gain.on(&b); say(n, json!({ "is": "level", "v": (now * 3.2).min(1.0) })); if tx.send(In::Sound(n, b.clone(), gain.speaks(&b))).is_err() { return; } }
+            drop(mic); let _ = tx.send(In::Over(n, bad)); });
+        say(n, json!({ "is": "live" })); Ok(())
+    }
+    /// `on`: somebody speaks in it.
+    fn sound(&mut self, s: &[i16], on: bool) {
+        let Some(r) = &mut self.run else { return };
+        match &mut r.kind {
+            Kind::Vosk(v) => if v.take(s) { let t = v.result(); join(&mut r.done, &t); r.tell(""); } else { let t = v.partial(); r.tell(&t); },
+            // Whisper writes down what was said between two pauses.
+            Kind::Whisper { parts, quiet, voiced } => { parts.extend(s.iter().map(|v| *v as f32 / 32768.0)); let ms = s.len() as f32 * 1000.0 / RATE as f32; *quiet = if on { 0.0 } else { *quiet + ms }; *voiced += on as u32;
+                // Of the time before the first word only its last half second is kept: from silence it makes words up.
+                if *voiced == 0 { let n = parts.len().saturating_sub(RATE as usize / 2); parts.drain(..n); return; } if *quiet >= 700.0 && parts.len() >= RATE as usize || parts.len() >= 15 * RATE as usize { self.part(); } }
+            Kind::Level => {}
+        }
+    }
+    fn part(&mut self) {
+        let (Some(r), Some(w)) = (&mut self.run, &mut self.whisper) else { return }; let Kind::Whisper { parts, quiet, voiced } = &mut r.kind else { return }; let all = std::mem::take(parts); *quiet = 0.0;
+        // Shorter is a click.
+        if std::mem::take(voiced) < 3 || all.len() < 6400 { return; } if let Ok(t) = w.write_down(&all) { join(&mut r.done, &t); r.tell(""); }
+    }
+    fn over(&mut self, bad: Option<String>) {
+        if self.run.as_ref().is_some_and(|r| matches!(r.kind, Kind::Whisper { .. })) { self.part(); } let Some(mut r) = self.run.take() else { return };
+        if let Kind::Vosk(v) = &mut r.kind { let t = v.last(); join(&mut r.done, &t); r.tell(""); } if let Some(e) = bad { say(r.n, json!({ "is": "failed", "denied": false, "error": e })); } say(r.n, json!({ "is": "end" }));
+    }
+}
+
+/// Vosk's library, by the handful of its functions this needs.
+mod vosk {
+    use libloading::Library;
+    use std::ffi::{c_char, c_int, c_void, CStr, CString};
+    use std::sync::Arc;
+    type P = *mut c_void;
+    struct Lib { model_free: unsafe extern "C" fn(P), model_new: unsafe extern "C" fn(*const c_char) -> P, rec_new: unsafe extern "C" fn(P, f32) -> P, rec_free: unsafe extern "C" fn(P), take: unsafe extern "C" fn(P, *const i16, c_int) -> c_int, result: unsafe extern "C" fn(P) -> *const c_char, partial: unsafe extern "C" fn(P) -> *const c_char, last: unsafe extern "C" fn(P) -> *const c_char, _lib: Library }
+    fn lib() -> Result<Arc<Lib>, String> {
+        static ONE: std::sync::OnceLock<Arc<Lib>> = std::sync::OnceLock::new(); if let Some(l) = ONE.get() { return Ok(l.clone()); }
+        let at = tv_core::stt::engine()?; let bad = |e: libloading::Error| format!("The speech engine failed to load: {e}");
+        // What it needs of its own lies beside it.
+        #[cfg(windows)] let l: Library = unsafe { libloading::os::windows::Library::load_with_flags(&at, libloading::os::windows::LOAD_WITH_ALTERED_SEARCH_PATH) }.map_err(bad)?.into();
+        #[cfg(not(windows))] let l = unsafe { Library::new(&at) }.map_err(bad)?;
+        macro_rules! get { ($n:literal) => { *unsafe { l.get($n) }.map_err(bad)? } }
+        let quiet: unsafe extern "C" fn(c_int) = get!(b"vosk_set_log_level\0"); unsafe { quiet(-1) };
+        let it = Arc::new(Lib { model_free: get!(b"vosk_model_free\0"), model_new: get!(b"vosk_model_new\0"), rec_new: get!(b"vosk_recognizer_new\0"), rec_free: get!(b"vosk_recognizer_free\0"), take: get!(b"vosk_recognizer_accept_waveform_s\0"), result: get!(b"vosk_recognizer_result\0"), partial: get!(b"vosk_recognizer_partial_result\0"), last: get!(b"vosk_recognizer_final_result\0"), _lib: l });
+        Ok(ONE.get_or_init(|| it).clone())
+    }
+    struct Raw(P, Arc<Lib>);
+    impl Drop for Raw { fn drop(&mut self) { unsafe { (self.1.model_free)(self.0) } } }
+    pub struct Model(Arc<Raw>);
+    pub struct Rec(P, Arc<Raw>);
+    impl Model {
+        pub fn load(name: &str) -> Result<Model, String> {
+            let l = lib()?; let (dir, name) = tv_core::stt::unpacked(name)?;
+            // It opens files by names of one byte a letter: from inside their folder there is no "é" of a user's name in them.
+            std::env::set_current_dir(&dir).map_err(|e| e.to_string())?; let n = CString::new(name).map_err(|_| String::new())?; let p = unsafe { (l.model_new)(n.as_ptr()) }; if p.is_null() { return Err(String::new()); } Ok(Model(Arc::new(Raw(p, l))))
+        }
+        pub fn listen(&self) -> Option<Rec> { let p = unsafe { (self.0.1.rec_new)(self.0.0, super::RATE as f32) }; (!p.is_null()).then(|| Rec(p, self.0.clone())) }
+    }
+    impl Rec {
+        /// True: something was said to its end.
+        pub fn take(&mut self, s: &[i16]) -> bool { unsafe { (self.1.1.take)(self.0, s.as_ptr(), s.len() as c_int) == 1 } }
+        fn read(&mut self, p: *const c_char, key: &str) -> String { if p.is_null() { return String::new(); } serde_json::from_slice::<serde_json::Value>(unsafe { CStr::from_ptr(p) }.to_bytes()).ok().and_then(|v| v[key].as_str().map(str::to_owned)).unwrap_or_default() }
+        pub fn result(&mut self) -> String { let p = unsafe { (self.1.1.result)(self.0) }; self.read(p, "text") }
+        pub fn partial(&mut self) -> String { let p = unsafe { (self.1.1.partial)(self.0) }; self.read(p, "partial") }
+        pub fn last(&mut self) -> String { let p = unsafe { (self.1.1.last)(self.0) }; self.read(p, "text") }
+    }
+    impl Drop for Rec { fn drop(&mut self) { unsafe { (self.1.1.rec_free)(self.0) } } }
+}
+
+/// Linux: the sound server's own simple way in, else ALSA. Neither is needed to start the app.
+#[cfg(not(windows))]
+mod mic {
+    use libloading::Library;
+    use std::ffi::{c_char, c_int, c_long, c_uint, c_void};
+    use std::ptr::null;
+    type P = *mut c_void;
+    #[repr(C)] struct Spec { format: c_int, rate: u32, channels: u8 }
+    #[repr(C)] struct Room { max: u32, target: u32, pre: u32, least: u32, part: u32 }
+    enum Way { Pulse { read: unsafe extern "C" fn(P, *mut c_void, usize, *mut c_int) -> c_int, flush: unsafe extern "C" fn(P, *mut c_int) -> c_int, free: unsafe extern "C" fn(P) }, Alsa { read: unsafe extern "C" fn(P, *mut c_void, usize) -> c_long, again: unsafe extern "C" fn(P, c_int, c_int) -> c_int, close: unsafe extern "C" fn(P) -> c_int } }
+    pub struct Mic { p: P, way: Way, _lib: Library }
+    unsafe impl Send for Mic {}
+    impl Mic {
+        pub fn open() -> Result<Mic, String> { Mic::pulse().or_else(Mic::alsa).ok_or_else(|| "No microphone was found.".into()) }
+        fn pulse() -> Option<Mic> { unsafe {
+            let l = Library::new("libpulse-simple.so.0").ok()?; let new: unsafe extern "C" fn(*const c_char, *const c_char, c_int, *const c_char, *const c_char, *const Spec, *const c_void, *const Room, *mut c_int) -> P = *l.get(b"pa_simple_new\0").ok()?;
+            let mut e = 0; let p = new(null(), c"TerminalVibe".as_ptr(), 2, null(), c"Dictation".as_ptr(), &Spec { format: 3, rate: super::RATE, channels: 1 }, null(), &Room { max: u32::MAX, target: u32::MAX, pre: u32::MAX, least: u32::MAX, part: super::PART as u32 * 2 }, &mut e); if p.is_null() { return None; }
+            let way = Way::Pulse { read: *l.get(b"pa_simple_read\0").ok()?, flush: *l.get(b"pa_simple_flush\0").ok()?, free: *l.get(b"pa_simple_free\0").ok()? }; Some(Mic { p, way, _lib: l })
+        } }
+        fn alsa() -> Option<Mic> { unsafe {
+            let l = Library::new("libasound.so.2").ok()?; let open: unsafe extern "C" fn(*mut P, *const c_char, c_int, c_int) -> c_int = *l.get(b"snd_pcm_open\0").ok()?; let set: unsafe extern "C" fn(P, c_int, c_int, c_uint, c_uint, c_int, c_uint) -> c_int = *l.get(b"snd_pcm_set_params\0").ok()?;
+            let way = Way::Alsa { read: *l.get(b"snd_pcm_readi\0").ok()?, again: *l.get(b"snd_pcm_recover\0").ok()?, close: *l.get(b"snd_pcm_close\0").ok()? }; let mut p = std::ptr::null_mut(); if open(&mut p, c"default".as_ptr(), 1, 0) < 0 { return None; } let m = Mic { p, way, _lib: l };
+            if set(p, 2, 3, 1, super::RATE, 1, 200_000) < 0 { return None; } Some(m)
+        } }
+        /// What came before now doesn't count.
+        pub fn begin(&mut self) { if let Way::Pulse { flush, .. } = &self.way { let mut e = 0; unsafe { flush(self.p, &mut e); } } }
+        pub fn read(&mut self, b: &mut [i16]) -> Result<(), String> { let gone = || Err("The microphone went away.".to_owned()); match &self.way {
+            Way::Pulse { read, .. } => { let mut e = 0; if unsafe { read(self.p, b.as_mut_ptr().cast(), b.len() * 2, &mut e) } < 0 { return gone(); } }
+            Way::Alsa { read, again, .. } => { let mut at = 0; let mut bad = 0; while at < b.len() { let n = unsafe { read(self.p, b[at..].as_mut_ptr().cast(), b.len() - at) }; if n > 0 { at += n as usize; bad = 0; } else { bad += 1; if bad > 5 || n < 0 && unsafe { again(self.p, n as c_int, 1) } < 0 { return gone(); } } } }
+        } Ok(()) }
+    }
+    impl Drop for Mic { fn drop(&mut self) { unsafe { match &self.way { Way::Pulse { free, .. } => free(self.p), Way::Alsa { close, .. } => { close(self.p); } } } } }
+}
+
+/// Windows: whichever microphone the system uses, already turned into one channel at our rate.
+#[cfg(windows)]
+mod mic {
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows_sys::Win32::Media::Audio::*;
+    use windows_sys::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
+    const N: usize = 8; const SIZE: u32 = std::mem::size_of::<WAVEHDR>() as u32;
+    /// The boxes stay where they are for as long as Windows writes in them.
+    pub struct Mic { h: HWAVEIN, bell: HANDLE, at: usize, heads: Box<[WAVEHDR; N]>, _room: Box<[[i16; super::PART]; N]> }
+    unsafe impl Send for Mic {}
+    impl Mic {
+        pub fn open() -> Result<Mic, String> { unsafe {
+            let bell = CreateEventW(std::ptr::null(), 0, 0, std::ptr::null()); let f = WAVEFORMATEX { wFormatTag: WAVE_FORMAT_PCM as u16, nChannels: 1, nSamplesPerSec: super::RATE, nAvgBytesPerSec: super::RATE * 2, nBlockAlign: 2, wBitsPerSample: 16, cbSize: 0 }; let mut h: HWAVEIN = std::mem::zeroed();
+            let e = waveInOpen(&mut h, WAVE_MAPPER, &f, bell as usize, 0, CALLBACK_EVENT); if e != 0 { CloseHandle(bell); return Err(format!("Windows gives no microphone (error {e}).")); }
+            let mut room = Box::new([[0i16; super::PART]; N]); let mut heads: Box<[WAVEHDR; N]> = Box::new(std::mem::zeroed()); for (d, r) in heads.iter_mut().zip(room.iter_mut()) { d.lpData = r.as_mut_ptr().cast(); d.dwBufferLength = super::PART as u32 * 2; waveInPrepareHeader(h, d, SIZE); waveInAddBuffer(h, d, SIZE); }
+            Ok(Mic { h, bell, at: 0, heads, _room: room })
+        } }
+        pub fn begin(&mut self) { unsafe { waveInStart(self.h); } }
+        pub fn read(&mut self, b: &mut [i16]) -> Result<(), String> { unsafe {
+            let d: *mut WAVEHDR = &mut self.heads[self.at]; let mut n = 0; while std::ptr::read_volatile(std::ptr::addr_of!((*d).dwFlags)) & WHDR_DONE == 0 { WaitForSingleObject(self.bell, 100); n += 1; if n > 40 { return Err("The microphone went away.".into()); } }
+            let got = ((*d).dwBytesRecorded as usize / 2).min(b.len()); b.fill(0); std::ptr::copy_nonoverlapping((*d).lpData as *const i16, b.as_mut_ptr(), got); (*d).dwBytesRecorded = 0; if waveInAddBuffer(self.h, d, SIZE) != 0 { return Err("The microphone went away.".into()); } self.at = (self.at + 1) % N; Ok(())
+        } }
+    }
+    impl Drop for Mic { fn drop(&mut self) { unsafe { waveInReset(self.h); for d in self.heads.iter_mut() { waveInUnprepareHeader(self.h, d, SIZE); } waveInClose(self.h); CloseHandle(self.bell); } } }
+}
+
+#[cfg(test)] mod tests {
+    use super::*;
+    #[test] fn gain() {
+        let tone = |a: f32| (0..PART).map(|i| (a * 1.4142 * (i as f32 * 0.2).sin() * 32768.0) as i16).collect::<Vec<_>>(); let mut g = Gain::new(); let mut run = |a: f32, n: usize| { let mut l = 0.0; for _ in 0..n { l = g.on(&tone(a)); } (l, g.speaks(&tone(a))) };
+        // A quiet voice gets as loud as one should be, the noise between stays noise, and a shout is let down at once.
+        assert!(!run(0.001, 40).1); let (l, on) = run(0.02, 60); assert!(on && (0.1..0.13).contains(&l), "{l}"); let (l, on) = run(0.001, 40); assert!(!on && l < 0.015, "{l}"); let (l, _) = run(0.3, 6); assert!((0.28..0.36).contains(&l), "{l}");
+    }
+}

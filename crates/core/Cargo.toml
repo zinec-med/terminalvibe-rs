@@ -1,0 +1,39 @@
+[package]
+name = "tv-core"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+description = "TerminalVibe backend: PTYs, workspaces, profiles, git, processes"
+
+[lib]
+name = "tv_core"
+
+# The command line and every helper process. It never loads Chromium, so `terminalvibe list` is instant.
+[[bin]]
+name = "terminalvibe"
+path = "src/bin/terminalvibe.rs"
+
+# The app in a browser tab instead of its own window.
+[[bin]]
+name = "terminalvibe-server"
+path = "src/bin/terminalvibe-server.rs"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order", "raw_value", "float_roundtrip"] }
+libc = "0.2"
+regex = "1"
+base64 = "0.22"
+sha1 = "0.10"
+sha2 = "0.10"
+memchr = "2"
+rusqlite = { version = "0.37", features = ["bundled"] }
+flate2 = "1"
+serde_yaml_ng = "0.10"
+ureq = { version = "3", features = ["json", "platform-verifier"] }
+url = "2"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+tungstenite = { version = "0.27", default-features = false, features = ["handshake"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Cryptography", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_Diagnostics_Debug", "Win32_System_IO", "Win32_System_LibraryLoader", "Win32_System_Memory", "Win32_System_Pipes", "Win32_System_Registry", "Win32_System_RestartManager", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_Networking_WinSock", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Wdk_System_Threading"] }

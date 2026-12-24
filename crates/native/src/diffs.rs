@@ -1,0 +1,165 @@
+//! What a chat's replies changed, in the panel beside it: file by file, line by line, with a comment on any line.
+use crate::app::{paste, set_clip, App, Drag};
+use crate::code::{self, Ink, Line, Row};
+use crate::edit::{Asks, Edit, Kind};
+use crate::flow;
+use crate::font::{MEDIUM, REGULAR};
+use crate::icons::icon;
+use crate::md::Tone;
+use crate::menu::{Item, Menu};
+use crate::paint::{Canvas, Rect};
+use crate::panel::{Part, Ui, View};
+use crate::theme::{mix, Rgb};
+use serde_json::{json, Value};
+use winit::event::KeyEvent;
+use winit::keyboard::{Key, ModifiersState, NamedKey};
+
+/// `op`: ' ', '+', '-', '\\' (no newline there) or '@' (where the next lines are). `marks`: the letters that changed.
+struct Entry { op: char, old: u32, new: u32, line: Line, marks: Vec<(u32, u32)> }
+struct File { path: String, name: String, dir: String, add: i64, del: i64, made: bool, guessed: bool, open: bool, list: Vec<Entry>, rows: Vec<Row>, cols: usize }
+struct Note { file: usize, line: usize, edit: Edit, room: Rect }
+#[derive(Clone, Copy, PartialEq)] enum El { Fold, Head(usize), Line(usize, usize), Add(usize, usize), Text(usize), Cancel(usize), Put(usize) }
+pub struct Diffs { key: String, chat: String, cwd: String, files: Vec<File>, digits: usize, gut: i32, notes: Vec<Note>, on: Option<usize>, top: i32, tall: i32, room: Rect, els: Vec<El>, target: Option<(usize, usize)>, seek: bool }
+
+fn st<'v>(v: &'v Value, k: &str) -> &'v str { v[k].as_str().unwrap_or("") }
+fn patch(f: &Value) -> String { match f["patches"].as_array() { Some(l) => l.iter().filter_map(Value::as_str).collect::<Vec<_>>().join("\n"), None => st(f, "patch").into() } }
+/// "@@ -a,b +c,d @@": where a part is.
+fn place(h: &str) -> Option<[u32; 4]> {
+    let r = h.strip_prefix("@@ -")?; let (a, r) = r.split_once(" +")?; let (b, _) = r.split_once(" @@")?; let two = |s: &str| -> Option<(u32, u32)> { match s.split_once(',') { Some((a, b)) => Some((a.parse().ok()?, b.parse().ok()?)), None => Some((s.parse().ok()?, 1)) } }; let (a, b) = (two(a)?, two(b)?); Some([a.0, a.1, b.0, b.1])
+}
+/// Whether a file's changes have a line in them.
+pub fn covers(f: &Value, line: usize) -> bool { let n = line as u32; patch(f).lines().filter_map(place).any(|p| n >= p[0] && n < p[0] + p[1] || n >= p[2] && n < p[2] + p[3]) }
+/// What two lines don't have in common: letters of the first, letters of the second.
+fn differ(a: &[char], b: &[char]) -> (Vec<(u32, u32)>, Vec<(u32, u32)>) {
+    let p = a.iter().zip(b).take_while(|x| x.0 == x.1).count(); let s = a[p..].iter().rev().zip(b[p..].iter().rev()).take_while(|x| x.0 == x.1).count(); let (x, y) = (&a[p..a.len() - s], &b[p..b.len() - s]); let (n, m) = (x.len(), y.len());
+    let whole = |n: usize| if n > 0 { vec![(p as u32, (p + n) as u32)] } else { vec![] }; if n == 0 || m == 0 || n * m > 250_000 { return (whole(n), whole(m)); }
+    let w = m + 1; let mut t = vec![0u16; (n + 1) * w]; for i in (0..n).rev() { for j in (0..m).rev() { t[i * w + j] = if x[i] == y[j] { t[(i + 1) * w + j + 1] + 1 } else { t[(i + 1) * w + j].max(t[i * w + j + 1]) }; } }
+    let (mut i, mut j, mut l, mut r) = (0, 0, vec![], vec![]); let put = |v: &mut Vec<(u32, u32)>, i: usize| { let i = (p + i) as u32; match v.last_mut() { Some(l) if l.1 == i => l.1 += 1, _ => v.push((i, i + 1)) } };
+    while i < n || j < m { if i < n && j < m && x[i] == y[j] { i += 1; j += 1; } else if i < n && (j == m || t[(i + 1) * w + j] >= t[i * w + j + 1]) { put(&mut l, i); i += 1; } else { put(&mut r, j); j += 1; } } (l, r)
+}
+fn file(f: &Value, cwd: &str) -> File {
+    let path = st(f, "path"); let base = cwd.trim_end_matches(['/', '\\']); let rel = if !base.is_empty() && path.len() > base.len() && path.is_char_boundary(base.len()) && path[..base.len()].eq_ignore_ascii_case(base) && path[base.len()..].starts_with(['/', '\\']) { &path[base.len() + 1..] } else { path }; let (dir, name) = rel.rsplit_once(['/', '\\']).unwrap_or(("", rel));
+    let mut parts: Vec<(String, Vec<String>)> = vec![]; for l in patch(f).split('\n') { let l = l.trim_end_matches('\r'); if l.starts_with("@@") { parts.push((l.into(), vec![])); } else { if parts.is_empty() { parts.push(Default::default()); } parts.last_mut().unwrap().1.push(if l.starts_with([' ', '+', '-', '\\']) { l.into() } else { format!(" {l}") }); } }
+    for p in &mut parts { while p.1.last().is_some_and(|l| l == " ") { p.1.pop(); } } let made = parts.iter().all(|p| place(&p.0).is_none() && p.1.iter().all(|l| l.starts_with('+'))); let mut guessed = false; let mut list: Vec<Entry> = vec![];
+    // In the colours of its language, each line on its own: what is before it isn't known.
+    let ext = name.rsplit_once('.').map_or(String::new(), |e| e.1.to_lowercase());
+    for (h, l) in parts.into_iter().filter(|p| !p.1.is_empty()) {
+        let n = l.iter().filter(|l| !l.starts_with('-')).count(); let at = place(&h); if at.is_none() && !made { guessed = true; } let (mut a, mut b) = at.map_or((1, 1), |p| (p[0].max(1), p[2].max(1))); let head = if at.is_some() { h } else if made { format!("@@ -0,0 +1,{n} @@") } else { format!("@@{}", h.strip_prefix("@@").unwrap_or("")) };
+        list.push(Entry { op: '@', old: 0, new: 0, line: Line::new(&[(head, Tone::Plain)]), marks: vec![] });
+        for l in l { let op = l.chars().next().unwrap(); let mut e = Entry { op, old: 0, new: 0, line: if op == '\\' { Line::new(&[(l[1..].to_owned(), Tone::Plain)]) } else { code::line(&l[1..], &ext) }, marks: vec![] };
+            match op { '-' => { e.old = a; a += 1; } '+' => { e.new = b; b += 1; } '\\' => {} _ => { (e.old, e.new) = (a, b); a += 1; b += 1; } } list.push(e); }
+    }
+    let mut i = 0; while i < list.len() { let j = i + list[i..].iter().take_while(|e| e.op == '-').count(); let k = j + list[j..].iter().take_while(|e| e.op == '+').count(); if j > i && k - j == j - i { for n in 0..j - i { let (l, r) = differ(&list[i + n].line.chars, &list[j + n].line.chars); list[i + n].marks = l; list[j + n].marks = r; } } i = k.max(i + 1); }
+    File { path: path.into(), name: name.into(), dir: dir.into(), add: f["add"].as_i64().unwrap_or(0), del: f["del"].as_i64().unwrap_or(0), made, guessed, open: false, list, rows: vec![], cols: 0 }
+}
+impl Diffs {
+    /// `key`: the reply these are of, or "all". `chat`: where comments go.
+    pub fn new(key: &str, files: &[Value], cwd: &str, chat: &str) -> Diffs {
+        let files: Vec<File> = files.iter().map(|f| file(f, cwd)).collect(); let digits = files.iter().filter(|f| !f.guessed).flat_map(|f| &f.list).map(|e| e.old.max(e.new)).max().unwrap_or(0).to_string().len().max(3);
+        Diffs { key: key.into(), chat: chat.into(), cwd: cwd.into(), files, digits, gut: 0, notes: vec![], on: None, top: 0, tall: 0, room: Rect::default(), els: vec![], target: None, seek: false }
+    }
+    pub fn name(&self) -> String { let n = self.files.len(); format!("{n} changed file{}", if n == 1 { "" } else { "s" }) }
+    pub fn sum(&self) -> String { format!("{} (+{} \u{2212}{})", self.name(), self.files.iter().map(|f| f.add).sum::<i64>(), self.files.iter().map(|f| f.del).sum::<i64>()) }
+    /// Unfold a file and go to its line.
+    pub fn seek(&mut self, is: &dyn Fn(&str) -> bool, line: usize) { let Some(i) = self.files.iter().position(|f| is(&f.path)) else { return }; let f = &mut self.files[i]; f.open = true; let n = line as u32; let at = (n > 0 && !f.guessed).then(|| f.list.iter().position(|e| (if e.new > 0 { e.new } else { e.old }) == n && e.op != '@')).flatten(); self.target = Some((i, at.unwrap_or(usize::MAX))); self.seek = true; }
+    pub fn cursor(&self, i: u32, x: i32) -> u8 { match self.els.get(i as usize) { Some(El::Text(_)) => 1, Some(El::Line(..)) => if x < self.room.x + self.gut { 2 } else { 1 }, _ => 0 } }
+    pub fn types(&self) -> bool { self.on.is_some() }
+    fn el(&mut self, a: &mut App, cv: &Canvas, u: &Ui, r: Rect, e: El) -> Part { let p = Part::El(self.els.len() as u32); self.els.push(e); u.hit(a, cv, r, p); p }
+    fn drop_note(&mut self, i: usize) { self.notes.remove(i); self.on = match self.on { Some(o) if o == i => None, Some(o) if o > i => Some(o - 1), o => o }; }
+    /// A line's comment goes into the message.
+    fn put(&mut self, a: &mut App, i: usize) {
+        let n = &self.notes[i]; let text = n.edit.text.trim().to_owned(); if text.is_empty() { self.on = Some(i); return; } let f = &self.files[n.file]; let e = &f.list[n.line]; let line = if f.guessed { 0 } else if e.new > 0 { e.new } else { e.old }; let tail = if line > 0 { format!(":{line}") } else { String::new() };
+        let p = f.path.clone(); let mention = format!("@{}{tail}", if p.contains(char::is_whitespace) { format!("\"{p}\"") } else { p.clone() }); let abs = if p.starts_with(['/', '\\']) || p.as_bytes().get(1) == Some(&b':') || self.cwd.is_empty() { p.clone() } else { format!("{}/{p}", self.cwd.trim_end_matches(['/', '\\'])) };
+        let chip = json!({ "at": true, "mention": mention, "name": format!("{}{tail}", crate::panel::base(&p)), "path": abs, "diff": p, "line": if line > 0 { json!(line) } else { json!("") }, "diffKey": self.key }); self.drop_note(i); let id = self.chat.clone();
+        if let Some(c) = a.chats.get_mut(&id) { if !c.files.iter().any(|f| f["mention"] == mention.as_str()) { c.files.push(chip); } } a.write_in(&id, &format!("{mention} {text} "));
+    }
+    fn caret_at(&self, a: &mut App, i: usize) -> usize { let (x, y) = a.pointer(); let k = a.scale; let n = &self.notes[i]; let r = n.room; n.edit.hit(&mut a.fonts, (x - r.x) as f32 - 11.0 * k, (((y - r.y) as f32 / k - 7.0) / 20.0).floor() as i32) }
+}
+fn ink_of(u: &Ui, op: char) -> (Rgb, Rgb, Rgb, Rgb) { let t = &u.t; match op { '+' => { let c = flow::success(t); (mix(t.bg, c, 0.12), mix(t.bg, c, 0.24), mix(t.bg, c, 0.34), c) } '-' => (mix(t.bg, t.error, 0.12), mix(t.bg, t.error, 0.24), mix(t.bg, t.error, 0.34), t.error), '@' => (mix(t.bg, t.accent, 0.08), mix(t.bg, t.accent, 0.16), t.bg, t.dim), _ => (t.bg, t.sidebar, t.bg, t.dim) } }
+impl View for Diffs {
+    fn paint(&mut self, a: &mut App, cv: &mut Canvas, u: &Ui, r: Rect) {
+        self.els.clear(); let (t, k, one) = (u.t.clone(), u.k, u.one()); let z = |v: f32| u.z(v); let was = cv.clip; let sum = |f: &dyn Fn(&File) -> i64| self.files.iter().map(f).sum::<i64>(); let (add, del, n) = (sum(&|f| f.add), sum(&|f| f.del), self.files.len());
+        // What it is of, and a button that folds it all.
+        let mut x = r.x + z(12.0); x += u.text(cv, x, r.y, 40.0, "Changes", MEDIUM, 13.0, t.fg) + z(8.0); x += u.mono(cv, x, r.y, 40.0, &format!("+{add}"), 11.0, flow::success(&t)) + z(8.0); x += u.mono(cv, x, r.y, 40.0, &format!("\u{2212}{del}"), 11.0, t.error) + z(8.0); let p = self.el(a, cv, u, Rect::new(r.x + r.w - z(36.0), r.y + z(6.0), z(28.0), z(28.0)), El::Fold); u.fit(cv, Rect::new(x, r.y, r.x + r.w - z(44.0) - x, z(40.0)), &format!("{n} file{}", if n == 1 { "" } else { "s" }), REGULAR, 11.0, t.dim); u.button(a, cv, Rect::new(r.x + r.w - z(36.0), r.y + z(6.0), z(28.0), z(28.0)), "arrows-in-line-vertical", p, false);
+        cv.fill(Rect::new(r.x, r.y + z(40.0) - one, r.w, one), t.line); let b = Rect { y: r.y + z(40.0), h: r.h - z(40.0), ..r }; self.room = b; cv.clip = b.cut(&was); u.hit(a, cv, b, Part::Ground);
+        let (head, high) = (z(28.0), z(20.0)); let (over, under) = (z(2.0) + one, one + z(6.0)); let step = 7.5 * k; let num = (self.digits as f32 * step + 16.0 * k).round() as i32; self.gut = num * 2; let left = num * 2 + (2.0 * step + 8.0 * k).round() as i32; let cols = ((b.w - left) as f32 / step - 16.0 / 7.5).max(4.0) as usize;
+        // Where everything is.
+        let note_h = |n: &Note| z(16.0) + n.room.h.max(z(68.0)) + z(40.0) + one * 2; let inner = (b.w - z(24.0) - z(22.0)) as f32; for n in &mut self.notes { n.edit.lay(cv.fonts, inner, 13.0 * k); n.room.h = z(68.0).max((n.edit.lines.len().max(1) as f32 * 20.0 * k) as i32 + z(14.0)); }
+        let mut starts = vec![]; let mut y = z(6.0); let mut go = None; for (i, f) in self.files.iter_mut().enumerate() { starts.push(y); let y0 = y; y += head; if f.open { y += over; if f.cols != cols { f.cols = cols; f.rows.clear(); for (i, e) in f.list.iter().enumerate() { code::wrap(i as u32, &e.line.chars, if e.op == '@' { cols + 2 } else { cols }, &mut f.rows); } }
+            if self.seek && self.target.is_some_and(|t| t.0 == i) { let l = self.target.unwrap().1; go = Some(match f.rows.iter().position(|r| r.line as usize == l) { Some(n) => y + n as i32 * high + high / 2 - b.h / 2, None => y0 }); } y += f.rows.len() as i32 * high + self.notes.iter().filter(|n| n.file == i).map(note_h).sum::<i32>() + under; } y += one; }
+        self.tall = y + z(16.0); if let Some(g) = go { self.top = g; self.seek = false; } self.top = self.top.clamp(0, (self.tall - b.h).max(0)); let dark = crate::theme::dark(t.bg); let mouse = a.pointer(); let quiet = a.drag.is_some();
+        for i in 0..self.files.len() {
+            let y0 = b.y + starts[i] - self.top; let end = b.y + starts.get(i + 1).copied().unwrap_or(y) - self.top; if end < b.y || y0 > b.y + b.h { continue; }
+            if self.files[i].open {
+                // Its lines, under its head: that one stays while they pass.
+                let body = Rect { y: b.y.max(y0.min(b.y) + head), ..b }; let body = Rect { h: b.y + b.h - body.y, ..body }; cv.clip = Rect { y: (y0 + head).max(b.y), h: (b.y + b.h - (y0 + head).max(b.y)).max(0), ..b }.cut(&was); let _ = body; cv.fill(Rect::new(b.x, y0 + head + over - one, b.w, one), t.line); let mut y = y0 + head + over; let mut from = 0; let rows = self.files[i].rows.clone(); let guessed = self.files[i].guessed;
+                while from < rows.len() {
+                    let l = rows[from].line as usize; let n = rows[from..].iter().take_while(|r| r.line as usize == l).count(); let tall = n as i32 * high; let e = &self.files[i].list[l];
+                    if y + tall > b.y && y < b.y + b.h {
+                        let (g, ng, mg, c) = ink_of(u, e.op); let (op, old, new) = (e.op, e.old, e.new); let q = Rect::new(b.x, y, b.w, tall); if op != ' ' && op != '\\' { cv.fill(q, g); } cv.fill(Rect { w: num * 2, ..q }, ng); let hit = self.target == Some((i, l)); let nc = if hit || op == '+' || op == '-' { t.fg } else { t.dim };
+                        if !guessed { for (v, right) in [(old, b.x + num), (new, b.x + 2 * num)] { if v > 0 { let s = v.to_string(); u.mono(cv, right - z(8.0) - (s.len() as f32 * step).round() as i32, y, 20.0, &s, 12.5, nc); } } }
+                        if op == '+' || op == '-' { u.mono(cv, b.x + 2 * num + z(8.0), y, 20.0, &op.to_string(), 12.5, c); } let x = if op == '@' { b.x + 2 * num + z(8.0) } else { b.x + left }; let ink = Ink { t: &t, size: 12.5 * k, fg: if op == '@' || op == '\\' { t.dim } else { t.fg }, ground: g, sel: None, lead: high };
+                        for (n, r) in rows[from..from + n].iter().enumerate() { let y = y + n as i32 * high; if y + high > b.y && y < b.y + b.h { code::paint(cv, &e.line, *r, l, x, y + z(10.0 + 12.5 * 0.355), y, &ink, Some((&e.marks, mg))); } }
+                        if hit { let c = mix(t.bg, t.accent, 0.55); cv.fill(Rect { h: one, ..q }, c); cv.fill(Rect { y: q.y + q.h - one, h: one, ..q }, c); }
+                        if op != '@' { self.el(a, cv, u, q, El::Line(i, l)); let p = Part::El(self.els.len() as u32); self.els.push(El::Add(i, l)); if !quiet && q.cut(&cv.clip).has(mouse.0, mouse.1) { let s = Rect::new(b.x + 2 * num + z(3.0), y + z(1.0), z(18.0), z(18.0)); cv.pops.push(s.cut(&cv.clip)); u.hit(a, cv, s, p); cv.round(s, 6.0 * k, if u.hot(a, p) { mix(t.accent, 0xffffff, 0.15) } else { t.accent }, 1.0, 4.0); cv.icon(s.x as f32 + 9.0 * k, s.y as f32 + 9.0 * k, icon("plus"), 12.0 * k, 0x0d1017, false); } }
+                    }
+                    y += tall; from += n;
+                    if let Some(j) = self.notes.iter().position(|n| n.file == i && n.line == l) {
+                        let h = note_h(&self.notes[j]); let q = Rect::new(b.x, y, b.w, h); cv.fill(q, t.sidebar); cv.fill(Rect { h: one, ..q }, t.line); cv.fill(Rect { y: q.y + h - one, h: one, ..q }, t.line); let area = Rect::new(q.x + z(12.0), q.y + one + z(8.0), q.w - z(24.0), self.notes[j].room.h); self.notes[j].room = area; let on = u.keys && self.on == Some(j);
+                        crate::sheet::entry(cv, area, &t, k, 16.0, on, false); write(cv, u, &self.notes[j].edit, area, on, a.blink_on); self.el(a, cv, u, area, El::Text(j)); let mut right = area.x + area.w; let by = area.y + area.h + z(8.0);
+                        for (l, e) in [("Add to message", El::Put(j)), ("Cancel", El::Cancel(j))] { let w = cv.width(l, MEDIUM, 13.0 * k) + z(26.0); let s = Rect::new(right - w, by, w, z(32.0)); let p = self.el(a, cv, u, s, e); let hot = u.hot(a, p); let go = matches!(e, El::Put(_)); if go { cv.round(s, 10.0 * k, if hot { mix(t.accent, 0xffffff, 0.15) } else { t.accent }, 1.0, 4.0); } else { if hot { cv.round(s, 10.0 * k, t.hover, 1.0, 4.0); } cv.frame(s, 10.0 * k, k, t.border); } u.text(cv, s.x + z(13.0), s.y, 32.0, l, MEDIUM, 13.0, if go { 0x0d1017 } else { t.fg }); right -= w + z(8.0); }
+                        y += h;
+                    }
+                }
+                cv.fill(Rect::new(b.x, y, b.w, one), t.line);
+                cv.clip = b.cut(&was);
+            }
+            let f = &self.files[i]; let hy = if f.open { y0.max(b.y).min(end - head - one) } else { y0 }; let q = Rect::new(b.x + z(6.0), hy, b.w - z(12.0), head); let p = Part::El(self.els.len() as u32); let hot = u.hot(a, p); if f.open { cv.fill(Rect { x: b.x, w: b.w, ..q }, t.bg); } let g = if hot || f.open { cv.round(q, 10.0 * k, t.hover, 1.0, 4.0); t.hover } else { t.bg };
+            let cy = q.y as f32 + 14.0 * k; cv.icon(q.x as f32 + 13.0 * k, cy, icon(if f.open { "caret-down" } else { "caret-right" }), 12.0 * k, if hot { t.fg } else { t.dim }, false); let (ic, c) = flow::file_icon(&f.name, dark); cv.icon(q.x as f32 + 34.0 * k, cy, icon(ic), 14.0 * k, c, false);
+            let mut right = q.x + q.w - z(10.0) - z(6.6); u.mono(cv, right, q.y, 28.0, if f.made { "A" } else { "M" }, 11.0, if f.made { t.palette[2] } else { t.palette[3] }); let s = format!("+{} \u{2212}{}", f.add, f.del); right -= z(6.0) + (s.chars().count() as f32 * 6.6 * k).ceil() as i32; u.mono(cv, right, q.y, 28.0, &s, 11.0, t.dim); right -= z(6.0);
+            let x = q.x + z(48.0); let w = (cv.width(&f.name, REGULAR, 13.0 * k) + one).min(right - x); u.fit(cv, Rect::new(x, q.y, w, head), &f.name, REGULAR, 13.0, t.fg); let (dx, fits) = (x + w + z(6.0), ((right - x - w - z(6.0)) as f32 / (6.6 * k)).floor() as i32); if !f.dir.is_empty() && fits > 2 { let n = f.dir.chars().count() as i32; let d: String = if n <= fits { f.dir.clone() } else { std::iter::once('…').chain(f.dir.chars().skip((n - fits + 1) as usize)).collect() }; u.mono(cv, dx, q.y, 28.0, &d, 11.0, mix(g, t.dim, 0.9)); }
+            self.el(a, cv, u, q, El::Head(i)); cv.fill(Rect::new(b.x, end - one, b.w, one), t.line);
+        }
+        cv.clip = was; u.bar(cv, b, self.top, self.tall);
+    }
+    fn click(&mut self, a: &mut App, host: &str, i: u32, n: u8) {
+        match self.els.get(i as usize).copied() {
+            Some(El::Fold) => { for f in &mut self.files { f.open = false; } self.top = 0; } Some(El::Head(i)) => { let f = &mut self.files[i]; f.open = !f.open; }
+            Some(El::Add(f, l)) => { self.on = Some(match self.notes.iter().position(|n| n.file == f && n.line == l) { Some(i) => i, None => { self.notes.push(Note { file: f, line: l, edit: Edit::default(), room: Rect::default() }); self.notes.len() - 1 } }); a.caret(); }
+            Some(El::Text(j)) => { self.on = Some(j); let at = self.caret_at(a, j); let shift = a.mods.shift_key(); self.notes[j].edit.point(at, n, shift); a.caret(); if n < 2 { a.drag = Some(Drag::Beside(host.into(), 5, 0)); } }
+            Some(El::Cancel(j)) => self.drop_note(j), Some(El::Put(j)) => self.put(a, j), _ => self.on = None
+        }
+    }
+    fn right(&mut self, a: &mut App, host: &str, i: u32) {
+        let f = match self.els.get(i as usize) { Some(El::Head(f) | El::Line(f, _) | El::Add(f, _)) => *f, _ => return }; let line = if let Some(El::Line(_, l)) = self.els.get(i as usize) { let e = &self.files[f].list[*l]; if self.files[f].guessed { 0 } else { e.new.max(if e.new == 0 { e.old } else { 0 }) } } else { 0 }; let p = &self.files[f].path; let abs = if p.starts_with(['/', '\\']) || p.as_bytes().get(1) == Some(&b':') { p.clone() } else { format!("{}/{p}", self.cwd.trim_end_matches(['/', '\\'])) };
+        let it = |ic: &str, l: &'static str, s: String| Item::new(icon(ic), l, crate::app::Act::Beside(host.into(), s)); let mut l = vec![it("file-text", "Open file", format!("goto|{line}|{abs}")), Item { logo: Some(("@vscode".into(), 0x0078d4)), ..it("code", "Open in VS Code", format!("code|{abs}")) }, it("folder-open", "Show in folder", format!("reveal|{abs}")), Item { sep: true, ..it("copy", "Copy path", format!("copy|{abs}")) }]; if let Some(El::Line(f, n)) = self.els.get(i as usize) { let e = &self.files[*f].list[*n]; l.push(it("copy", "Copy line", format!("copy|{}", e.line.text(0, usize::MAX)))); } let at = a.pointer(); a.open_items(Menu::new(at, l));
+    }
+    fn key(&mut self, a: &mut App, host: &str, e: &KeyEvent, m: ModifiersState) -> bool {
+        if let Some(j) = self.on.filter(|j| *j < self.notes.len()) {
+            match &e.logical_key { Key::Named(NamedKey::Escape) => { self.drop_note(j); return true; } Key::Named(NamedKey::Enter) if m.control_key() || m.super_key() => { self.put(a, j); return true; } _ => {} }
+            let n = &mut self.notes[j]; match n.edit.key(&mut a.fonts, e, m) { Asks::Copy(t) | Asks::Cut(t) => set_clip(t, false), Asks::Paste => paste(format!("panel:{host}"), false), Asks::Not => return false, _ => {} } a.caret(); return true;
+        }
+        let (row, page) = (a.z(20.0) * 2, self.room.h - a.z(40.0)); let by = match &e.logical_key { Key::Named(k) => match k { NamedKey::ArrowDown => row, NamedKey::ArrowUp => -row, NamedKey::PageDown | NamedKey::Space => page, NamedKey::PageUp => -page, NamedKey::Home => -self.tall, NamedKey::End => self.tall, _ => return false }, _ => return false }; self.wheel(a, 0, by); true
+    }
+    fn text(&mut self, _a: &mut App, t: &str) { if let Some(n) = self.on.and_then(|j| self.notes.get_mut(j)) { n.edit.put(t); } }
+    fn wheel(&mut self, _a: &mut App, _x: i32, y: i32) { self.top = (self.top + y).clamp(0, (self.tall - self.room.h).max(0)); }
+    fn drag(&mut self, a: &mut App) { if let Some(j) = self.on.filter(|j| *j < self.notes.len()) { let at = self.caret_at(a, j); self.notes[j].edit.point(at, 1, true); } }
+    fn did(&mut self, a: &mut App, host: &str, what: &str, v: &str, _said: Option<&str>) { if what == "goto" { if let Some((n, p)) = v.split_once('|') { crate::tell(crate::Ev::Chat(host.into(), "beside", json!({ "page": "", "what": "open", "path": p, "line": n.parse::<u64>().unwrap_or(0) }))); let _ = a; } } }
+    fn tip(&self, i: u32) -> Option<String> { Some(match self.els.get(i as usize)? { El::Fold => "Collapse files".into(), El::Head(i) => self.files[*i].path.clone(), El::Add(..) => "Comment".into(), _ => return None }) }
+}
+/// Text one types in, in a box of its own.
+fn write(cv: &mut Canvas, u: &Ui, e: &Edit, r: Rect, on: bool, blink: bool) {
+    let (t, k) = (&u.t, u.k); let size = 13.0 * k; let (x, y0) = (r.x + u.z(11.0), r.y + u.z(7.0)); let was = cv.clip; cv.clip = r.inset(u.one()).cut(&was); if e.text.is_empty() { u.text(cv, x, y0, 20.0, "Leave a comment", REGULAR, 13.0, t.dim); } let s = e.sel(); let sc = mix(t.bg, t.accent, 0.35); let lead = u.z(20.0);
+    for (i, l) in e.lines.iter().enumerate() { let y = y0 + (i as f32 * 20.0 * k).round() as i32; let end = l.pieces.last().map_or(0.0, |p| p.x + p.w);
+        if !s.is_empty() && s.start < l.at.end && s.end > l.at.start { let spot = |cv: &mut Canvas, n: usize| { let (r, x) = e.spot(cv.fonts, n); if r == i { x } else { end } }; let from = if s.start <= l.at.start { 0.0 } else { spot(cv, s.start) }; let to = if s.end >= l.at.end { end + 4.0 * k } else { spot(cv, s.end) }; cv.fill(Rect::new(x + from as i32, y, (to - from).ceil() as i32, lead), sc); }
+        for p in &l.pieces { let c = if p.kind == Kind::Word { t.accent } else { t.fg }; let _ = size; u.text(cv, x + p.x.round() as i32, y, 20.0, &e.text[p.at.clone()], REGULAR, 13.0, c); } }
+    if on && blink { let (row, cx) = e.caret(cv.fonts); cv.fill(Rect::new(x + cx.round() as i32, y0 + (row as f32 * 20.0 * k).round() as i32 + u.z(2.0), u.one(), lead - u.z(4.0)), t.fg); } cv.clip = was;
+}
+#[cfg(test)] mod tests {
+    use super::*;
+    #[test] fn parts() {
+        let f = file(&json!({ "path": "/w/src/a.rs", "patch": "@@ -3,2 +3,3 @@ fn a\n one\n-let x = 1;\n+let x = 2;\n+more\n \n" }), "/w"); assert_eq!((f.name.as_str(), f.dir.as_str(), f.made, f.guessed), ("a.rs", "src", false, false)); assert_eq!(f.list.iter().map(|e| (e.op, e.old, e.new)).collect::<Vec<_>>(), [('@', 0, 0), (' ', 3, 3), ('-', 4, 0), ('+', 0, 4), ('+', 0, 5)]); assert!(f.list[2].marks.is_empty());
+        let f = file(&json!({ "path": "b", "patches": ["+a", "+b"] }), ""); assert!(f.made && !f.guessed); assert_eq!(f.list[0].line.text(0, 99), "@@ -0,0 +1,2 @@"); assert_eq!(f.list[2].new, 2); let f = file(&json!({ "path": "c", "patch": "@@\n-ab c\n+ab d" }), ""); assert!(f.guessed); assert_eq!((f.list[1].marks.clone(), f.list[2].marks.clone()), (vec![(3, 4)], vec![(3, 4)]));
+        assert!(covers(&json!({ "patch": "@@ -3,2 +10,3 @@\n" }), 12)); assert!(!covers(&json!({ "patch": "@@ -3,2 +10,3 @@\n" }), 6)); let c = |s: &str| s.chars().collect::<Vec<_>>(); assert_eq!(differ(&c("foo(a)"), &c("foo(a, b)")).1, [(5, 8)]);
+    }
+}

@@ -1,0 +1,44 @@
+[package]
+name = "tv-native"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+description = "TerminalVibe's window: workspaces, tabs, split terminals, and web pages through terminalvibe-web"
+
+[[bin]]
+name = "terminalvibe-native"
+path = "src/main.rs"
+
+[dependencies]
+tv-core = { path = "../core" }
+tv-ui = { path = "../ui" }
+serde_json = { version = "1", features = ["preserve_order"] }
+libc = "0.2"
+regex = "1"
+winit = { version = "0.30", default-features = false, features = ["x11", "wayland", "wayland-dlopen", "rwh_06"] }
+softbuffer = { version = "0.4", default-features = false, features = ["x11", "x11-dlopen", "wayland", "wayland-dlopen"] }
+alacritty_terminal = "0.26"
+swash = "0.2"
+miniz_oxide = "0.9"
+regress = "0.12"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif", "bmp", "ico"] }
+rquickjs = { version = "0.9", default-features = false }
+url = "2"
+# Dictation: Vosk is a library beside the speech models, Whisper runs in here.
+libloading = "0.8"
+rten = "0.28"
+rten-tensor = "0.28"
+arboard = { version = "3", default-features = false, features = ["wayland-data-control", "image-data"] }
+
+[dev-dependencies]
+tv-ui = { path = "../ui", features = ["bench"] }
+
+[target.'cfg(unix)'.dependencies]
+# Pages in windows of their own, on X11: over the connection the window has.
+x11rb = { version = "0.13", default-features = false, features = ["allow-unsafe-code", "dl-libxcb", "shape", "res"] }
+tiny-xlib = { version = "0.2", default-features = false, features = ["dlopen"] }
+as-raw-xcb-connection = "1"
+wayland-client = "0.31"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_UI_Controls_Dialogs", "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_UI_Input_KeyboardAndMouse", "Win32_System_Com", "Win32_System_Console", "Win32_System_Memory", "Win32_System_Ole", "Win32_System_Com_StructuredStorage", "Win32_System_Threading", "Win32_Media_Audio", "Win32_Media_Multimedia", "Win32_UI_WindowsAndMessaging", "Win32_System_LibraryLoader", "Win32_Graphics_Gdi", "Win32_Graphics_Dwm"] }

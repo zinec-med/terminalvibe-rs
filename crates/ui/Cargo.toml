@@ -1,0 +1,27 @@
+[package]
+name = "tv-ui"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+description = "A small, fast UI framework: ready components, its own drawing for the processor and for Direct3D 11, no browser and no web page"
+
+[features]
+# Draws the graphics card's list with the processor, to compare the two in tests.
+bench = []
+
+[dependencies]
+serde_json = { version = "1", features = ["preserve_order"] }
+regex = "1"
+base64 = "0.22"
+winit = { version = "0.30", default-features = false, features = ["x11", "wayland", "wayland-dlopen", "rwh_06"] }
+softbuffer = { version = "0.4", default-features = false, features = ["x11", "x11-dlopen", "wayland", "wayland-dlopen"] }
+swash = "0.2"
+miniz_oxide = "0.9"
+wuff = "0.2"
+resvg = { version = "0.45", default-features = false }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif", "bmp", "ico"] }
+fontdb = { version = "0.23", default-features = false, features = ["std", "fs", "memmap", "fontconfig"] }
+arboard = { version = "3", default-features = false, features = ["wayland-data-control", "image-data"] }
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D11", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common", "Win32_System_Threading"] }

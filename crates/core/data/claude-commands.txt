@@ -1,0 +1,106 @@
+add-dir|Add a new working directory
+advisor|Let Claude consult a stronger model at key moments
+artifact-capabilities|Runtime capabilities for published Artifacts
+artifact-diagramming|Diagramming guidance for Artifacts
+artifacts|Browse your published and shared artifacts
+auto-mode-setup|Teach auto mode about your environment, plus optional rule tweaks
+autocompact|Set how full the context gets before auto-summarizing
+autofix-pr|Monitor and autofix any issues with the current PR
+background|Send this session to the background and free the terminal
+batch|Plan a large change; background agents each open a PR
+branch|Create a branch of the current conversation at this point
+btw|Ask a quick side question without interrupting the main conversation
+bug|Report a bug or share your conversation
+cd|Move this session to a new working directory
+chrome|Open Claude in Chrome settings
+claude-api|Build and debug apps that use the Claude API
+claude-in-chrome|Let Claude browse and interact with pages in your Chrome
+clear|Start a new session with empty context
+code-review|Review the current diff or a PR for bugs and cleanups
+color|Set the prompt bar color for this session
+compact|Free up context by summarizing the conversation so far
+config|Open settings
+context|Visualize current context usage as a colored grid
+copy|Copy Claude's last response to clipboard
+dataviz|Chart and dashboard design guidance
+debug|Turn on debug logging and investigate problems
+design|Make a new Design artifact from a brief
+design-login|Authorize design-system access for /design-sync
+design-sync|Push your design system components to claude.ai/design
+diff|Toggle the diff panel showing uncommitted changes
+doctor|Health-check your setup and fix issues
+effort|Set effort level for model usage
+exit|Exit the CLI
+export|Export the current conversation to a file or clipboard
+fast|Toggle fast mode
+feedback|Send feedback to Anthropic or report a bug
+fewer-permission-prompts|Pre-approve safe read-only commands based on your usage
+focus|Toggle focus view: just your prompt, summary, and response
+fork|Copy this conversation into a new background session
+goal|Set a goal Claude checks before stopping
+help|Show help and available commands
+hooks|View hook configurations for tool events
+ide|Manage IDE integrations and show status
+import|Import config from another AI coding agent
+init|Initialize a new CLAUDE.md file with codebase documentation
+insights|Generate a report analyzing your Claude Code sessions
+install-github-app|Set up Claude GitHub Actions for a repository
+install-slack-app|Install the Claude Slack app
+keybindings|Open your keyboard shortcuts file
+list-agents|List subagents, teammates, and other Claude sessions
+login|Sign in with your Anthropic account
+logout|Sign out from your Anthropic account
+loop|Repeat a prompt or command on an interval
+mcp|Manage MCP servers
+memory|Edit CLAUDE.md files and memory settings
+mobile|Show QR code to download the Claude mobile app
+model|Set the AI model for Claude Code
+output-style|List output styles or switch to one
+permissions|Manage allow and deny tool permission rules
+plan|Enable plan mode or view the current session plan
+plugin|Manage Claude Code plugins
+plugin-authoring|Write a mod: a live pane, view or behaviour change in Claude Code
+powerup|Discover Claude Code features through quick interactive lessons
+privacy-settings|View and update your privacy settings
+radio|Listen to Claude FM lo-fi radio
+rate-limit-options|Manage usage limits and upgrade options
+recap|Generate a one-line session recap now
+release-notes|View release notes
+reload-plugins|Activate pending plugin changes in the current session
+reload-skills|Pick up skills added or changed on disk during this session
+remote-control|Control this session from your phone or claude.ai/code
+remote-env|Choose the default environment for cloud agents
+rename|Rename the current conversation
+restart|Restart Claude Code and keep this session
+resume|Resume a previous conversation
+rewind|Restore the code and/or conversation to a previous point
+run|Launch this project's app to see your change working
+run-skill-generator|Create a skill that knows how to run this project's app
+sandbox|Configure sandboxing
+schedule|Create and manage routines: cloud agents on a schedule
+scroll-speed|Adjust mouse wheel scroll speed
+security-review|Complete a security review of the pending changes on the current branch
+send-to-project|Send this session's work to a Claude Project
+simplify|Clean up the changed code without changing behavior
+skill-doctor|Show which loaded skills are unused and costing context
+skills|List available skills
+slides|Make a new Slides deck artifact from a brief
+status|Show Claude Code status: version, model, account, connectivity
+statusline|Set up Claude Code's status line UI
+stickers|Check Claude Code sticker availability
+subtask|Send a subagent off with your full context
+tasks|View and manage everything running in the background
+team-onboarding|Help teammates ramp on Claude Code with a guide from your usage
+teleport|Send this session to the cloud, or resume one from claude.ai
+terminal-setup|Install Shift+Enter key binding for newlines
+theme|Change the theme
+tui|Set the terminal UI renderer (default | fullscreen)
+ultrareview|Find and verify bugs in your branch using a cloud session
+update-config|Change settings: hooks, permissions, environment variables
+upgrade|Upgrade your plan for higher rate limits and more Opus
+usage|Show session cost, plan usage, and activity stats
+usage-credits|Configure usage credits or request them from your admin
+verify|Try your change and report if it works
+voice|Toggle voice mode
+web-setup|Set up cloud sessions with your GitHub account
+whiteboard|Make a new Whiteboard artifact from a brief

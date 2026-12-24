@@ -1,0 +1,193 @@
+//! Dictation: the microphone of a chat's composer. This program once more, out of sight (hear.rs), listens and writes down what is
+//! said, with Vosk or Whisper; Claude Code's own /voice does it by itself. Unused for five minutes, that ends.
+use crate::app::{Act, App, Hit};
+use crate::ask::Dialog;
+use crate::chat::api;
+use crate::font::{MEDIUM, REGULAR, SEMIBOLD};
+use crate::icons::icon;
+use crate::menu::{Item, Menu};
+use crate::paint::{Canvas, Rect};
+use crate::sheet::{Pen, Sheet};
+use crate::theme::mix;
+use crate::toasts::{Kind, Toast};
+use crate::view::mono;
+use crate::{tell, Ev};
+use serde_json::{json, Value};
+use std::collections::HashSet;
+use std::time::{Duration, Instant};
+use winit::event::KeyEvent;
+use winit::keyboard::{Key, ModifiersState, NamedKey};
+
+const WHISPER: &str = "whisper-tiny-multilingual"; const VOICE: &str = "claude-voice"; const FIRST: &str = "vosk-model-small-en-us-0.15";
+/// Name, what it is called, and how many MB it takes.
+const MODELS: [(&str, &str, u32); 21] = [(WHISPER, "Auto · Whisper (99 languages)", 42), (FIRST, "English (US)", 40), ("vosk-model-small-en-in-0.4", "English (India)", 36), ("vosk-model-small-ar-0.3", "Arabic", 100), ("vosk-model-small-ar-tn-0.1-linto", "Arabic (Tunisian)", 158),
+    ("vosk-model-small-fr-0.22", "French", 40), ("vosk-model-small-es-0.42", "Spanish", 38), ("vosk-model-small-de-0.15", "German", 44), ("vosk-model-small-it-0.22", "Italian", 47), ("vosk-model-small-pt-0.3", "Portuguese", 31), ("vosk-model-small-nl-0.22", "Dutch", 39), ("vosk-model-small-ru-0.22", "Russian", 44),
+    ("vosk-model-small-uk-v3-small", "Ukrainian", 137), ("vosk-model-small-pl-0.22", "Polish", 51), ("vosk-model-small-tr-0.3", "Turkish", 35), ("vosk-model-small-fa-0.42", "Persian", 51), ("vosk-model-small-hi-0.22", "Hindi", 42), ("vosk-model-small-cn-0.22", "Chinese", 42), ("vosk-model-small-ja-0.22", "Japanese", 47), ("vosk-model-small-ko-0.22", "Korean", 83), ("vosk-model-small-vn-0.4", "Vietnamese", 32)];
+fn label(n: &str) -> &str { if n == VOICE { "Claude Code voice" } else { MODELS.iter().find(|m| m.0 == n).map_or(n, |m| m.1) } }
+fn title(n: &str) -> &str { match n { WHISPER => "onnx-community/whisper-tiny", VOICE => "Claude Code voice", n => n } }
+fn st<'v>(v: &'v Value, k: &str) -> &'v str { v[k].as_str().unwrap_or("") }
+
+#[derive(PartialEq, Clone, Copy)] enum At { Opening, Live, Stopping }
+#[derive(Clone, Copy)] pub enum Then { Send, Schedule }
+struct Run { chat: String, at: At, name: String, before: String, after: String, wrote: bool, level: f32, shown: f32, past: Vec<f32>, peak: f32, until: Option<Instant>, then: Option<Then> }
+struct Down { name: String, got: f64, total: f64, speed: f64, last: Option<(f64, Instant)>, since: Instant }
+/// `asks`: a question on the screen, and what a "no" to it does.
+#[derive(Default)] pub struct Dictate { run: Option<Run>, n: u32, ear: Option<Ear>, rest: Option<Instant>, down: Option<Down>, notice: String, asks: Option<Value>, pub may: HashSet<String> }
+
+/// The one that listens. It ends with this, or when its input does.
+struct Ear { child: std::process::Child, to: std::process::ChildStdin }
+impl Drop for Ear { fn drop(&mut self) { let _ = self.child.kill(); let _ = self.child.wait(); } }
+impl Ear {
+    fn open() -> Result<Ear, String> {
+        use std::io::BufRead; use std::process::{Command, Stdio}; let bad = |e: std::io::Error| format!("The listener didn't start: {e}");
+        // On Linux an update may have put another file in this one's place: that one still is what runs.
+        let me = if cfg!(target_os = "linux") { "/proc/self/exe".into() } else { std::env::current_exe().map_err(bad)? }; let mut c = Command::new(me); c.arg(crate::hear::WORD).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+        #[cfg(windows)] { use std::os::windows::process::CommandExt; c.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW); }
+        let mut child = c.spawn().map_err(bad)?; let (to, from, id) = (child.stdin.take().unwrap(), child.stdout.take().unwrap(), child.id());
+        std::thread::spawn(move || { for l in std::io::BufReader::new(from).lines().map_while(Result::ok) { if let Ok(v) = serde_json::from_str::<Value>(&l) { tell(Ev::Chat(String::new(), "mic", v)); } } tell(Ev::Chat(String::new(), "mic", json!({ "is": "gone", "id": id }))); }); Ok(Ear { child, to })
+    }
+}
+fn here() -> HashSet<String> { let mut l: HashSet<String> = tv_core::stt::list().as_array().into_iter().flatten().filter_map(|n| n.as_str().map(Into::into)).collect(); if tv_core::stt::whisper_here() { l.insert(WHISPER.into()); } l }
+
+impl App {
+    fn voice_can(&self, id: Option<&str>) -> bool { id.is_some_and(|i| self.pick_of(i).harness == "claude") && self.agents.found.as_ref().is_none_or(|f| f.get("claude").is_some_and(Option::is_some)) }
+    fn mic_model(&self, id: Option<&str>) -> String { let s = &self.set["threadSettings"]; if s["claudeVoice"] == true && self.voice_can(id) { VOICE.into() } else { s["dictation"].as_str().filter(|n| !n.is_empty()).unwrap_or(FIRST).into() } }
+    pub fn mic_label(&self) -> String { label(&self.mic_model(self.chat_active().as_deref())).into() }
+    fn mic_choices(&self, id: Option<&str>) -> Vec<&'static str> { self.voice_can(id).then_some(VOICE).into_iter().chain(MODELS.iter().map(|m| m.0)).collect() }
+    fn mic_choose(&mut self, n: &str) { let v = n == VOICE; if !v { crate::settings::put(self, "thread.dictation", json!(n)); } crate::settings::put(self, "thread.claudeVoice", json!(v)); }
+    /// What a chat's composer shows: 1 it opens the microphone, 2 it listens, 3 it writes down the rest.
+    pub fn mic_on(&self, id: &str) -> u8 { self.dictate.run.as_ref().filter(|r| r.chat == id).map_or(0, |r| match r.at { At::Opening => 1, At::Live => 2, At::Stopping => 3 }) }
+    /// The microphone's button.
+    pub fn mic(&mut self, id: &str) { match self.dictate.run.as_ref().map(|r| r.at) { Some(At::Live) => self.mic_stop(true), Some(_) => {} None => self.mic_start(id) } }
+    /// Its shortcut. False: the keys are for something else.
+    pub fn mic_toggle(&mut self) -> bool { if self.dictate.run.is_some() { self.mic_stop(true); return true; } let Some(id) = self.chat_active() else { return false }; self.mic_start(&id); true }
+    fn mic_start(&mut self, id: &str) {
+        self.know_agents(); let name = self.mic_model(Some(id)); if name != VOICE && !here().contains(&name) { return self.mic_models(Some(id)); }
+        let d = &mut self.dictate; d.n += 1; d.rest = None; d.run = Some(Run { chat: id.into(), at: At::Opening, name: name.clone(), before: String::new(), after: String::new(), wrote: false, level: 0.0, shown: 0.0, past: vec![], peak: 0.0, until: None, then: None });
+        let v = json!({ "do": "start", "n": d.n, "name": name, "label": label(&name), "kind": match &*name { VOICE => "claude", WHISPER => "whisper", _ => "vosk" } }); if let Err(e) = self.mic_do(v) { self.mic_failed(false, &e); } self.redraw_chat(id);
+    }
+    /// Tell the listener, started with the first word to it.
+    fn mic_do(&mut self, v: Value) -> Result<(), String> {
+        use std::io::Write; if self.dictate.ear.is_none() { self.dictate.ear = Some(Ear::open()?); } let e = self.dictate.ear.as_mut().unwrap(); writeln!(e.to, "{v}").and_then(|_| e.to.flush()).map_err(|e| { self.dictate.ear = None; e.to_string() })
+    }
+    fn mic_quit(&mut self, keep: bool) { if self.dictate.ear.is_some() { let _ = self.mic_do(json!({ "do": "stop", "keep": keep })); } }
+    /// `rest`: what was said last is still written down. Without, nothing comes after this.
+    pub fn mic_stop(&mut self, rest: bool) {
+        let Some(r) = &mut self.dictate.run else { return }; if r.at == At::Stopping { return; } let voice = r.name == VOICE; let was = r.at; r.at = At::Stopping; let id = r.chat.clone(); let rest = rest && was == At::Live; let n = self.dictate.n;
+        self.mic_quit(rest);
+        if voice && was == At::Live { std::thread::spawn(move || { let v = api("claude-voice:stop", &[json!(rest)]).unwrap_or_else(|e| json!({ "error": e })); if rest { tell(Ev::Chat(String::new(), "mic", json!({ "is": "heard", "n": n, "v": v }))); } }); }
+        if rest { if let Some(r) = &mut self.dictate.run { r.until = Some(Instant::now() + Duration::from_secs(match &*r.name { VOICE => 12, WHISPER => 60, _ => 30 })); } } else { self.mic_over(); } self.redraw_chat(&id); self.caret();
+    }
+    /// Stop, and go on with this once all is written.
+    pub fn mic_then(&mut self, t: Then) { if let Some(r) = &mut self.dictate.run { if r.at == At::Opening { return; } r.then = Some(t); if r.at == At::Live { self.mic_stop(true); } } }
+    fn mic_over(&mut self) {
+        let Some(r) = self.dictate.run.take() else { return }; self.dictate.rest = Some(Instant::now() + Duration::from_secs(300)); self.keep_draft(&r.chat); self.redraw_chat(&r.chat); self.caret();
+        match r.then { Some(Then::Send) => self.submit(&r.chat), Some(Then::Schedule) => if self.chats.get_mut(&r.chat).is_some_and(|c| c.has_input()) { self.schedule_chat(&r.chat); }, None => {} }
+    }
+    fn mic_failed(&mut self, denied: bool, why: &str) {
+        if let Some(r) = self.dictate.run.take() { self.redraw_chat(&r.chat); } self.dictate.rest = Some(Instant::now() + Duration::from_secs(300)); if why.is_empty() && !denied { return; }
+        self.toast(if denied { Toast::new(Kind::Bad, "No microphone available").more("Allow microphone access, or connect one, to dictate.") } else { Toast::new(Kind::Bad, "Dictation failed").more(why) });
+    }
+    /// The words so far, where the cursor was when it began.
+    fn mic_write(&mut self, done: &str, part: &str) {
+        let Some(r) = &mut self.dictate.run else { return }; let Some(c) = self.chats.get_mut(&r.chat) else { return }; let mut t = [done, part].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" "); let b = r.before.trim_end();
+        if b.is_empty() || b.ends_with(['.', '!', '?']) || r.before[b.len()..].contains('\n') { let mut i = t.chars(); if let Some(f) = i.next() { t = f.to_uppercase().chain(i).collect(); } }
+        let gap = |on: bool| if on && !t.is_empty() { " " } else { "" }; let head = format!("{}{}{t}", r.before, gap(!r.before.is_empty() && !r.before.ends_with(char::is_whitespace))); let all = format!("{head}{}{}", gap(!r.after.is_empty() && !r.after.starts_with(char::is_whitespace)), r.after);
+        // One undo takes all of it back.
+        if !std::mem::replace(&mut r.wrote, true) { c.edit.set(&all); } else { c.edit.text = all; } c.edit.cur = head.len(); c.edit.from = head.len(); c.news = true; let id = r.chat.clone(); self.keep_draft(&id); self.redraw_chat(&id);
+    }
+    fn mic_live(&mut self) {
+        let Some(r) = &mut self.dictate.run else { return }; if r.at != At::Opening { return; } let Some(c) = self.chats.get_mut(&r.chat) else { return }; r.at = At::Live; let s = c.edit.sel(); r.before = c.edit.text[..s.start].into(); r.after = c.edit.text[s.end..].into(); let id = r.chat.clone();
+        if self.set["notificationSound"] != false { crate::notices::play(crate::notices::Sound::Dictate); } self.redraw_chat(&id);
+    }
+    fn voice(&self, trust: bool) { let n = self.dictate.n; let bin = self.agents.found.as_ref().and_then(|f| f.get("claude").cloned().flatten()); std::thread::spawn(move || { let v = match bin { Some(b) => api("claude-voice:start", &[json!(b), json!(trust)]).unwrap_or_else(|e| json!({ "error": e })), None => json!({ "error": "Claude Code voice needs Claude Code installed." }) }; tell(Ev::Chat(String::new(), "mic", json!({ "is": "voice", "n": n, "v": v }))); }); }
+    pub fn mic_said(&mut self, v: Value) {
+        let what = st(&v, "is"); let same = v["n"] == self.dictate.n;
+        match what {
+            // It fell over, or was ended: only the first is news.
+            "gone" => if self.dictate.ear.as_ref().is_some_and(|e| v["id"] == e.child.id()) { self.dictate.ear = None; if self.dictate.run.as_ref().is_some_and(|r| r.at != At::Stopping || r.name != VOICE) { self.mic_failed(false, "The speech engine stopped by itself."); } }
+            "progress" => self.mic_progress(&v), "got" => self.mic_fetched(v["error"].as_str()),
+            "ended" => if self.dictate.run.as_ref().is_some_and(|r| r.name == VOICE && r.at == At::Live) { self.mic_stop(true); },
+            _ if !same => {}
+            "failed" => self.mic_failed(v["denied"] == true, st(&v, "error")), "live" => if self.dictate.run.as_ref().is_some_and(|r| r.name == VOICE) { self.voice(false); } else { self.mic_live(); },
+            "level" => if let Some(r) = &mut self.dictate.run { r.level = v["v"].as_f64().unwrap_or(0.0) as f32; r.peak = r.peak.max(r.level); },
+            "text" => self.mic_write(st(&v, "done"), st(&v, "part")), "end" => if self.dictate.run.as_ref().is_some_and(|r| r.name != VOICE) { self.mic_over(); },
+            "voice" => { let r = &v["v"]; if self.dictate.run.as_ref().is_none_or(|r| r.at != At::Opening) { if r["ok"] == true { std::thread::spawn(|| { let _ = api("claude-voice:stop", &[json!(false)]); }); } return; }
+                if r["trust"] == true { self.dictate.asks = Some(json!("trust")); self.dialog = Some(Dialog { ready: true, label: format!("Claude Code asks if you trust {}, the empty folder TerminalVibe runs its voice dictation in.", st(r, "dir")), ok: "Trust folder", act: Act::Allowed, ..Default::default() }); self.all = true; }
+                else if r["ok"] == true { self.mic_live(); } else { self.mic_quit(false); self.mic_failed(false, r["error"].as_str().unwrap_or("Claude Code did not start recording.")); } }
+            "heard" => { let r = &v["v"]; let spoke = self.dictate.run.as_ref().is_some_and(|r| r.peak >= 0.1); if !st(r, "text").is_empty() { self.mic_write(st(r, "text"), ""); } else if spoke { let t = match r["error"].as_str() { Some(e) => Toast::new(Kind::Bad, "Dictation failed").more(e), None => Toast::new(Kind::Bad, "No speech heard").more("Claude Code heard no words. Check which microphone your system uses, and its volume.") }; self.toast(t); } self.mic_over(); }
+            _ => {}
+        }
+    }
+    /// A page wants the microphone or the camera: `v` says who and what.
+    pub fn page_asks(&mut self, page: &str, v: &Value) {
+        let who = crate::web::host(st(v, "from")).unwrap_or(st(v, "from").into()); let what = match (v["mic"] == true, v["cam"] == true) { (true, true) => "microphone and camera", (false, true) => "camera", _ => "microphone" }; let key = format!("{} {what}", st(v, "from"));
+        if self.dictate.may.contains(&key) { return self.web.say(page, "answer", json!({ "n": v["n"], "ok": true })); } if self.dictate.asks.is_some() || self.dialog.is_some() { return self.web.say(page, "answer", json!({ "n": v["n"], "ok": false })); }
+        self.dictate.asks = Some(json!({ "page": page, "n": v["n"], "key": key })); self.dialog = Some(Dialog { ready: true, label: format!("{who} wants to use your {what}."), ok: "Allow", act: Act::Allowed, ..Default::default() }); self.all = true;
+    }
+    pub fn allowed(&mut self, yes: bool) {
+        let Some(a) = self.dictate.asks.take() else { return }; if let Some(p) = a["page"].as_str() { if yes { self.dictate.may.insert(st(&a, "key").into()); } let v = json!({ "n": a["n"], "ok": yes }); return self.web.say(p, "answer", v); }
+        if yes { self.voice(true); } else { self.mic_quit(false); self.mic_failed(false, ""); }
+    }
+    pub fn mic_tick(&mut self, at: Instant) -> Option<Instant> {
+        if self.dictate.asks.is_some() && self.dialog.is_none() { self.allowed(false); } if self.dictate.rest.is_some_and(|t| t <= at) { self.dictate.rest = None; self.dictate.ear = None; }
+        let Some(r) = &self.dictate.run else { return self.dictate.rest }; let (id, state) = (r.chat.clone(), r.at); if !self.is_chat(&id) || self.cli.contains_key(&id) { self.mic_stop(false); return None; }
+        if r.until.is_some_and(|t| t <= at) { self.dictate.ear = None; self.mic_over(); return None; }
+        let still = self.set["animationsEnabled"] == false; let r = self.dictate.run.as_mut().unwrap(); if state == At::Live { r.shown += (r.level - r.shown) * 0.25; r.past.push(r.shown); if r.past.len() > 400 { r.past.drain(..200); } if still { r.past.clear(); } }
+        let seen = self.chats.get_mut(&id).filter(|c| c.visible).map(|c| c.news = true).is_some(); Some(at + Duration::from_millis(if state == At::Live { 16 } else if seen { 50 } else { 250 }))
+    }
+    pub fn mic_wave(&self, cv: &mut Canvas, r: Rect) {
+        let Some(run) = &self.dictate.run else { return }; let k = self.scale; let z = |v: f32| (v * k).round() as i32; let n = (((r.w - z(12.0)) as f32 / (5.0 * k)) as usize).max(8); let c = mix(self.theme.surface, self.theme.fg, 0.58); let skip = run.past.len().saturating_sub(n);
+        for i in 0..n { let v = if run.past.is_empty() { run.shown * (0.7 + 0.3 * (i as f32 / 2.3).sin()) } else { run.past.get(skip + i).copied().unwrap_or(0.0) }; let h = z((3.0 + v * 29.0).clamp(3.0, 32.0)); cv.round(Rect::new(r.x + z(6.0) + (i as f32 * 5.0 * k).round() as i32, r.y + (r.h - h) / 2, z(3.0).max(1), h), 1.5 * k, c, 1.0, 2.0); }
+    }
+
+    // ── The models ──
+    pub fn mic_menu(&mut self, id: &str, at: (i32, i32)) {
+        let (have, now) = (here(), self.mic_model(Some(id))); let act = |s: String| Act::Chat(id.into(), s); let mut l: Vec<Item> = self.mic_choices(Some(id)).into_iter().filter(|n| *n == VOICE || have.contains(*n)).map(|n| Item { picked: n == now, danger: n == VOICE, keys: if n == VOICE { "Risk".into() } else { String::new() }, ..Item::new(icon("microphone"), label(n).to_owned(), act(format!("micuse:{n}"))) }).collect();
+        if l.is_empty() { l.push(Item { off: true, ..Item::new(icon("microphone"), "No models downloaded", act("micuse:".into())) }); } l.push(Item { sep: true, ..Item::new(icon("download-simple"), "Download a model…", act("micget:".into())) }); self.open_items(Menu { right: true, up: true, ..Menu::new(at, l) });
+    }
+    pub fn mic_use(&mut self, id: &str, n: &str) { if self.dictate.run.is_some() && n != self.mic_model(Some(id)) { self.mic_stop(false); } self.mic_choose(n); }
+    /// `start`: the chat that wants to be dictated to as soon as there is one.
+    pub fn mic_models(&mut self, start: Option<&str>) { self.dictate.notice.clear(); let chat = start.map(str::to_owned).or(self.chat_active()); self.open_sheet(Box::new(Models { chat, start: start.is_some(), have: here(), top: 0, tall: 0, room: 0 })); }
+    fn mic_fetch(&mut self, n: &str) {
+        if self.dictate.down.is_some() { return; } self.dictate.notice.clear(); self.dictate.down = Some(Down { name: n.into(), got: 0.0, total: 0.0, speed: 0.0, last: None, since: Instant::now() }); self.all = true;
+        let n = n.to_owned(); std::thread::spawn(move || {
+            let said = |v: Value| tell(Ev::Chat(String::new(), "mic", v));
+            let e = if n == WHISPER { let last = std::sync::Mutex::new(None::<Instant>); tv_core::stt::whisper(&|got, all| { let Ok(mut l) = last.try_lock() else { return }; if l.is_none_or(|t| t.elapsed().as_millis() > 200) { *l = Some(Instant::now()); said(json!({ "is": "progress", "name": WHISPER, "received": got, "total": all })); } }).err() }
+                // What reads the model is fetched with the first one.
+                else { match tv_core::stt::model(&json!(n))["error"].as_str() { Some(e) => Some(e.to_owned()), None => tv_core::stt::engine().err() } }; said(json!({ "is": "got", "error": e }));
+        });
+    }
+    fn mic_progress(&mut self, v: &Value) { let Some(d) = self.dictate.down.as_mut().filter(|d| d.name == st(v, "name")) else { return }; let (got, now) = (v["received"].as_f64().unwrap_or(0.0), Instant::now()); if let Some((b, t)) = d.last { let s = (got - b) / (now - t).as_secs_f64().max(0.001); if s > 0.0 { d.speed = if d.speed > 0.0 { d.speed * 0.7 + s * 0.3 } else { s }; } } d.last = Some((got, now)); (d.got, d.total) = (got, v["total"].as_f64().unwrap_or(0.0)); self.all = true; }
+    fn mic_fetched(&mut self, bad: Option<&str>) { let Some(d) = self.dictate.down.take() else { return }; if let Some(e) = bad { self.dictate.notice = format!("Could not download the {} model. {e}", label(&d.name)); } let ok = bad.is_none(); self.sheet(|s, a| { s.told(a, "speech", json!({ "ok": ok, "name": d.name })); !s.over() }); self.all = true; }
+}
+struct Models { chat: Option<String>, start: bool, have: HashSet<String>, top: i32, tall: i32, room: i32 }
+impl Models { fn take(&mut self, a: &mut App, n: &str) { a.mic_choose(n); if self.start { if let Some(c) = &self.chat { a.mic_start(c); } } } }
+impl Sheet for Models {
+    fn paint(&mut self, a: &mut App, cv: &mut Canvas) {
+        let p = Pen::of(a); let (t, k) = (p.t.clone(), p.k); let z = |v: f32| p.z(v); let one = p.one(); let l = a.mic_choices(self.chat.as_deref()); let now = a.mic_model(self.chat.as_deref()); let w = z(460.0).min(a.size.0 - z(32.0)); let notice = a.dictate.notice.clone(); let lines = if notice.is_empty() { vec![] } else { crate::view::wrap(cv, &notice, w - z(66.0), 13.0 * k) }; let said = if lines.is_empty() { 0 } else { z(16.0) + lines.len() as i32 * z(18.2) };
+        let row = z(32.0) + one; self.tall = l.len() as i32 * row; self.room = self.tall.min(z(460.0).min(a.size.1 * 58 / 100)); self.top = self.top.clamp(0, (self.tall - self.room).max(0)); let h = z(61.0) + said + self.room + z(38.0); let r = p.page(a, cv, 460.0, h as f32 / k, 16.0); let (x, w) = (r.x + z(21.0), r.w - z(42.0));
+        cv.text(x, r.y + z(40.2), "Dictation models", SEMIBOLD, 15.0 * k, t.fg); p.button(a, cv, Rect::new(x + w - z(28.0), r.y + z(21.0), z(28.0), z(28.0)), icon("x"), 1, false); let mut y = r.y + z(61.0);
+        if !lines.is_empty() { y += z(4.0); cv.icon(x as f32 + 8.0 * k, y as f32 + 8.0 * k, icon("warning-circle"), 14.0 * k, t.error, false); for l in lines { cv.text(x + z(24.0), y + z(13.4), &l.into_iter().map(|p| p.0).collect::<String>(), REGULAR, 13.0 * k, t.muted); y += z(18.2); } y += z(12.0); }
+        let list = Rect::new(r.x, y, r.w, self.room); cv.fill(Rect::new(x, y, w, one), t.line); let was = cv.clip; cv.clip = list.cut(&was); let busy = a.dictate.down.as_ref().map(|d| d.name.clone());
+        for (i, n) in l.iter().enumerate() {
+            let y = y + i as i32 * row - self.top; if y + row < list.y || y > list.y + list.h { continue; } if i > 0 { cv.fill(Rect::new(x, y, w, one), t.line); } let y = y + one; let voice = *n == VOICE; let (dl, cur, me) = (voice || self.have.contains(*n), *n == now, busy.as_deref() == Some(*n)); let b = Rect::new(x + w - z(30.0), y + z(2.0), z(28.0), z(28.0));
+            let meta = if me { let d = a.dictate.down.as_ref().unwrap(); let s = d.since.elapsed().as_secs(); let mb = |v: f64| if v < 10_485_760.0 { format!("{:.1} MB", v / 1_048_576.0) } else { format!("{:.0} MB", v / 1_048_576.0) }; let mut l = vec!["Downloading".to_owned()]; if d.total > 0.0 { l.push(format!("{:.0}%", d.got / d.total * 100.0)); } if d.got > 0.0 { l.push(if d.speed >= 1_048_576.0 { format!("{}/s", mb(d.speed)) } else { format!("{:.0} KB/s", d.speed / 1024.0) }); } l.push(format!("{}:{:02}", s / 60, s % 60)); l.join(" · ") } else { let size = MODELS.iter().find(|m| m.0 == *n).map_or("Audio to Anthropic".into(), |m| format!("{} MB", m.2)); format!("{size}{}", if cur && dl { " · Current" } else if dl && !voice { " · Downloaded" } else { "" }) };
+            let mw = (meta.chars().count() as f32 * 6.6 * k).ceil() as i32; let mx = b.x - z(8.0) - mw; mono(cv, mx, y + z(20.0), mw + one, &meta, 11.0 * k, if me { t.fg } else { t.muted }); cv.fit(x + z(2.0), y + z(20.6), mx - x - z(10.0), title(n), MEDIUM, 13.0 * k, if voice { t.error } else { t.fg });
+            if voice { let bx = x + z(2.0) + cv.width(title(n), MEDIUM, 13.0 * k) + z(8.0); let bw = cv.width("Risk", MEDIUM, 11.0 * k) + z(12.0); cv.round(Rect::new(bx, y + z(8.0), bw, z(16.0)), 6.0 * k, mix(t.bg, t.error, 0.16), 1.0, 4.0); cv.text(bx + z(6.0), y + z(19.8), "Risk", MEDIUM, 11.0 * k, t.error); }
+            let part = 10 + i as u32; if me { crate::shelf::spinner(cv, b.inset(z(7.0)), t.muted, crate::shelf::turn()); } else if cur && dl { cv.icon(b.x as f32 + 14.0 * k, b.y as f32 + 14.0 * k, icon("check-circle"), 16.0 * k, crate::flow::success(&t), false); } else if !dl && busy.is_some() { cv.icon(b.x as f32 + 14.0 * k, b.y as f32 + 14.0 * k, icon("download-simple"), 16.0 * k, mix(t.bg, t.muted, 0.55), false); } else { let c = b.cut(&list); if c.h > z(8.0) { p.button(a, cv, b, icon(if dl { "check" } else { "download-simple" }), part, false); } }
+        }
+        cv.clip = was; cv.reel(list, self.top, 0, 0); p.bar(cv, list, self.top, self.tall); let f = Rect::new(r.x, r.y + r.h - z(37.0), r.w, z(37.0)); cv.clip = f.cut(&was); cv.round(r, 19.0 * k, t.surface, 1.0, 4.0); cv.fill(Rect { h: one, ..f }, t.line); cv.text(f.x + z(17.0), f.y + z(23.0), &format!("{} downloaded", self.have.len()), REGULAR, 12.0 * k, t.dim); cv.clip = was; p.edge(cv, r);
+    }
+    fn click(&mut self, a: &mut App, part: u32, _n: u8) -> bool { if part == 1 { return false; } let Some(n) = part.checked_sub(10).and_then(|i| a.mic_choices(self.chat.as_deref()).get(i as usize).copied()) else { return true }; if n == VOICE || self.have.contains(n) { self.take(a, n); return false; } a.mic_fetch(n); true }
+    fn key(&mut self, a: &mut App, e: &KeyEvent, _m: ModifiersState) -> bool { match &e.logical_key { Key::Named(NamedKey::Escape) => return false, Key::Named(NamedKey::ArrowDown) => self.wheel(a, -33), Key::Named(NamedKey::ArrowUp) => self.wheel(a, 33), _ => {} } true }
+    fn wheel(&mut self, _a: &mut App, by: i32) { self.top = (self.top - by).clamp(0, (self.tall - self.room).max(0)); }
+    fn told(&mut self, a: &mut App, what: &str, v: Value) { if what != "speech" { return; } self.have = here(); if v["ok"] == true { let n = st(&v, "name").to_owned(); self.have.insert(n.clone()); if self.start { self.take(a, &n); self.start = false; self.room = -1; } } }
+    fn over(&self) -> bool { self.room < 0 }
+    fn tick(&mut self, a: &mut App, now: Instant) -> Option<Instant> { a.dictate.down.is_some().then(|| { a.all = true; now + Duration::from_millis(100) }) }
+    fn tip(&self, a: &App, part: u32) -> Option<String> { if part == 1 { return Some("Close (Esc)".into()); } let n = *a.mic_choices(self.chat.as_deref()).get(part.checked_sub(10)? as usize)?; Some(format!("{} {}", if n == VOICE || self.have.contains(n) { "Use" } else { "Download" }, label(n))) }
+}
+#[cfg(test)] mod tests {
+    use super::*;
+    #[test] fn models() { assert_eq!(label("vosk-model-small-fr-0.22"), "French"); assert!(MODELS.iter().skip(1).all(|m| tv_core::stt::file(m.0).is_some())); }
+}

@@ -1,0 +1,9 @@
+1 ICON "app.ico"
+1 24 "app.manifest"
+1 VERSIONINFO
+FILEVERSION 0,9,0,0
+PRODUCTVERSION 0,9,0,0
+{
+  BLOCK "StringFileInfo" { BLOCK "040904b0" { VALUE "FileDescription", "TerminalVibe" VALUE "ProductName", "TerminalVibe" VALUE "ProductVersion", "0.9.0" VALUE "FileVersion", "0.9.0" } }
+  BLOCK "VarFileInfo" { VALUE "Translation", 0x409, 1200 }
+}

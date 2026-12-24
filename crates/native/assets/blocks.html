@@ -1,0 +1,120 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Blocks</title>
+<meta http-equiv="Content-Security-Policy" content="default-src 'self' data: blob:; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src * data: blob:; media-src * data:; connect-src 'self' data:">
+<link rel="stylesheet" href="app.css"><link rel="stylesheet" href="katex.css">
+<style>
+html, body { margin:0; height:auto; min-height:100%; overflow:hidden; background:var(--bg); }
+#sbr-thread { position:static !important; display:block !important; width:auto; height:auto; padding:0; background:none; }
+#gen { position:absolute; left:0; top:0; width:8px; height:3px; z-index:9; }
+.slot { position:absolute; left:0; display:flow-root; }
+.slot > .thr-flow, .slot .thr-msg { display:flow-root; position:static; padding:0 !important; margin:0 !important; width:auto; max-width:none; height:auto; overflow:visible; background:none; mask:none !important; animation:none !important; }
+#sbr-thread .slot .thr-msg-text > :first-child, #off .slot .thr-msg-text > :first-child { margin-top:0 !important; }
+#sbr-thread .slot .thr-msg-text > :last-child, #off .slot .thr-msg-text > :last-child { margin-bottom:0 !important; }
+#off { position:absolute; left:-100000px; top:0; visibility:hidden; }
+</style></head><body class="roundless"><div id="gen"></div><div id="sbr-thread" class="sbr-page"></div><div id="off"></div>
+<script src="highlight.js"></script><script src="openui.min.js"></script><script src="openui.js"></script>
+<script>
+// The live parts of the native app's chats: every one is a slot, all below each other in this page, which is as large as they are.
+// The window shows each at its place in the chat. A mark in the corner says which arrangement a picture of the page shows.
+let cwd = '', gen = 0, scale = 1, order = [];
+const say = v => fetch('say', { method: 'POST', body: JSON.stringify(v) }).catch(() => {});
+const curChat = () => null, chatCwd = () => cwd, _faviconRev = 0, ensureHljs = () => {};
+const chatLinkPath = h => { h = h.replace(/^file:\/\/(localhost(?=\/))?/i, '').replace(/#.*$/, '').replace(/:\d+(:\d+)?$/, ''); return { path: /^([\\/~]|[A-Za-z]:)/.test(h) ? h : cwd.replace(/[\\/]+$/, '') + '/' + h.replace(/^\.[\\/]/, '') }; };
+const linkIconHtml = href => /^https?:/i.test(href) ? '<i class="ph ph-globe" aria-hidden="true"></i>' : `<i class="ph ${linkFileIcon(href)}" aria-hidden="true"></i>`;
+const icons = () => window.LUCIDE_CODEPOINTS ? Promise.resolve(window.LUCIDE_CODEPOINTS) : script('names.js').then(() => window.LUCIDE_CODEPOINTS || {});
+const script = src => new Promise((ok, no) => { const s = document.createElement('script'); s.src = src; s.onload = ok; s.onerror = () => no(Error(src)); document.head.append(s); });
+const ask = (what, v) => fetch(what + '?' + encodeURIComponent(v)).then(r => r.ok ? r.text() : null).then(t => t || null).catch(() => null);
+</script>
+<script src="md.js"></script>
+<script>
+const slots = new Map(), box = document.getElementById('sbr-thread'), off = document.getElementById('off');
+const local = p => 'file?' + encodeURIComponent(p);
+function fill(s) {
+  const text = document.createElement('div'), flow = document.createElement('div'), msg = document.createElement('div');
+  flow.className = 'thr-flow'; msg.className = 'thr-msg agent assistant'; text.className = 'thr-msg-text'; flow.append(msg); msg.append(text); s.el.replaceChildren(flow); cwd = s.cwd || '';
+  if (s.kind === 'openui') {
+    if (!OpenUIView.isProgram(s.src)) { s.bad = true; return; }
+    const folder = cwd, host = document.createElement('div'); host.className = 'thr-oui oui-host'; text.append(host);
+    s.block = OpenUIView.mount(s.src, {
+      codeBlock: codeBlockHtml, markdown: mdLite, icons, visibleArea: () => null,
+      openUrl: url => { if (/^https?:/i.test(url)) say({ is: 'link', to: url }); },
+      previewImage: url => ask('preview', url), searchImage: q => ask('search', q),
+      openImage: (list, i) => say({ is: 'image', src: list[i].src, name: list[i].label || 'Image' }),
+      loadImage: async p => { cwd = folder; return local(p.startsWith('~') ? p : chatLinkPath(p).path); },
+      onAction: ({ message, form, values, answers, context }) => say({ is: 'send', id: s.id, text: (message || 'Submitted') + (form || context !== undefined ? '\n\n```openui-action\n' + JSON.stringify({ form, values, answers, context }) + '\n```' : '') }),
+    });
+    host.append(s.block);
+  } else text.innerHTML = mdLite(s.src);
+  if (s.kind === 'expand') { // as the original's window has it: that is the frame, and shows the title
+    const el = text.firstElementChild; el.querySelector(':scope > .thr-html-expand')?.remove(); el.classList.remove('thr-html'); for (const n of ['data-md-box', 'data-md-bg']) el.removeAttribute(n);
+    const sides = ['top', 'right', 'bottom', 'left']; for (const p of ['border', 'border-radius', 'padding', 'margin', 'width', 'min-width', 'max-width', 'height', 'min-height', 'max-height', ...sides.flatMap(x => [`border-${x}`, `border-${x}-width`, `border-${x}-style`, `border-${x}-color`, `padding-${x}`, `margin-${x}`])]) el.style.removeProperty(p);
+    const h = [...el.children].find(c => c.matches('.thr-h')); say({ is: 'titled', text: h?.textContent.trim() || 'HTML' }); h?.remove();
+  }
+  for (const i of s.el.querySelectorAll('img.thr-img[data-path]')) { i.src = local(i.dataset.path); i.onload = () => i.closest('.thr-img-loading')?.classList.remove('thr-img-loading'); }
+  for (const m of s.el.querySelectorAll('.thr-math[data-tex]')) katexReady().then(() => { m.innerHTML = katex.renderToString(m.dataset.tex, { displayMode: m.matches('.thr-math-display'), throwOnError: false }); m.classList.add('thr-math-done'); });
+}
+let katexing; const katexReady = () => katexing ||= script('katex.js');
+const seen = new ResizeObserver(() => arrange());
+let due = 0; const arrange = () => { due ||= requestAnimationFrame(() => { due = 0; place(); }); };
+let told = '';
+function place() {
+  let y = 4; const at = {};
+  for (const s of slots.values()) {
+    const home = s.near ? box : off; if (s.el.parentNode !== home) home.append(s.el); s.el.style.width = s.w + 'px';
+    const h = s.bad ? -1 : Math.ceil(s.el.getBoundingClientRect().height); at[s.id] = [s.near ? y : -1, h]; if (s.near && h > 0) { s.el.style.top = y + 'px'; y = Math.ceil((y + h + 8) / 4) * 4; }
+  }
+  const now = JSON.stringify([at, y]); if (now === told) return; told = now; gen = gen % 60000 + 1;
+  document.getElementById('gen').style.background = `rgb(${gen >> 8}, ${gen & 255}, 165)`; box.style.height = y + 'px'; say({ is: 'laid', gen, h: y, at });
+}
+// What there is to show: { list: [{ id, kind, src, w, near, lock, cwd }], css, light, still }
+function set(v) {
+  const r = document.documentElement; r.style.cssText = v.css; r.dataset.colorScheme = v.light ? 'light' : 'dark'; r.style.colorScheme = v.light ? 'light' : 'dark'; document.body.classList.toggle('ui-animations', !v.still);
+  const want = new Set(v.list.map(x => x.id)); for (const [id, s] of slots) if (!want.has(id)) { seen.unobserve(s.el); s.el.remove(); slots.delete(id); }
+  for (const x of v.list) {
+    let s = slots.get(x.id);
+    if (!s) { s = { ...x, el: document.createElement('div') }; s.el.className = 'slot'; s.el.id = 's' + x.id; s.el.style.width = x.w + 'px'; slots.set(x.id, s); (x.near ? box : off).append(s.el); try { fill(s); } catch (e) { console.warn(e); s.bad = true; } seen.observe(s.el); }
+    s.w = x.w; s.near = x.near; if (x.lock && s.block && !s.lock) { s.lock = true; OpenUIView.lock(s.block); }
+  }
+  told = ''; arrange();
+}
+// ── What becomes a picture: diagrams and formulas ──
+let mermaidReady; const mermaidLoad = () => mermaidReady ||= script('mermaid.js').then(() => document.fonts.load('14px "Geist Sans"')).then(() => mermaid.initialize({ startOnLoad: false, securityLevel: 'strict', theme: 'dark', htmlLabels: false, flowchart: { htmlLabels: false }, fontFamily: getComputedStyle(document.body).getPropertyValue('--ui-font') || 'sans-serif' }));
+let queue = Promise.resolve(), nth = 0;
+const png = async (svg, w, h, k) => {
+  const i = new Image(); i.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg); await i.decode(); w ||= i.naturalWidth; h ||= i.naturalHeight; k = Math.min(k, 6000 / w, 6000 / h);
+  const c = document.createElement('canvas'); c.width = Math.ceil(w * k); c.height = Math.ceil(h * k); c.getContext('2d').drawImage(i, 0, 0, w * k, h * k); return { w, h, data: c.toDataURL('image/png').split(',')[1] };
+};
+let faces; // the formulas' fonts, inside the drawing: nothing it names is loaded from there
+const fontCss = async html => {
+  faces ||= fetch('katex.css').then(r => r.text()); let css = (await faces).replace(/,url\([^)]*\.(?:woff|ttf)\) format\("[^"]*"\)/g, '');
+  const used = new Set(['KaTeX_Main-Regular', 'KaTeX_Math-Italic', 'KaTeX_Size1-Regular', 'KaTeX_Size2-Regular', 'KaTeX_Size3-Regular', 'KaTeX_Size4-Regular']); for (const [re, f] of [[/mathbf|textbf/, 'KaTeX_Main-Bold'], [/boldsymbol/, 'KaTeX_Math-BoldItalic'], [/textit|mathit/, 'KaTeX_Main-Italic'], [/amsrm|mathbb/, 'KaTeX_AMS-Regular'], [/mathcal/, 'KaTeX_Caligraphic-Regular'], [/mathfrak/, 'KaTeX_Fraktur-Regular'], [/mathsf|textsf/, 'KaTeX_SansSerif-Regular'], [/mathscr|textscr/, 'KaTeX_Script-Regular'], [/mathtt|texttt/, 'KaTeX_Typewriter-Regular']]) if (re.test(html)) used.add(f);
+  const out = []; for (const m of css.matchAll(/@font-face\{[^}]*\}/g)) { const f = m[0].match(/fonts\/([\w-]+)\.woff2/)?.[1]; if (!used.has(f)) continue; const b = await (await fetch('fonts/' + f + '.woff2')).blob(); const url = await new Promise(ok => { const r = new FileReader(); r.onload = () => ok(r.result); r.readAsDataURL(b); }); out.push(m[0].replace(/url\([^)]*\)/, `url(${url})`)); }
+  return out.join('') + css.replace(/@font-face\{[^}]*\}/g, '');
+};
+const formula = async v => {
+  await katexReady(); const html = katex.renderToString(v.src, { displayMode: v.block, throwOnError: false });
+  const d = document.createElement('div'); d.style.cssText = `position:absolute; left:-90000px; white-space:nowrap; font-size:${v.size}px; line-height:1.55; font-family:'Geist Sans'`; d.innerHTML = `<span style="display:inline-block">${html}<i style="display:inline-block;width:0;height:0"></i></span>`; document.body.append(d); await document.fonts.ready; await Promise.all([...document.fonts].filter(f => f.family.startsWith('KaTeX') && f.status === 'loading').map(f => f.loaded));
+  const el = d.querySelector('.katex-html') || d.firstChild, r = el.getBoundingClientRect(), mark = d.querySelector('i').getBoundingClientRect(), rows = [...d.querySelectorAll('.katex-html, .base, .vlist, .mord, .tag')].map(e => e.getBoundingClientRect()).filter(q => q.width), left = Math.min(r.left, ...rows.map(q => q.left)), top = Math.min(r.top, ...rows.map(q => q.top)) - 2, right = Math.max(r.right, ...rows.map(q => q.right)) + 2, bottom = Math.max(r.bottom, ...rows.map(q => q.bottom)) + 2;
+  const w = Math.ceil(right - left), h = Math.ceil(bottom - top), o = d.getBoundingClientRect(); const xhtml = new XMLSerializer().serializeToString(d.firstChild); d.remove();
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}"><foreignObject x="${o.left - left}" y="${o.top - top}" width="${w + 40}" height="${h + 40}"><div xmlns="http://www.w3.org/1999/xhtml" style="white-space:nowrap; font-size:${v.size}px; line-height:1.55; color:${v.color}"><style>${(await fontCss(html)).replace(/&/g, '&amp;').replace(/</g, '&lt;')}</style>${xhtml}</div></foreignObject></svg>`;
+  await png(svg, w, h, v.k); return { ...await png(svg, w, h, v.k), base: mark.bottom - top }; // the second time its fonts are there
+};
+const diagram = async v => { await mermaidLoad(); const { svg } = await mermaid.render('m' + ++nth, v.src); document.getElementById('dm' + nth)?.remove(); const box = svg.match(/viewBox="[-\d.]+ [-\d.]+ ([\d.]+) ([\d.]+)"/); return png(svg.replace(/(<svg[^>]*?) width="100%"/, box ? `$1 width="${box[1]}" height="${box[2]}"` : '$1'), 0, 0, 2); };
+const drawing = v => { const t = document.createElement('template'); t.innerHTML = v.src.replace(/^<\?xml[^>]*>\s*/, ''); const e = t.content.querySelector('svg'); if (!e.hasAttribute('color')) e.setAttribute('color', v.color); if (!e.hasAttribute('xmlns')) e.setAttribute('xmlns', 'http://www.w3.org/2000/svg'); return png(new XMLSerializer().serializeToString(e), 0, 0, 2); };
+function draw(v) { queue = queue.then(() => new Promise(r => setTimeout(r))).then(() => (v.kind === 'mermaid' ? diagram : v.kind === 'svg' ? drawing : formula)(v)).then(r => say({ is: 'drawn', id: v.id, ...r }), e => say({ is: 'drawn', id: v.id, error: String(e?.message || e).slice(0, 300) })); }
+// ── What is clicked in them ──
+document.addEventListener('click', e => {
+  const t = e.target, on = s => t.closest?.(s); let b;
+  if ((b = on('.thr-link[data-href]'))) { e.preventDefault(); say({ is: 'link', to: b.dataset.href, id: b.closest('.slot').id.slice(1) }); }
+  else if ((b = on('.thr-code-copy'))) { say({ is: 'copy', text: b.parentElement.querySelector('.thr-code').textContent }); done(b); }
+  else if ((b = on('.thr-table-copy'))) { say({ is: 'copy', text: b.dataset.md }); done(b); }
+  else if ((b = on('.thr-code-run'))) say({ is: 'run', text: b.parentElement.querySelector('.thr-code').textContent, id: b.closest('.slot').id.slice(1) });
+  else if ((b = on('.thr-svg-toggle'))) { const w = b.closest('.thr-svg-wrap'); w.dataset.view = w.dataset.view === 'code' ? 'preview' : 'code'; b.innerHTML = `<i class="ph ph-${w.dataset.view === 'code' ? 'image' : 'code'}" aria-hidden="true"></i>`; }
+  else if ((b = on('.thr-html-expand'))) say({ is: 'expand', id: b.closest('.slot').id.slice(1) });
+  else if ((b = on('img.thr-rimg, img.thr-img')) && !on('.oui-block')) say({ is: 'image', src: b.dataset.path || b.currentSrc || b.src, name: b.alt || 'Image' });
+}, true);
+const done = b => { const i = b.querySelector('i'), was = i.className; i.className = 'ph ph-check'; setTimeout(() => { i.className = was; }, 1200); };
+for (const on of [true, false]) document.addEventListener(on ? 'focusin' : 'focusout', e => { if (e.target.matches('input, textarea, select, [contenteditable]')) say({ is: 'typing', on, id: e.target.closest('.slot')?.id.slice(1) }); });
+document.addEventListener('dragstart', e => { if (!e.target.closest?.('input, textarea')) e.preventDefault(); });
+window.addEventListener('scroll', () => window.scrollTo(0, 0));
+document.fonts.ready.then(() => { told = ''; arrange(); }); say({ is: 'ready' });
+</script></body></html>

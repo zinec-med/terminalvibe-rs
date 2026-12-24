@@ -1,0 +1,21 @@
+[package]
+name = "tv-app"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+description = "TerminalVibe desktop window: Chromium (CEF) showing the UI, over the Rust backend"
+
+[[bin]]
+name = "terminalvibe-desktop"
+path = "src/main.rs"
+
+[dependencies]
+tv-core = { path = "../core" }
+cef = { version = "=152.3.0", default-features = false }
+serde_json = { version = "1", features = ["preserve_order", "raw_value", "float_roundtrip"] }
+serde = { version = "1", features = ["derive"] }
+libc = "0.2"
+url = "2"
+arboard = { version = "3", default-features = false, features = ["image-data", "wayland-data-control"] }
+tungstenite = { version = "0.27", default-features = false, features = ["handshake"] }
+image = { version = "0.25", default-features = false, features = ["png"] }
