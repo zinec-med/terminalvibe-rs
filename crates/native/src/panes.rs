@@ -154,18 +154,36 @@ impl App {
         let Some(w): Option<&mut Ws> = self.model.now_mut() else { return }; let to = if has { g.group } else { w.focused().map(|g| g.id.clone()).unwrap_or_default() }; w.max = w.max.take().filter(|m| *m == to); w.active = id.clone();
         match w.group_mut(&|x| x.id == to) { Some(x) => { let at = g.at.min(x.tabs.len()); x.tabs.insert(at, t); x.active = id; } None => w.layout = Some(Node::Group(Group::of(t))) } self.changed();
     }
+    /// The model of the chat in front, how hard it thinks and what it may do, by keys.
+    fn pick_key(&mut self, k: &str) -> bool {
+        let Some(id) = self.owner().filter(|o| self.talks(o)) else { return false }; let p = self.pick_of(&id);
+        match k {
+            "pickModel" => { let s = crate::picker::Picker::new(self, &id); self.open_sheet(Box::new(s)); }
+            "nextAccess" => { let l: Vec<String> = self.agents.access(&p.harness).iter().filter(|a| a.1 != "Full access").map(|a| a.0.to_string()).collect(); let i = l.iter().position(|a| *a == p.access).map_or(0, |i| (i + 1) % l.len().max(1)); if let Some(a) = l.get(i) { self.chat_act(&id, &format!("access:{a}")); } }
+            _ => { let l = self.agents.models(&p.harness); let Some(m) = l.iter().find(|m| m.id == p.model).or(l.first()) else { return true }; if let Some(e) = next_level(&m.efforts, &m.effort, &p.effort, k == "effortUp") { self.chat_act(&id, &format!("effort:{e}")); } }
+        } true
+    }
     pub fn pane_key(&mut self, k: &str) -> bool {
         match k {
             "nextLayout" => self.next_plan(), "spreadPanes" => self.spread(), "typeAll" => self.type_all(), "paneNumbers" => self.number(), "swapNext" => self.trade(true), "swapPrev" => self.trade(false), "rotatePanes" => self.turn(true),
             "lastPane" => self.last_seat(true), "lastTab" => self.last_seat(false), "growLeft" => self.grow(-1, 0), "growRight" => self.grow(1, 0), "growUp" => self.grow(0, -1), "growDown" => self.grow(0, 1), "reopenTab" => self.reopen(), "prevPrompt" => return self.to_prompt(true), "nextPrompt" => return self.to_prompt(false), "copyMode" => return self.read_mode(), "nextAlert" => self.next_alert(), "openWork" => { let Some(h) = self.owner().filter(|o| self.talks(o)) else { return false }; if self.in_git(&h) { self.open_work(&h, "git"); } else { self.say("This chat's folder is not in a Git repository"); } } "pasteHistory" => self.palette(crate::palette::Mode::Clips),
+            "shortcutList" => self.settings_page(Some("shortcuts")), "pickModel" | "effortUp" | "effortDown" | "nextAccess" => return self.pick_key(k),
             "restartTerminal" | "saveOutput" | "logOutput" | "watchTalk" | "watchHush" | "copyOutput" => { let Some((t, _)) = self.active_tv() else { return false }; let k = match k { "restartTerminal" => "restart", "saveOutput" => "saveOutput", "logOutput" => "logOutput", "watchTalk" => "watchTalk", "watchHush" => "watchHush", _ => "copyOutput" }; self.more(&t, k); }
             _ => match PLANS.iter().find(|p| p.1 == k) { Some(p) => self.plans(p.0, true), None => return false },
         } true
     }
 }
 
+/// One step up or down from how hard it thinks; nothing at the end.
+fn next_level(all: &[String], own: &str, now: &str, up: bool) -> Option<String> {
+    let at = |e: &str| all.iter().position(|x| x == e); let i = at(now).filter(|_| now != "default").or_else(|| at(own)).or_else(|| at(now))?; let e = all.get(if up { i + 1 } else { i.checked_sub(1)? })?; Some(if e == own { "default".into() } else { e.clone() })
+}
 #[cfg(test)] mod tests {
     use super::*;
+    #[test] fn levels() {
+        let l: Vec<String> = ["low", "medium", "high"].map(Into::into).into(); let n = |e: &str, up| super::next_level(&l, "medium", e, up); assert_eq!((n("default", true).as_deref(), n("default", false).as_deref()), (Some("high"), Some("low"))); assert_eq!((n("low", true).as_deref(), n("high", false).as_deref()), (Some("default"), Some("default"))); assert_eq!((n("high", true), n("low", false)), (None, None));
+        let l = vec!["default".to_string(), "low".into()]; assert_eq!(super::next_level(&l, "default", "default", true).as_deref(), Some("low")); assert_eq!(super::next_level(&l, "default", "low", false).as_deref(), Some("default"));
+    }
     fn groups(n: usize) -> Vec<Group> { (0..n).map(|i| Group { id: format!("g{i}"), active: String::new(), tabs: vec![], raw: Map::new() }).collect() }
     fn ids(n: &Node) -> Vec<String> { let mut l = vec![]; n.groups(&mut l); l.iter().map(|g| g.id.clone()).collect() }
     #[test] fn plans_keep_every_pane() {
