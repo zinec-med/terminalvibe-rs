@@ -23,16 +23,17 @@ fn scan(pane: &str) -> Arc<All> {
 }
 #[cfg(target_os = "macos")]
 fn scan(pane: &str) -> Arc<All> {
-    type Memo = HashMap<i32, (u64, Option<String>, Arc<Vec<String>>)>;
+    type Memo = HashMap<i32, ((u64, String), Option<String>, Arc<Vec<String>>)>;
     static LAST: Mutex<Option<(String, Instant, Arc<All>)>> = Mutex::new(None); static MEMO: LazyLock<Mutex<Memo>> = LazyLock::new(Default::default); let mut last = LAST.lock().unwrap();
     if let Some((_, _, a)) = last.as_ref().filter(|l| l.0 == pane && l.1.elapsed() < Duration::from_millis(750)) { return a.clone(); }
     let (mut all, mut memo, mut old, me) = (All::new(), Memo::new(), MEMO.lock().unwrap(), unsafe { libc::getuid() });
     for pid in crate::sys::pids() {
         let Some(s) = crate::sys::process(pid) else { continue }; let mut p = Proc { pid, ppid: s.ppid, comm: s.name, ..Default::default() };
         if s.uid == me && !s.ended {
-            let m = old.remove(&pid).filter(|m| m.0 == s.start).unwrap_or_else(|| (s.start, tasks::pane_env(pid), Arc::new(procs::argv(pid)))); p.args = m.2.clone();
+            let key = (s.start, p.comm.clone()); let m = old.remove(&pid).filter(|m| m.0 == key).unwrap_or_else(|| (key, tasks::pane_env(pid), Arc::new(procs::argv(pid)))); p.args = m.2.clone();
             if m.1.as_deref() == Some(pane) { p.mine = true; p.ticks = (crate::sys::usage(pid).1 * 100.0) as u64; if p.args.is_empty() { p.args = Arc::new(vec![p.comm.clone()]); } p.cwd = crate::sys::cwd(pid); p.started = s.start as f64 / 1000.0; }
-            memo.insert(pid, m);
+            // One that has just begun may still be what started it, and is that no longer a moment later.
+            if now_ms() as f64 - s.start as f64 / 1000.0 > 3000.0 { memo.insert(pid, m); }
         }
         all.insert(pid, p);
     }
