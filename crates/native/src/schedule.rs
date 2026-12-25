@@ -11,21 +11,33 @@ use winit::event::KeyEvent;
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 
 /// The parts: tabs, the steps up and down of the fields, the fields (hours, minutes, seconds; hour and minute of the clock), AM and PM, the clock's numbers, and the buttons.
-const TAB: u32 = 1; const UP: u32 = 10; const DOWN: u32 = 20; const FIELD: u32 = 30; const HALF: u32 = 40; const TICK: u32 = 50; const CANCEL: u32 = 70; const SEND: u32 = 71;
+const TAB: u32 = 1; const UP: u32 = 10; const DOWN: u32 = 20; const FIELD: u32 = 30; const HALF: u32 = 40; const TICK: u32 = 50; const CANCEL: u32 = 70; const SEND: u32 = 71; const AGAIN: u32 = 80;
+/// How often it goes again: what is said, and what is kept.
+const OFTEN: [(&str, &str); 4] = [("Once", ""), ("Daily", "day"), ("Weekdays", "workday"), ("Weekly", "week")];
+/// When a message that repeats goes the next time.
+pub fn next(how: &str, at: i64, now: i64) -> Option<i64> {
+    if let Some(n) = how.strip_prefix("every:") { let n: i64 = n.parse().ok().filter(|n| *n >= 1000)?; return Some(at + n * ((now - at).max(0) / n + 1)); }
+    let was = crate::web::tm(at); let time = at - crate::web::day_start(at); let today = crate::web::day_start(now) + 12 * 3_600_000;
+    (0..9).map(|d| crate::web::day_start(today + d * 86_400_000) + time).find(|t| *t > now && match how { "day" => true, "workday" => (1..6).contains(&crate::web::tm(*t).tm_wday), "week" => crate::web::tm(*t).tm_wday == was.tm_wday, _ => false })
+}
+/// The same in words.
+pub fn often(how: &str) -> Option<String> { Some(match how { "day" => "Every day".into(), "workday" => "On weekdays".into(), "week" => "Every week".into(), _ => { let s = how.strip_prefix("every:")?.parse::<i64>().ok()? / 1000; let l: Vec<String> = [(s / 3600, "h"), (s / 60 % 60, "m"), (s % 60, "s")].iter().filter(|x| x.0 > 0).map(|x| format!("{}{}", x.0, x.1)).collect(); format!("Every {}", l.join(" ")) } }) }
 const LOW: [i64; 5] = [0, 0, 0, 1, 0]; const HIGH: [i64; 5] = [99_999, 59, 59, 12, 59];
-pub struct Schedule { chat: String, clock: bool, f: [Field; 5], pm: bool, minutes: bool, on: u32, keys: bool, wrong: Option<(usize, String)> }
+pub struct Schedule { chat: String, clock: bool, f: [Field; 5], pm: bool, minutes: bool, on: u32, keys: bool, again: usize, wrong: Option<(usize, String)> }
 fn field(v: i64) -> Field { let text = format!("{v:02}"); Field { cur: text.len(), text, all: true, ..Default::default() } }
 
 impl Schedule {
     fn new(chat: &str, at: i64) -> Schedule {
         let t = crate::web::tm(at / 300_000 * 300_000 + 300_000); let h = t.tm_hour as i64;
-        Schedule { chat: chat.into(), clock: false, f: [field(0), field(0), field(50), field((h + 11) % 12 + 1), field(t.tm_min as i64)], pm: h >= 12, minutes: false, on: TAB, keys: true, wrong: None }
+        Schedule { chat: chat.into(), clock: false, f: [field(0), field(0), field(50), field((h + 11) % 12 + 1), field(t.tm_min as i64)], pm: h >= 12, minutes: false, on: TAB, keys: true, again: 0, wrong: None }
     }
     fn value(&self, i: usize) -> Option<i64> { self.f[i].text.trim().parse().ok().filter(|v| (LOW[i]..=HIGH[i]).contains(v)) }
     /// What Tab goes through.
     fn stops(&self) -> Vec<u32> {
-        let mut l = vec![TAB + self.clock as u32]; if self.clock { l.extend([FIELD + 3, FIELD + 4, HALF + self.pm as u32, TICK + self.near()]); } else { for i in 0..3 { l.extend([UP + i, FIELD + i, DOWN + i]); } } l.extend([CANCEL, SEND]); l
+        let mut l = vec![TAB + self.clock as u32]; if self.clock { l.extend([FIELD + 3, FIELD + 4, HALF + self.pm as u32, TICK + self.near()]); } else { for i in 0..3 { l.extend([UP + i, FIELD + i, DOWN + i]); } } l.extend([AGAIN + self.often() as u32, CANCEL, SEND]); l
     }
+    /// A countdown starts over or it doesn't; a time of day has more ways.
+    fn often(&self) -> usize { if self.clock { self.again } else { self.again.min(1) } }
     /// The number of the clock next to the time.
     fn near(&self) -> u32 { match (self.value(3 + self.minutes as usize), self.minutes) { (Some(v), true) => ((v + 2) / 5 % 12) as u32, (Some(v), false) => (v % 12) as u32, _ => 0 } }
     fn focus(&mut self, on: u32) {
@@ -50,6 +62,7 @@ impl Schedule {
         let at = now(); let send = match self.when(at) { Ok(t) => t, Err(e) => { self.focus(FIELD + e.0 as u32); self.wrong = Some(e); return false; } };
         let id = self.chat.clone(); let Some(c) = a.chats.get(&id) else { return true }; let (typed, files) = (c.edit.text.trim().to_owned(), c.files.clone()); let text = message(&typed, &files); if text.is_empty() { return true; }
         let m = json!({ "id": crate::model::uuid(), "typed": typed, "files": files, "text": text, "sendAt": send, "scheduleMode": if self.clock { "clock" } else { "countdown" }, "at": at });
+        let mut m = m; if self.often() > 0 { m["repeat"] = json!(if self.clock { OFTEN[self.again].1.to_owned() } else { format!("every:{}", send - at) }); }
         a.chat_set(&id, |c| { let l = list(c, "queuedMessages"); let first = l.is_empty(); l.push(m); if first { c.as_object_mut().unwrap().remove("queuePaused"); } });
         a.clear_draft(&id); if let Some(c) = a.chats.get_mut(&id) { c.stick = true; } a.redraw_chat(&id); true
     }
@@ -58,7 +71,7 @@ impl Schedule {
         match part {
             1 | 2 => { self.focus(part); self.clock = part == 2; self.wrong = None; }
             10..=12 => { self.focus(part); self.step((part - UP) as usize, 1); } 20..=22 => { self.focus(part); self.step((part - DOWN) as usize, -1); }
-            40 | 41 => { self.focus(part); self.pm = part == 41; self.wrong = None; } 50..=61 => self.pick(part - TICK),
+            40 | 41 => { self.focus(part); self.pm = part == 41; self.wrong = None; } 50..=61 => self.pick(part - TICK), 80..=83 => { self.focus(part); self.again = (part - AGAIN) as usize; }
             CANCEL => return false, SEND => return !self.submit(a), _ => {}
         }
         true
@@ -72,7 +85,7 @@ impl App {
 }
 impl Sheet for Schedule {
     fn paint(&mut self, a: &mut App, cv: &mut Canvas) {
-        let p = Pen::of(a); let (t, k) = (p.t.clone(), p.k); let z = |v: f32| p.z(v); let one = p.one(); let r = p.page(a, cv, 380.0, if self.clock { 520.0 } else { 310.0 }, 16.0); let (x, w) = (r.x + z(21.0), r.w - z(42.0));
+        let p = Pen::of(a); let (t, k) = (p.t.clone(), p.k); let z = |v: f32| p.z(v); let one = p.one(); let r = p.page(a, cv, 380.0, if self.clock { 562.0 } else { 352.0 }, 16.0); let (x, w) = (r.x + z(21.0), r.w - z(42.0));
         let light = mix(t.bg, t.fg, 0.14); let glow = mix(t.bg, t.accent, 0.6); let keys = self.keys; let on = self.on; let mut hit = |a: &mut App, r: Rect, n: u32| a.hits.push((r, crate::app::Hit::Sheet(n))); let mid = |cv: &mut Canvas, cx: i32, base: i32, s: &str, weight: usize, size: f32, c| { let n = cv.width(s, weight, size * k); cv.text(cx - n / 2, base, s, weight, size * k, c); };
         // Digits as in a terminal, in the middle of a place.
         let digits = |cv: &mut Canvas, cx: f32, cy: f32, s: &str, size: f32, c| { let n = s.chars().count() as f32 * 0.6 * size * k; crate::view::mono(cv, (cx - n / 2.0).round() as i32, (cy + 0.355 * size * k).round() as i32, n.ceil() as i32 + z(4.0), s, size * k, c); };
@@ -112,8 +125,11 @@ impl Sheet for Schedule {
                 if keys && on == part { cv.ring(b.inset(-z(3.0)), 2.0 * k, t.accent); } if is { cv.round(b, n / 2.0, t.accent, 1.0, 2.0); } else if p.on(part) { cv.round(b, n / 2.0, t.hover, 1.0, 2.0); }
                 digits(cv, x, y, &if self.minutes { format!("{val:02}") } else { val.to_string() }, 12.5, if is { t.bg } else { t.fg }); hit(a, b, part);
             }
-            mid(cv, r.x + r.w / 2, f.y + f.h + z(26.3), "Sends at the next occurrence of this time.", REGULAR, 12.0, t.muted);
+            mid(cv, r.x + r.w / 2, f.y + f.h + z(26.3), ["Sends at the next occurrence of this time.", "Sends every day at this time.", "Sends at this time from Monday to Friday.", "Sends at this time every week, on that day."][self.again], REGULAR, 12.0, t.muted);
         }
+        // Once or again and again.
+        let row = Rect::new(x, r.y + r.h - z(91.0), w, z(32.0)); let l: Vec<&str> = if self.clock { OFTEN.iter().map(|o| o.0).collect() } else { vec!["Once", "Repeat"] }; let n = l.len() as i32; let wide = (w - z(6.0) * (n - 1)) / n;
+        for (i, l) in l.into_iter().enumerate() { let part = AGAIN + i as u32; let b = Rect::new(row.x + i as i32 * (wide + z(6.0)), row.y, wide, row.h); let is = self.often() == i; if keys && on == part { cv.frame(b.inset(-z(3.0)), 14.0 * k, 2.0 * k, glow); } if is { cv.round(b, 11.0 * k, mix(t.bg, t.accent, 0.15), 1.0, 4.0); } else if p.on(part) { cv.round(b, 11.0 * k, t.hover, 1.0, 4.0); } cv.frame(b, 11.0 * k, k, if is { mix(t.bg, t.accent, 0.5) } else { t.border }); mid(cv, b.x + b.w / 2, b.y + z(20.4), l, MEDIUM, 12.0, if is { t.accent } else if p.on(part) { t.fg } else { t.muted }); hit(a, b, part); }
         // The foot.
         let foot = Rect::new(r.x, r.y + r.h - z(45.0), r.w, z(45.0)); let was = cv.clip; cv.clip = foot.cut(&was); cv.round(r, 19.0 * k, t.surface, 1.0, 4.0); cv.fill(Rect { h: one, ..foot }, light); cv.clip = was; p.edge(cv, r);
         let mut right = r.x + r.w - z(13.0);
@@ -141,6 +157,7 @@ impl Sheet for Schedule {
             _ => match self.on {
                 1 | 2 if by.abs() == 1 || matches!(e.logical_key, Key::Named(NamedKey::Home | NamedKey::End)) => { let to = if e.logical_key == Key::Named(NamedKey::Home) { 1 } else if e.logical_key == Key::Named(NamedKey::End) { 2 } else { 3 - self.on }; return self.does(a, to); }
                 40 | 41 if by != 0 => { let to = 81 - self.on; return self.does(a, to); }
+                80..=83 if by != 0 => { let n = if self.clock { 4 } else { 2 }; let to = AGAIN + (self.on - AGAIN + if by < 0 { n - 1 } else { 1 }) % n; return self.does(a, to); }
                 50..=61 if by != 0 => self.on = TICK + (self.on - TICK + if by < 0 { 11 } else { 1 }) % 12,
                 _ => if let Some(i) = self.typed() {
                     if by.abs() == 2 { self.step(i, if by < 0 { 1 } else { -1 }); self.f[i].all = false; }
@@ -153,6 +170,12 @@ impl Sheet for Schedule {
 }
 #[cfg(test)] mod tests {
     use super::*;
+    #[test] fn again() {
+        let h = 3_600_000; let n = crate::web::day_start(now()) + 10 * h; assert_eq!(next("every:60000", n, n), Some(n + 60_000)); assert_eq!(next("every:60000", n, n + 150_000), Some(n + 180_000)); let hm = |t: i64| { let t = crate::web::tm(t); (t.tm_hour, t.tm_min) };
+        let d = next("day", n, n).unwrap(); assert!(d > n + 22 * h && d < n + 26 * h && hm(d) == (10, 0)); let mut t = n; for _ in 0..14 { t = next("workday", n, t).unwrap(); assert!((1..6).contains(&crate::web::tm(t).tm_wday) && hm(t) == (10, 0)); }
+        let w = next("week", n, n + h).unwrap(); assert_eq!((crate::web::tm(w).tm_wday, (w - n + 12 * h) / (24 * h)), (crate::web::tm(n).tm_wday, 7)); assert_eq!(next("day", n, n - 1), Some(n)); assert_eq!(next("no", n, n), None);
+        assert_eq!((often("every:5400000").unwrap(), often("workday").unwrap(), often("")), ("Every 1h 30m".into(), "On weekdays".into(), None));
+    }
     #[test] fn times() {
         let n = now(); let mut s = Schedule::new("x", n); assert_eq!(s.when(n), Ok(n + 50_000)); s.step(2, 20); assert_eq!(s.when(n), Ok(n + 59_000)); s.f[2] = field(0); assert_eq!(s.when(n).unwrap_err().0, 2); s.step(0, 1); assert_eq!(s.when(n), Ok(n + 3_600_000)); s.f[1].text = "75".into(); assert_eq!(s.when(n).unwrap_err(), (1, "Value must be less than or equal to 59.".into()));
         // The clock starts at the next five minutes, and its numbers go from the hour to the minute.
