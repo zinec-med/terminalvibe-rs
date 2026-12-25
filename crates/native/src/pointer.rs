@@ -186,11 +186,11 @@ impl App {
     // ── Time ──
     /// Moves what moves over the pages; when to look again.
     pub fn over_tick(&mut self, now: Instant) -> Option<Instant> {
-        if self.over.is_empty() { return None; } let calm = self.calm(); let mut next: Option<Instant> = None; for key in self.over.keys().cloned().collect::<Vec<_>>() {
+        let (mut next, open) = self.lay.due(now); if open { self.place_pages(); } if self.over.is_empty() { return next; } let calm = self.calm(); for key in self.over.keys().cloned().collect::<Vec<_>>() {
             let (w, h) = self.extent_of(&key); let unseen = self.unseen(&key); let r = self.page_rect(&key); let k = self.scale; if self.tab(&key).is_none() { if let Some(mut o) = self.over.remove(&key) { o.free(); } continue; }
-            let o = self.over.get_mut(&key).unwrap(); let mut by = |t: Instant| next = Some(next.map_or(t, |n: Instant| n.min(t))); let past = |t: &mut Option<Instant>| t.take_if(|t| *t <= now).is_some();
+            let laid = self.laid(&key); let o = self.over.get_mut(&key).unwrap(); let mut by = |t: Instant| next = Some(next.map_or(t, |n: Instant| n.min(t))); let past = |t: &mut Option<Instant>| t.take_if(|t| *t <= now).is_some();
             // What is seen around the cursor and at the edges has to be the page as it is now.
-            if !unseen && (o.on.is_some() || o.locked()) && self.web.page(&key).is_some_and(|p| p.direct && p.taken != 0 && p.failed.is_none()) {
+            if !unseen && !laid && (o.on.is_some() || o.locked()) && self.web.page(&key).is_some_and(|p| p.direct && p.taken != 0 && p.failed.is_none()) {
                 let gap = if o.way != Way::Still || o.beat_at.is_some_and(|t| now < t + ms(1500)) { 90 } else { 400 }; let due = match (o.looking, o.looked) { (Some(t), _) => t + ms(2000), (_, Some(t)) => t + ms(gap), _ => now };
                 if due <= now { o.looking = Some(now); by(now + ms(2000)); self.web.say(&key, "cdp", json!({ "send": { "id": crate::app::LOOK, "method": "Page.captureScreenshot", "params": { "format": "jpeg", "quality": 90, "optimizeForSpeed": true } } })); } else { by(due); }
             } let o = self.over.get_mut(&key).unwrap();
@@ -236,6 +236,11 @@ impl App {
     }
     pub fn over_hits(&self, key: &str, r: Rect, fonts: &mut Fonts) -> Vec<(Rect, Hit)> { let mut l = vec![]; if self.over.get(key).is_some_and(|o| o.hover.is_some()) { if let Some((b, p)) = self.bar_rect(key, r, fonts) { l.push((b, Hit::Over(key.into(), 9))); l.extend(p.into_iter().filter(|p| p.1 != 9).map(|(r, n)| (r, Hit::Over(key.into(), n)))); } } l }
 
+    /// The bar once it is all there: solid, and to be clicked.
+    pub fn over_solid(&self, key: &str, r: Rect, fonts: &mut Fonts) -> Vec<Rect> { let now = Instant::now(); if self.over.get(key).is_none_or(|o| o.hover.is_none_or(|s| along(s, now, 160.0) < 1.0)) { return vec![]; } self.bar_rect(key, r, fonts).map_or(vec![], |b| crate::lay::solid(b.0, 16.0 * self.scale)) }
+    /// Where the light along the page's edges is.
+    pub fn over_rim(&self, key: &str, r: Rect) -> Vec<Rect> { if self.over.get(key).is_none_or(|o| !o.locked()) { return vec![]; } let n = (30.0 * self.scale) as i32 + 1; if r.w <= 2 * n || r.h <= 2 * n { return vec![r]; } vec![Rect { h: n, ..r }, Rect { y: r.y + r.h - n, h: n, ..r }, Rect { y: r.y + n, w: n, h: r.h - 2 * n, ..r }, Rect { x: r.x + r.w - n, y: r.y + n, w: n, h: r.h - 2 * n }] }
+
     // ── Painting ──
     /// All of it that lies in `part` of the page at `r`.
     pub fn over_paint(&mut self, cv: &mut Canvas, key: &str, r: Rect, part: Rect) {
@@ -260,7 +265,7 @@ fn ring(cv: &mut Canvas, r: Rect, c: Rgb, k: f32, a: f32) {
             if s.w <= 0 || s.h <= 0 { continue; } let m: Vec<u8> = (s.y..s.y + s.h).flat_map(|y| (s.x..s.x + s.w).map(move |x| (x, y))).map(|(x, y)| { let (dx, dy) = ((x - r.x).min(r.x + r.w - 1 - x), (y - r.y).min(r.y + r.h - 1 - y)); ((if dx.min(dy) == 0 { one(0) } else { 1.0 - (1.0 - one(dx)) * (1.0 - one(dy)) }) * 255.0) as u8 }).collect(); cv.mask(s, &m, c, 1.0);
         } return;
     }
-    for y in q.y..q.y + q.h { let dy = (y - r.y).min(r.y + r.h - 1 - y); for x in q.x..q.x + q.w { let dx = (x - r.x).min(r.x + r.w - 1 - x); if dx.min(dy) > far { if dy > far { continue; } } let one = |d: i32| if d > far { 0.0 } else { l[d.max(0) as usize] }; let v = if dx.min(dy) == 0 { one(0) } else { 1.0 - (1.0 - one(dx)) * (1.0 - one(dy)) }; if v > 0.002 { let i = (y * cv.w + x) as usize; cv.px[i] = mix(cv.px[i], c, v); } } }
+    for y in q.y..q.y + q.h { let dy = (y - r.y).min(r.y + r.h - 1 - y); let mid = if dy > far { (r.x + far + 1).clamp(q.x, q.x + q.w)..(r.x + r.w - 1 - far).clamp(q.x, q.x + q.w) } else { q.x..q.x }; for x in (q.x..mid.start).chain(mid.end.max(mid.start)..q.x + q.w) { let dx = (x - r.x).min(r.x + r.w - 1 - x); if dx.min(dy) > far { if dy > far { continue; } } let one = |d: i32| if d > far { 0.0 } else { l[d.max(0) as usize] }; let v = if dx.min(dy) == 0 { one(0) } else { 1.0 - (1.0 - one(dx)) * (1.0 - one(dy)) }; if v > 0.002 { let i = (y * cv.w + x) as usize; cv.px[i] = mix(cv.px[i], c, v); } } }
 }
 /// Where the pixel is, how far from a line of points, and how far along it.
 fn trail(cv: &mut Canvas, p: &[P], r: Rect, k: f32, c: Rgb, wide: f32, alpha: f32, grow: bool) {

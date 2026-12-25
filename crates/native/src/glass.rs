@@ -170,10 +170,12 @@ impl App {
         let mut px = self.glass.base.clone(); let w = self.size.0; let whole = Rect::new(0, 0, w, self.size.1); if px.len() != (w * self.size.1) as usize { return; }
         for id in self.web.pages.iter().filter(|p| p.1.direct && self.web.seen(p.0)).map(|p| p.0.clone()).collect::<Vec<_>>() {
             let Some(r) = self.page_rect(&id).map(|r| r.cut(&whole)).filter(|r| r.w > 0 && r.h > 0) else { continue }; let empty = |g: &(i32, i32, Vec<u32>)| g.2.iter().step_by(7).filter(|p| **p & 0xffffff == 0).count() * 7 > g.2.len() / 100 * 97;
-            let mut g = self.web.slots.grab(&id).filter(|g| !empty(g));
-            if g.is_none() { if self.glass.pages.get(&id).is_none_or(|t| t.elapsed() > Duration::from_millis(400)) { self.glass.pages.insert(id.clone(), Instant::now()); self.web.say(&id, "cdp", json!({ "send": { "id": SEEN, "method": "Page.captureScreenshot", "params": { "format": "jpeg", "quality": 85, "optimizeForSpeed": true } } })); } g = PAGES.lock().unwrap().get(&id).cloned(); }
+            let mut bare = false; let mut g = self.web.slots.grab(&id).filter(|g| !empty(g));
+            if g.is_none() { if self.glass.pages.get(&id).is_none_or(|t| t.elapsed() > Duration::from_millis(400)) { self.glass.pages.insert(id.clone(), Instant::now()); self.web.say(&id, "cdp", json!({ "send": { "id": SEEN, "method": "Page.captureScreenshot", "params": { "format": "jpeg", "quality": 85, "optimizeForSpeed": true } } })); } g = PAGES.lock().unwrap().get(&id).cloned(); bare = self.laid(&id); }
             let Some((gw, gh, g)) = g else { continue }; let holes = self.web.slots.holes(&id);
             for y in r.y..(r.y + r.h).min(r.y + gh) { for x in r.x..(r.x + r.w).min(r.x + gw) { if !holes.iter().any(|h| h.has(x, y)) { px[(y * w + x) as usize] = g[((y - r.y) * gw + x - r.x) as usize] & 0xffffff; } } }
+            // (The browser's picture has nothing of the layer over it.)
+            if bare { self.lay_on(&mut px, &id, r, r); }
         }
         let about = self.about(); let mut shot = SHOT.0.lock().unwrap();
         // The same again is no news: who waits would only ask again at once, and keep this thread from its work.

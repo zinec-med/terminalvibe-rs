@@ -5,7 +5,7 @@ use crate::paint::Rect;
 use std::collections::HashMap;
 
 #[derive(Default)]
-struct Slot { win: u64, /** The engine's own window in it, once it says so. */ child: Option<u64>, /** It belongs to a browser that doesn't know where it is. */ guest: bool, at: Rect, size: (i32, i32), shown: bool, holes: Vec<Rect>, deaf: bool }
+struct Slot { win: u64, /** The engine's own window in it, once it says so. */ child: Option<u64>, /** It belongs to a browser that doesn't know where it is. */ guest: bool, at: Rect, size: (i32, i32), shown: bool, holes: Vec<Rect>, deaf: bool, /** What an agent does there lies over it (see `lay`). */ laid: bool }
 #[derive(Default)]
 pub struct Slots { sys: Option<sys::Sys>, l: HashMap<String, Slot>, /** One more that waits, for a page that opens a window: the engine must be told at once where. */ spare: u64 }
 impl Slots {
@@ -20,7 +20,7 @@ impl Slots {
     pub fn spare(&mut self) -> u64 { if self.spare == 0 { self.spare = self.sys.as_ref().and_then(|s| s.make(800, 600, false)).unwrap_or(0); } self.spare }
     /// The engine used the one that waited, for this page.
     pub fn took(&mut self, id: &str, win: u64) -> bool { if win == 0 || win != self.spare { return false; } self.spare = 0; self.l.insert(id.into(), Slot { win, ..Default::default() }); true }
-    pub fn child(&mut self, id: &str, child: u64) { let Some(sys) = &self.sys else { return }; if let Some(s) = self.l.get_mut(id) { if let Some(o) = s.child.filter(|o| *o != child && s.guest) { sys.leave(o); } s.child = Some(child); if s.guest { sys.adopt(child, s.win); } if s.size.0 > 0 { sys.size(child, s.size); } if !s.shown { sys.awake(child, false, s.guest); } else if s.guest { sys.awake(child, true, true); #[cfg(windows)] sys.anew(child, None); } } }
+    pub fn child(&mut self, id: &str, child: u64) { let Some(sys) = &self.sys else { return }; if let Some(s) = self.l.get_mut(id) { if std::mem::take(&mut s.laid) { sys.lift(s.win); } if let Some(o) = s.child.filter(|o| *o != child && s.guest) { sys.leave(o); } s.child = Some(child); if s.guest { sys.adopt(child, s.win); } if s.size.0 > 0 { sys.size(child, s.size); } if !s.shown { sys.awake(child, false, s.guest); } else if s.guest { sys.awake(child, true, true); #[cfg(windows)] sys.anew(child, None); } } }
     /// How big the page is. (Its place may be smaller for a while, as when a sidebar slides.)
     pub fn size(&mut self, id: &str, size: (i32, i32)) { let Some(sys) = &self.sys else { return }; if let Some(s) = self.l.get_mut(id).filter(|s| s.size != size) { s.size = size; if let Some(c) = s.child { sys.size(c, size); } } }
     /// Where it is now, and what of it isn't its own. `deaf`: the mouse there is ours.
@@ -38,10 +38,18 @@ impl Slots {
     pub fn ready(&self, id: &str) -> bool { self.l.get(id).is_some_and(|s| s.child.is_some()) }
     /// What isn't its own there now, in the window.
     pub fn holes(&self, id: &str) -> Vec<Rect> { self.l.get(id).map_or(vec![], |s| s.holes.iter().map(|h| Rect { x: h.x + s.at.x, y: h.y + s.at.y, ..*h }).collect()) }
-    pub fn close(&mut self, id: &str) { if let (Some(sys), Some(s)) = (&self.sys, self.l.remove(id)) { if let (true, Some(c)) = (s.guest, s.child) { sys.leave(c); } sys.end(s.win); } }
+    pub fn close(&mut self, id: &str) { if let (Some(sys), Some(s)) = (&self.sys, self.l.remove(id)) { if s.laid { sys.lift(s.win); } if let (true, Some(c)) = (s.guest, s.child) { sys.leave(c); } sys.end(s.win); } }
     pub fn names(&self) -> Vec<String> { self.l.keys().cloned().collect() }
     /// What one sees there now.
     pub fn grab(&self, id: &str) -> Option<(i32, i32, Vec<u32>)> { let s = self.l.get(id).filter(|s| s.shown && s.at.w > 0 && s.at.h > 0)?; Some((s.at.w, s.at.h, self.sys.as_ref()?.grab(s.win, s.at.w, s.at.h)?)) }
+    /// The same without what lies over it, where that can be had.
+    pub fn plain(&self, id: &str) -> Option<(i32, i32, Vec<u32>)> { #[cfg(target_os = "linux")] if let Some((s, c)) = self.l.get(id).filter(|s| s.laid && s.shown && s.at.w > 0 && s.at.h > 0 && s.size == (s.at.w, s.at.h)).and_then(|s| Some((s, s.child?))) { if let Some(p) = self.sys.as_ref()?.grab(c, s.at.w, s.at.h) { return Some((s.at.w, s.at.h, p)); } } self.grab(id) }
+    /// Whether something see-through can lie over a page while that goes on drawing.
+    pub fn lays(&self) -> bool { self.sys.as_ref().is_some_and(|s| s.lays()) }
+    /// These parts of what lies over a page are so now.
+    pub fn lay(&mut self, id: &str, size: (i32, i32), l: Vec<crate::lay::Part>) { let Some(sys) = &self.sys else { return }; if let Some((s, c)) = self.l.get_mut(id).and_then(|s| { let c = s.child?; Some((s, c)) }) { s.laid = true; sys.lay(s.win, c, size, l); } }
+    /// Nothing does any more.
+    pub fn lift(&mut self, id: &str) { let Some(sys) = &self.sys else { return }; if let Some(s) = self.l.get_mut(id) { if std::mem::take(&mut s.laid) { sys.lift(s.win); } } }
     pub fn whose(&self, win: u64) -> Option<String> { self.l.iter().find(|s| s.1.win == win).map(|s| s.0.clone()) }
     /// Whose window has the keyboard.
     pub fn typing(&self) -> Option<String> { let sys = self.sys.as_ref()?; let l = sys.typing(); self.l.iter().find(|(_, s)| l.contains(&s.win)).map(|s| s.0.clone()) }
@@ -73,6 +81,9 @@ mod sys {
     impl Sys {
         pub fn new(_: &winit::window::Window) -> Option<Sys> { None }
         pub fn put(&self, w: u64, at: Rect) { match *self {} }
+        pub fn lays(&self) -> bool { match *self {} }
+        pub fn lay(&self, w: u64, child: u64, size: (i32, i32), l: Vec<crate::lay::Part>) { match *self {} }
+        pub fn lift(&self, w: u64) { match *self {} }
         pub fn size(&self, w: u64, s: (i32, i32)) { match *self {} }
         pub fn show(&self, w: u64, on: bool) { match *self {} }
         pub fn adopt(&self, w: u64, into: u64) { match *self {} }
@@ -95,7 +106,7 @@ mod sys {
     use winit::raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle};
     use x11rb::{connection::Connection, protocol::{shape::{ConnectionExt as _, SK, SO}, xproto::*}, wrapper::ConnectionExt as _, xcb_ffi::XCBConnection};
     /// The connection is the window's own, so that what is moved here and what is painted there keep their order.
-    pub struct Sys { watch: std::sync::mpsc::Sender<(u32, bool)>, c: XCBConnection, _x: std::mem::ManuallyDrop<tiny_xlib::Display>, host: u32, /** It has the keyboard while this window does: from the window itself, keys would go to the page under the mouse. */ keys: u32, state: u32, hidden: u32, full: u32 }
+    pub struct Sys { watch: std::sync::mpsc::Sender<(u32, bool)>, lay: Option<std::sync::mpsc::Sender<super::over::Say>>, c: XCBConnection, _x: std::mem::ManuallyDrop<tiny_xlib::Display>, host: u32, /** It has the keyboard while this window does: from the window itself, keys would go to the page under the mouse. */ keys: u32, state: u32, hidden: u32, full: u32 }
     /// Clicks in pages are the engine's, but this window must hear of them: they pass by here first, as they do for a window manager.
     fn clicks(new: std::sync::mpsc::Receiver<(u32, bool)>) {
         let guests = std::sync::Arc::new(std::sync::Mutex::new(vec![])); let known = guests.clone();
@@ -115,7 +126,7 @@ mod sys {
             let x = unsafe { tiny_xlib::Display::from_ptr(d.display?.as_ptr()) }; let c = unsafe { XCBConnection::from_raw_xcb_connection(x.as_raw_xcb_connection().cast(), false) }.ok()?;
             c.shape_query_version().ok()?.reply().ok()?; let name = |n: &str| Some(c.intern_atom(false, n.as_bytes()).ok()?.reply().ok()?.atom); let (state, hidden, full) = (name("_NET_WM_STATE")?, name("_NET_WM_STATE_HIDDEN")?, name("_NET_WM_STATE_FULLSCREEN")?);
             let (host, keys) = (h.window as u32, c.generate_id().ok()?); c.create_window(x11rb::COPY_DEPTH_FROM_PARENT, keys, host, -2, -2, 1, 1, 0, WindowClass::INPUT_OUTPUT, x11rb::COPY_FROM_PARENT, &CreateWindowAux::new().event_mask(EventMask::KEY_PRESS | EventMask::KEY_RELEASE)).ok()?.ignore_error(); c.map_window(keys).ok()?.ignore_error(); let _ = c.flush(); let (watch, new) = std::sync::mpsc::channel(); clicks(new);
-            Some(Sys { watch, host, keys, state, hidden, full, c, _x: x })
+            Some(Sys { watch, lay: super::over::start(), host, keys, state, hidden, full, c, _x: x })
         }
         pub fn make(&self, w: i32, h: i32, guest: bool) -> Option<u64> {
             let id = self.c.generate_id().ok()?;
@@ -135,6 +146,9 @@ mod sys {
             if holes.is_empty() { one(self.c.shape_mask(SO::SET, SK::BOUNDING, w, 0, 0, x11rb::NONE)); } else { let l: Vec<Rectangle> = left(size, holes).iter().map(r).collect(); one(self.c.shape_rectangles(SO::SET, SK::BOUNDING, ClipOrdering::UNSORTED, w, 0, 0, &l)); }
             if deaf { one(self.c.shape_rectangles(SO::SET, SK::INPUT, ClipOrdering::UNSORTED, w, 0, 0, &[])); } else { one(self.c.shape_mask(SO::SET, SK::INPUT, w, 0, 0, x11rb::NONE)); }
         }
+        pub fn lays(&self) -> bool { self.lay.is_some() }
+        pub fn lay(&self, w: u64, child: u64, size: (i32, i32), l: Vec<crate::lay::Part>) { self.done(); if let Some(t) = &self.lay { let _ = t.send(super::over::Say::Lay(w as u32, child as u32, size, l)); } }
+        pub fn lift(&self, w: u64) { if let Some(t) = &self.lay { let _ = t.send(super::over::Say::Lift(w as u32)); } }
         pub fn end(&self, w: u64) { if let Ok(c) = self.c.destroy_window(w as u32) { c.ignore_error(); } self.done(); }
         pub fn grab(&self, win: u64, w: i32, h: i32) -> Option<Vec<u32>> { let i = self.c.get_image(ImageFormat::Z_PIXMAP, win as u32, 0, 0, w as u16, h as u16, !0).ok()?.reply().ok()?; if i.data.len() < (w * h * 4) as usize { return None; } Some(i.data.chunks_exact(4).map(|p| u32::from_le_bytes([p[0], p[1], p[2], 0])).collect()) }
         /// The window with the keyboard, and those around it.
@@ -144,23 +158,104 @@ mod sys {
         pub fn done(&self) { let _ = self.c.flush(); }
     }
 }
+/// What lies over a page on Linux. The engine's window is drawn aside meanwhile, by the X server itself; each time it changes, the
+/// server puts it into its place again with the layer over it. Nothing of it is ever copied to this program.
+#[cfg(target_os = "linux")]
+mod over {
+    use crate::{lay::Part, paint::Rect};
+    use std::{collections::HashMap, sync::{mpsc::Sender, Arc, Mutex}};
+    use x11rb::{connection::Connection, errors::ReplyOrIdError, protocol::{composite::{ConnectionExt as _, Redirect}, damage::{ConnectionExt as _, ReportLevel}, render::{ConnectionExt as _, *}, xfixes::ConnectionExt as _, xproto::{ConnectionExt as _, *}, Event}, rust_connection::RustConnection, NONE};
+    /// The place, the engine's window in it, how big, and what is new.
+    pub enum Say { Lay(u32, u32, (i32, i32), Vec<Part>), Lift(u32) }
+    struct Laid { child: u32, damage: u32, region: u32, from: Picture, to: Picture, /** What lies over it. */ over: Pixmap, ink: Picture, gc: Gcontext, /** Where both are put together. */ back: Pixmap, mix: Picture, size: (i32, i32) }
+    struct Over { c: RustConnection, forms: QueryPictFormatsReply, argb: Pictformat, root: u32, l: Mutex<HashMap<u32, Laid>> }
+    type No = Result<(), ReplyOrIdError>;
+    impl Over {
+        fn new() -> Option<Over> {
+            let (c, n) = x11rb::connect(None).ok()?; let root = c.setup().roots[n].root; let v = c.composite_query_version(0, 4).ok()?.reply().ok()?; if (v.major_version, v.minor_version) < (0, 2) { return None; }
+            c.damage_query_version(1, 1).ok()?.reply().ok()?; c.xfixes_query_version(5, 0).ok()?.reply().ok()?; c.render_query_version(0, 11).ok()?.reply().ok()?; let forms = c.render_query_pict_formats().ok()?.reply().ok()?;
+            let argb = forms.formats.iter().find(|f| f.depth == 32 && f.type_ == PictType::DIRECT && (f.direct.alpha_shift, f.direct.red_shift, f.direct.green_shift, f.direct.blue_shift, f.direct.alpha_mask) == (24, 16, 8, 0, 255))?.id; Some(Over { c, forms, argb, root, l: Default::default() })
+        }
+        fn form(&self, w: u32) -> Result<Pictformat, ReplyOrIdError> { let v = self.c.get_window_attributes(w)?.reply()?.visual; self.forms.screens.iter().flat_map(|s| &s.depths).flat_map(|d| &d.visuals).find(|x| x.visual == v).map(|x| x.format).ok_or(ReplyOrIdError::IdsExhausted) }
+        fn sheet(&self, (w, h): (i32, i32)) -> Result<(Pixmap, Picture), ReplyOrIdError> { let c = &self.c; let (p, q) = (c.generate_id()?, c.generate_id()?); c.create_pixmap(32, p, self.root, w as u16, h as u16)?; c.render_create_picture(q, p, self.argb, &CreatePictureAux::new())?; self.wipe(q, (w, h))?; Ok((p, q)) }
+        fn wipe(&self, q: Picture, (w, h): (i32, i32)) -> No { self.c.render_fill_rectangles(PictOp::SRC, q, Color { red: 0, green: 0, blue: 0, alpha: 0 }, &[Rectangle { x: 0, y: 0, width: w as u16, height: h as u16 }])?; Ok(()) }
+        fn begin(&self, w: u32, child: u32, size: (i32, i32)) -> Result<Laid, ReplyOrIdError> {
+            let c = &self.c; let (a, b) = (self.form(child)?, self.form(w)?); let ((over, ink), (back, mix)) = (self.sheet(size)?, self.sheet(size)?); let (damage, region, from, to, gc) = (c.generate_id()?, c.generate_id()?, c.generate_id()?, c.generate_id()?, c.generate_id()?); let whole = CreatePictureAux::new().subwindowmode(SubwindowMode::INCLUDE_INFERIORS);
+            c.create_gc(gc, over, &CreateGCAux::new())?; c.xfixes_create_region(region, &[])?; c.change_window_attributes(w, &ChangeWindowAttributesAux::new().event_mask(EventMask::EXPOSURE))?; c.composite_redirect_window(child, Redirect::MANUAL)?.check()?;
+            c.damage_create(damage, child, ReportLevel::NON_EMPTY)?; c.render_create_picture(from, child, a, &whole)?; c.render_create_picture(to, w, b, &whole)?; Ok(Laid { child, damage, region, from, to, over, ink, gc, back, mix, size })
+        }
+        fn end(&self, o: Laid) -> No { let c = &self.c; let _ = self.puts(&o, None); c.composite_unredirect_window(o.child, Redirect::MANUAL)?; c.damage_destroy(o.damage)?; c.xfixes_destroy_region(o.region)?; c.free_gc(o.gc)?; for p in [o.from, o.to, o.ink, o.mix] { c.render_free_picture(p)?; } for p in [o.over, o.back] { c.free_pixmap(p)?; } Ok(()) }
+        /// The page with what lies over it, into its place: all of it, or what the region says.
+        fn puts(&self, o: &Laid, part: Option<u32>) -> No {
+            let c = &self.c; let r = part.unwrap_or(NONE); let (w, h) = (o.size.0 as u16, o.size.1 as u16); c.xfixes_set_picture_clip_region(o.mix, r, 0, 0)?; c.xfixes_set_picture_clip_region(o.to, r, 0, 0)?;
+            for (op, a, b) in [(PictOp::SRC, o.from, o.mix), (PictOp::OVER, o.ink, o.mix), (PictOp::SRC, o.mix, o.to)] { c.render_composite(op, a, NONE, b, 0, 0, 0, 0, 0, 0, w, h)?; } Ok(())
+        }
+        fn lay(&self, w: u32, child: u32, size: (i32, i32), l: Vec<Part>) -> No {
+            let c = &self.c; let mut all = self.l.lock().unwrap(); if size.0 <= 0 || size.1 <= 0 { return Ok(()); } let mut new = false;
+            if all.get(&w).is_some_and(|o| o.child != child) { let o = all.remove(&w).unwrap(); self.end(o)?; }
+            // Nobody sees the moment when it is aside already and not yet put back.
+            if let std::collections::hash_map::Entry::Vacant(e) = all.entry(w) { c.grab_server()?; let o = self.begin(w, child, size); if o.is_err() { c.ungrab_server()?; c.flush()?; } e.insert(o?); new = true; } let o = all.get_mut(&w).unwrap();
+            if o.size != size { let ((a, b), (d, e)) = (self.sheet(size)?, self.sheet(size)?); for p in [o.ink, o.mix] { c.render_free_picture(p)?; } for p in [o.over, o.back] { c.free_pixmap(p)?; } (o.over, o.ink, o.back, o.mix, o.size) = (a, b, d, e, size); new = true; }
+            for (r, px) in &l { if r.w <= 0 || r.h <= 0 { continue; } let rows = (60_000 / r.w).max(1); for (i, part) in px.chunks((rows * r.w) as usize).enumerate() { let b: Vec<u8> = part.iter().flat_map(|p| if c.setup().image_byte_order == ImageOrder::LSB_FIRST { p.to_le_bytes() } else { p.to_be_bytes() }).collect(); c.put_image(ImageFormat::Z_PIXMAP, o.over, o.gc, r.w as u16, (part.len() / r.w as usize) as u16, r.x as i16, (r.y + i as i32 * rows) as i16, 0, 32, &b)?; } }
+            if new { self.puts(o, None)?; c.ungrab_server()?; } else { let l: Vec<Rectangle> = l.iter().map(|(r, _): &(Rect, _)| Rectangle { x: r.x as i16, y: r.y as i16, width: r.w as u16, height: r.h as u16 }).collect(); c.xfixes_set_region(o.region, &l)?; self.puts(o, Some(o.region))?; } c.flush()?; Ok(())
+        }
+        fn lift(&self, w: u32) -> No { let Some(o) = self.l.lock().unwrap().remove(&w) else { return Ok(()) }; self.end(o)?; self.c.flush()?; Ok(()) }
+        fn heard(&self, e: Event) -> No {
+            let l = self.l.lock().unwrap(); match e {
+                Event::DamageNotify(e) => if let Some(o) = l.values().find(|o| o.damage == e.damage) { self.c.damage_subtract(o.damage, NONE, o.region)?; self.puts(o, Some(o.region))?; }
+                Event::Expose(e) => if let Some(o) = l.get(&e.window).filter(|_| e.count == 0) { self.puts(o, None)?; } _ => return Ok(()) } self.c.flush()?; Ok(())
+        }
+    }
+    /// None: this X server can't.
+    pub fn start() -> Option<Sender<Say>> {
+        let o = Arc::new(Over::new()?); let hears = o.clone(); std::thread::spawn(move || while let Ok(e) = hears.c.wait_for_event() { let _ = hears.heard(e); });
+        let (to, from) = std::sync::mpsc::channel(); std::thread::spawn(move || for s in from { let r = match s { Say::Lay(w, child, size, l) => o.lay(w, child, size, l), Say::Lift(w) => o.lift(w) }; if let (Err(e), true) = (r, std::env::var_os("TV_WEB_TRACE").is_some()) { eprintln!("[lay] {e}"); } }); Some(to)
+    }
+}
 #[cfg(windows)]
 mod sys {
     use super::{left, Rect};
     use windows_sys::Win32::{Foundation::*, Graphics::Gdi::*, System::LibraryLoader::GetModuleHandleW, UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::*}};
-    pub struct Sys { host: isize }
+    /// What lies over a page: a see-through window in its place, over the engine's, and its pixels.
+    struct Over { win: isize, dc: isize, bmp: isize, px: *mut u32, size: (i32, i32) }
+    impl Drop for Over { fn drop(&mut self) { unsafe { DestroyWindow(self.win as HWND); DeleteDC(self.dc as HDC); DeleteObject(self.bmp as HGDIOBJ); } } }
+    pub struct Sys { host: isize, over: std::cell::RefCell<std::collections::HashMap<u64, Over>>, /** The system can't do that. */ no: std::cell::Cell<bool> }
     fn h(w: u64) -> HWND { w as isize as HWND }
     impl Sys {
         pub fn new(w: &winit::window::Window) -> Option<Sys> {
             use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle}; let RawWindowHandle::Win32(x) = w.window_handle().ok()?.as_raw() else { return None }; let host = x.hwnd.get();
             unsafe {
                 let c = WNDCLASSW { lpfnWndProc: Some(heard), hInstance: GetModuleHandleW(std::ptr::null()), lpszClassName: windows_sys::w!("terminalvibe-page"), ..std::mem::zeroed() }; RegisterClassW(&c);
+                let c = WNDCLASSW { lpfnWndProc: Some(DefWindowProcW), hInstance: c.hInstance, lpszClassName: windows_sys::w!("terminalvibe-lay"), ..std::mem::zeroed() }; RegisterClassW(&c);
                 // What is painted in the window must leave the pages alone.
                 let s = GetWindowLongPtrW(host as HWND, GWL_STYLE); if s & WS_CLIPCHILDREN as isize == 0 { SetWindowLongPtrW(host as HWND, GWL_STYLE, s | WS_CLIPCHILDREN as isize); }
-            } Some(Sys { host })
+            } // (Wine neither blends such a window nor puts it where it belongs.)
+            let wine = tv_core::sys::wine();
+            Some(Sys { host, over: Default::default(), no: std::cell::Cell::new(wine) })
         }
         pub fn make(&self, w: i32, y: i32, _guest: bool) -> Option<u64> { let p = unsafe { CreateWindowExW(WS_EX_NOPARENTNOTIFY, windows_sys::w!("terminalvibe-page"), std::ptr::null(), WS_CHILD | WS_CLIPCHILDREN | WS_CLIPSIBLINGS, 0, 0, w, y, self.host as HWND, std::ptr::null_mut(), GetModuleHandleW(std::ptr::null()), std::ptr::null()) }; (!p.is_null()).then_some(p as isize as u64) }
         pub fn put(&self, w: u64, at: Rect) { unsafe { SetWindowPos(h(w), std::ptr::null_mut(), at.x, at.y, at.w, at.h, SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER); } }
+        pub fn lays(&self) -> bool { !self.no.get() }
+        fn over(&self, w: u64, size: (i32, i32)) -> Option<Over> {
+            unsafe {
+                let i = BITMAPINFO { bmiHeader: BITMAPINFOHEADER { biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32, biWidth: size.0, biHeight: -size.1, biPlanes: 1, biBitCount: 32, biCompression: BI_RGB, ..std::mem::zeroed() }, ..std::mem::zeroed() }; let mut px: *mut core::ffi::c_void = std::ptr::null_mut();
+                let bmp = CreateDIBSection(std::ptr::null_mut(), &i, DIB_RGB_COLORS, &mut px, std::ptr::null_mut(), 0); if bmp.is_null() { return None; } let dc = CreateCompatibleDC(std::ptr::null_mut()); SelectObject(dc, bmp);
+                let win = CreateWindowExW(WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_NOPARENTNOTIFY, windows_sys::w!("terminalvibe-lay"), std::ptr::null(), WS_CHILD | WS_CLIPSIBLINGS, 0, 0, size.0, size.1, h(w), std::ptr::null_mut(), GetModuleHandleW(std::ptr::null()), std::ptr::null());
+                let o = Over { win: win as isize, dc: dc as isize, bmp: bmp as isize, px: px.cast(), size }; (!win.is_null()).then_some(o)
+            }
+        }
+        pub fn lay(&self, w: u64, _child: u64, size: (i32, i32), l: Vec<crate::lay::Part>) {
+            let mut all = self.over.borrow_mut(); let new = all.get(&w).is_none_or(|o| o.size != size); if new { all.remove(&w); let Some(o) = self.over(w, size) else { self.no.set(true); return }; all.insert(w, o); } let o = &all[&w]; let mut part: Option<RECT> = None;
+            for (r, px) in &l { let q = r.cut(&Rect::new(0, 0, size.0, size.1)); if q != *r || r.w <= 0 { continue; } for (i, row) in px.chunks(r.w as usize).enumerate() { unsafe { std::ptr::copy_nonoverlapping(row.as_ptr(), o.px.add(((r.y + i as i32) * size.0 + r.x) as usize), row.len()); } } let p = part.get_or_insert(RECT { left: r.x, top: r.y, right: r.x + r.w, bottom: r.y + r.h }); (p.left, p.top, p.right, p.bottom) = (p.left.min(r.x), p.top.min(r.y), p.right.max(r.x + r.w), p.bottom.max(r.y + r.h)); }
+            unsafe {
+                GdiFlush(); let (at, s) = (POINT { x: 0, y: 0 }, SIZE { cx: size.0, cy: size.1 }); let f = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: 255, AlphaFormat: AC_SRC_ALPHA as u8 };
+                let i = UPDATELAYEREDWINDOWINFO { cbSize: std::mem::size_of::<UPDATELAYEREDWINDOWINFO>() as u32, hdcDst: std::ptr::null_mut(), pptDst: std::ptr::null(), psize: &s, hdcSrc: o.dc as HDC, pptSrc: &at, crKey: 0, pblend: &f, dwFlags: ULW_ALPHA, prcDirty: part.as_ref().filter(|_| !new).map_or(std::ptr::null(), |p| p) };
+                if UpdateLayeredWindowIndirect(o.win as HWND, &i) == 0 && new { if std::env::var_os("TV_WEB_TRACE").is_some() { eprintln!("[lay] {}", GetLastError()); } self.no.set(true); all.remove(&w); return; }
+                // (The engine's may have come to the front meanwhile.)
+                SetWindowPos(o.win as HWND, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+            }
+        }
+        pub fn lift(&self, w: u64) { self.over.borrow_mut().remove(&w); }
         /// (The engine's window is another program's: nobody waits for that.)
         pub fn size(&self, w: u64, s: (i32, i32)) { unsafe { SetWindowPos(h(w), std::ptr::null_mut(), 0, 0, s.0, s.1, SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_ASYNCWINDOWPOS); } }
         pub fn show(&self, w: u64, on: bool) { unsafe { if on { SetWindowPos(h(w), HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW); } else { ShowWindow(h(w), SW_HIDE); } } }

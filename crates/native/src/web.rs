@@ -233,7 +233,7 @@ impl Web {
     pub fn blank(&self, id: &str) -> Option<Option<u32>> {
         // To try this out: `TERMINALVIBE_WEB_BLANK=2` acts as if nothing showed until the second other way, `9` until the window was set up once more.
         static ACT: std::sync::LazyLock<u32> = std::sync::LazyLock::new(|| std::env::var("TERMINALVIBE_WEB_BLANK").ok().and_then(|n| n.parse().ok()).unwrap_or(0)); if if *ACT == 9 { !self.nudged } else { self.way < *ACT } { return Some(Some(0)); }
-        self.slots.grab(id).map(|g| crate::drawn::flat(crate::drawn::upper(&g.2, g.0, g.1), 0))
+        self.slots.plain(id).map(|g| crate::drawn::flat(crate::drawn::upper(&g.2, g.0, g.1), 0))
     }
     /// It draws: nothing to look after any more.
     pub fn drawn(&mut self, id: &str) { if let Some(p) = self.pages.get_mut(id) { (p.check, p.drawn) = (None, true); } if std::mem::replace(&mut self.proven, true) { return; } if self.way > 0 { eprintln!("[web] the browser draws in its window now, by way {}", self.way); if let Some(e) = self.exe() { crate::driver::drew(&e, if self.way == crate::drawn::FRESH { 0 } else { self.way }); } } }

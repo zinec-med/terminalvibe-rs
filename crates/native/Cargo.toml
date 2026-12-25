@@ -35,7 +35,7 @@ tv-ui = { path = "../ui", features = ["bench"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # Pages in windows of their own, on X11: over the connection the window has.
-x11rb = { version = "0.13", default-features = false, features = ["allow-unsafe-code", "dl-libxcb", "shape", "res"] }
+x11rb = { version = "0.13", default-features = false, features = ["allow-unsafe-code", "dl-libxcb", "shape", "res", "composite", "damage", "render", "xfixes"] }
 tiny-xlib = { version = "0.2", default-features = false, features = ["dlopen"] }
 as-raw-xcb-connection = "1"
 wayland-client = "0.31"

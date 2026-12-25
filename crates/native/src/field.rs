@@ -15,7 +15,8 @@ impl App {
         let h = self.panel_active()?; self.panel_field(&h)
     }
     /// Which letter is at a place of it.
-    fn letter(&mut self, s: Spot, x: i32, fresh: bool) -> usize {
+    fn letter(&mut self, s: Spot, (x, y): (i32, i32), fresh: bool) -> usize {
+        if let Some(k) = self.asking() { return self.pilot_letter(&k, x, y); }
         let Some(t) = self.typing().map(|f| f.text.clone()) else { return 0 }; let x = (x - s.x + if fresh { 0 } else { s.skip }) as f32; let mut from = 0.0;
         for (n, (i, c)) in t.char_indices().enumerate() { let to = if s.step > 0.0 { (n + 1) as f32 * s.step } else { self.fonts.line(&t[..i + c.len_utf8()], REGULAR, s.size).1 }; if x < (from + to) / 2.0 { return i; } from = to; } t.len()
     }
@@ -26,8 +27,8 @@ impl App {
     /// Mark from where the mouse went down to where it is.
     pub fn hand_on(&mut self, down: bool) {
         let (Some(mut h), Some(s)) = (self.hand, self.spot) else { return }; let to = if down { h.at } else { self.pointer() };
-        if h.wait { if (to.0 - h.at.0).abs() < self.z(4.0) { return; } h.wait = false; let i = self.letter(s, h.at.0, false); h.from = (i, i); }
-        let i = self.letter(s, to.0, false); let shift = down && self.mods.shift_key() && h.n == 1; let Some(f) = self.typing() else { return };
+        if h.wait { if (to.0 - h.at.0).abs() < self.z(4.0) { return; } h.wait = false; let i = self.letter(s, h.at, false); h.from = (i, i); }
+        let i = self.letter(s, to, false); let shift = down && self.mods.shift_key() && h.n == 1; let Some(f) = self.typing() else { return };
         let part = |i: usize| match h.n { 1 => (i, i), 2 => word(&f.text, i), _ => (0, f.text.len()) };
         if down { if shift { let m = f.span().map_or(f.cur, |s| if f.all { s.0 } else { f.mark.unwrap_or(s.0) }); h.from = (m, m); } else { h.from = part(i); } }
         let p = part(i); let (m, c) = if p.0 < h.from.0 { (h.from.1, p.0) } else { (h.from.0, p.1.max(h.from.1)) }; f.all = false; f.row = false; f.mark = Some(m); f.cur = c; self.hand = Some(h); self.caret(); self.all = true;

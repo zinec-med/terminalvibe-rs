@@ -40,6 +40,11 @@ impl Canvas<'_> {
     fn at(&mut self, r: Rect) -> Rect { let q = r.cut(&self.room()); let n = match self.reach { Some(all) => r.cut(&all), None => q }; for u in &mut self.under { u.note(n); } q }
     /// Something is painted there, pixel by pixel.
     pub fn mark(&mut self, r: Rect) { if !self.under.is_empty() { self.at(r); } }
+    /// The caret. What is beneath it is kept, so that it can blink without anything else being painted.
+    pub fn caret(&mut self, r: Rect, c: Rgb) {
+        let mut below = vec![]; if let Some(d) = self.deck() { d.keep(deck::BEAM, r); } else { for y in r.y..r.y + r.h.max(0) { let s = (y * self.w + r.x) as usize; below.extend_from_slice(&self.px[s..s + r.w.max(0) as usize]); } }
+        if !self.dark { self.fill(r, c); } if r.w > 0 && r.h > 0 { self.beam = Some((r, below, c)); }
+    }
     /// Here, from now on, something else draws by itself.
     pub fn cover(&mut self, id: &str, r: Rect) { let r = r.cut(&self.whole()); match self.under.iter_mut().find(|u| u.id == id) { Some(u) => { (u.r, u.low) = (r, 0); u.holes.clear(); } None => self.under.push(Under { id: id.into(), r, ..Default::default() }) } }
     fn quad(&mut self, r: Rect, s: Rect, p: [f32; 4], c: Rgb, a: f32, k: u32) -> bool {

@@ -40,7 +40,7 @@ impl Field {
         if let Some((a, b)) = s { self.cut(a, b); } (self.all, self.mark) = (false, None); self.cur = self.cur.min(self.text.len()); self.text.insert_str(self.cur, t); self.cur += t.len();
     }
     /// The caret goes somewhere; with Shift, what is between is marked.
-    fn go(&mut self, to: usize, shift: bool) { self.row = false; if shift { if self.all { self.mark = Some(0); self.cur = self.text.len(); } let m = self.mark.unwrap_or(self.cur); self.mark = Some(m); } else { self.mark = None; } self.all = false; self.cur = to; }
+    pub fn go(&mut self, to: usize, shift: bool) { self.row = false; if shift { if self.all { self.mark = Some(0); self.cur = self.text.len(); } let m = self.mark.unwrap_or(self.cur); self.mark = Some(m); } else { self.mark = None; } self.all = false; self.cur = to; }
     fn turn(&mut self, again: bool) { let Some((t, c)) = (if again { self.new.pop() } else { self.old.pop() }) else { return }; let was = (std::mem::replace(&mut self.text, t), self.cur); if again { self.old.push(was); } else { self.new.push(was); } (self.cur, self.all, self.mark, self.row) = (c, false, None, false); }
     pub fn key(&mut self, e: &KeyEvent, m: ModifiersState) { self.press(&e.logical_key, e.text.as_deref(), m); }
     /// `text`: what the key writes, if anything.
@@ -82,8 +82,7 @@ impl Field {
         if let Some((a, b)) = span { let (a, b) = (wide(cv, a), wide(cv, b)); cv.fill(Rect::new(x + a, base - z(14.0), b - a, z(19.0)), mix(t.bg, t.accent, 0.35)); }
         if step > 0.0 { cv.mono(x, base, skip + w, text, sz, t.fg); } else { cv.text(x, base, text, REGULAR, sz, t.fg); }
         if off { cv.beam = None; } else if span.is_none() {
-            let r = Rect::new(x + at, base - z(13.0), k.round().max(1.0) as i32, z(17.0)).cut(&cv.clip); let mut below = vec![]; if let Some(d) = cv.deck() { d.keep(crate::deck::BEAM, r); } else { for y in r.y..r.y + r.h.max(0) { let s = (y * cv.w + r.x) as usize; below.extend_from_slice(&cv.px[s..s + r.w.max(0) as usize]); } }
-            if !cv.dark { cv.fill(r, t.fg); } if r.w > 0 && r.h > 0 { cv.beam = Some((r, below, t.fg)); }
+            let r = Rect::new(x + at, base - z(13.0), k.round().max(1.0) as i32, z(17.0)).cut(&cv.clip); cv.caret(r, t.fg);
         } else { cv.beam = None; }
         cv.clip = was;
     }

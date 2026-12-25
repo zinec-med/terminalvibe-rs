@@ -131,6 +131,12 @@ fn build(exe: &Path) -> String { std::fs::metadata(real(exe)).ok().map_or(String
 fn undraw(dir: &Path) {
     for n in ["Cache", "Code Cache", "GPUCache", "DawnGraphiteCache", "DawnWebGPUCache"] { let _ = std::fs::remove_dir_all(dir.join("Default").join(n)); } for n in ["GPUPersistentCache", "GraphiteDawnCache", "GrShaderCache", "ShaderCache"] { let _ = std::fs::remove_dir_all(dir.join(n)); }
 }
+/// Before it starts with windows in ours: no zoom of its own, and in Brave no strip of buttons beside each page (3: never).
+fn settle_in(dir: &Path, brave: bool) {
+    let f = dir.join("Default/Preferences"); let had = std::fs::read(&f); let mut v = match &had { Ok(b) => match serde_json::from_slice::<Value>(b) { Ok(v) if v.is_object() => v, _ => return }, Err(e) if brave && e.kind() == std::io::ErrorKind::NotFound => json!({}), Err(_) => return };
+    let zoomed = v.pointer_mut("/partition/per_host_zoom_levels").and_then(Value::as_object_mut).is_some_and(|m| { let had = !m.is_empty(); m.clear(); had }); let strip = brave && v.pointer("/brave/sidebar/sidebar_show_option") != Some(&json!(3)); if !zoomed && !strip { return; }
+    if strip { if !v["brave"].is_object() { v["brave"] = json!({}); } if !v["brave"]["sidebar"].is_object() { v["brave"]["sidebar"] = json!({}); } v["brave"]["sidebar"]["sidebar_show_option"] = 3.into(); } if had.is_err() { let _ = std::fs::create_dir_all(dir.join("Default")); } let _ = std::fs::write(&f, v.to_string());
+}
 /// Start it. `k`: the window's scale.
 /// `own`: its windows are to be in ours. `stage`: how often it has stopped before it said anything. The second time it gets only what it can't do without, from the third on an empty profile too.
 pub fn start(exe: &Path, k: f32, turn: u32, own_windows: bool, stage: u32, way: u32) -> std::io::Result<(Child, Box<dyn Write + Send>)> {
@@ -164,7 +170,7 @@ pub fn start(exe: &Path, k: f32, turn: u32, own_windows: bool, stage: u32, way: 
     c.arg("--disable-blink-features=AutomationControlled");
     // Without a window it adds "Headless" to its name. (With this alone it would leave out the rest of what it says of itself: see `settle`.)
     // Its own zoom, which it keeps for each site, would come on top of ours.
-    if own_windows { let f = dir.join("Default/Preferences"); if let Some(mut v) = std::fs::read(&f).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()) { if v["partition"]["per_host_zoom_levels"].as_object_mut().is_some_and(|m| { let had = !m.is_empty(); m.clear(); had }) { let _ = std::fs::write(&f, v.to_string()); } } }
+    if own_windows { settle_in(&dir, exe.file_stem().is_some_and(|n| n.to_string_lossy().to_lowercase().contains("brave"))); }
     let v = if own_windows { None } else { version(exe) }; let mut said = identity(&dir); let agent = if own_windows { json!({}) } else if v.is_some() && said["version"].as_u64() == v.map(u64::from) { said["agent"].take() } else { Value::Null }; if let Some(n) = agent["userAgent"].as_str() { c.arg(format!("--user-agent={n}")); }
     let s = SCREEN.load(Relaxed); if s > 0 && !own_windows { c.arg(format!("--screen-info={{{}x{}}}", s >> 32, s as u32)); }
     if !crate::web::engine_gpu() && !own_windows { c.arg("--disable-gpu"); }

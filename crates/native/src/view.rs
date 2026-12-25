@@ -210,7 +210,12 @@ fn web(a: &mut App, cv: &mut Canvas, area: Rect, tab: &str, all: bool, age: u8, 
             cv.fill(Rect::new(r.x + (from * r.w as f32) as i32, r.y, ((to - from) * r.w as f32) as i32, z(2.0)), t.accent);
         }
         // What an agent does there, and the bar to ask one, lie over it.
-        if (a.over.contains_key(&id) || a.asks_open(&id)) && a.web.page(&id).is_some_and(|p| !p.direct || p.pic.is_some()) { for n in &parts { if parts.len() > 1 { if let Some(c) = a.web.page(&id).and_then(|p| p.pic.as_ref().filter(|_| p.failed.is_none())) { c.paint(cv, r.x, r.y, *n); } } a.over_paint(cv, &id, r, *n); a.pilot_paint(cv, &id, r, *n); } }
+        let laid = direct && a.laid(&id); if laid && !parts.is_empty() {
+            // On a layer over the page's window, but for what one can click.
+            let under = std::mem::take(&mut cv.under); for n in &parts { a.over_paint(cv, &id, r, *n); a.pilot_paint(cv, &id, r, *n); } cv.under = under;
+            let mut f = std::mem::replace(cv.fonts, crate::font::Fonts::none()); let l: Vec<Rect> = a.over_solid(&id, r, &mut f).into_iter().chain(a.pilot_solid(&id, r, &mut f)).collect(); *cv.fonts = f; a.lay.solid(&id, l); a.lay.new.push((id.clone(), r, all, parts.clone()));
+        }
+        if !laid && (a.over.contains_key(&id) || a.asks_open(&id)) && a.web.page(&id).is_some_and(|p| !p.direct || p.pic.is_some()) { for n in &parts { if parts.len() > 1 { if let Some(c) = a.web.page(&id).and_then(|p| p.pic.as_ref().filter(|_| p.failed.is_none())) { c.paint(cv, r.x, r.y, *n); } } a.over_paint(cv, &id, r, *n); a.pilot_paint(cv, &id, r, *n); } }
         if !all { done.append(&mut parts); }
     }
 }
