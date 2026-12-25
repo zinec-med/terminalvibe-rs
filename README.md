@@ -28,7 +28,7 @@ Nothing is signed by a developer account. Windows says so before the first start
 | Program | What it is |
 | --- | --- |
 | `terminalvibe-desktop` | the complete app |
-| `terminalvibe-native` | the native window: workspaces, tabs, splits, terminals and browser tabs. @SHORT@ See [below](#the-native-window) |
+| `terminalvibe-native` | the native window: workspaces, tabs, splits, terminals and browser tabs. Window and shell in about 38 ms (the original: 202 and 490), 29 MB of memory after the start (the original: 278), about 14 once it has been quiet for a few seconds. See [below](#the-native-window) |
 | `terminalvibe-web` | the web pages of the native window: it runs only while a page is open. A browser you have can [take its place](#your-own-browser) |
 | `terminalvibe` | the command line (`new`, `create`, `list`, `attach`, `close`); as `terminalvibe mcp-tools`, the tool server for chat agents |
 | `terminalvibe-server` | browser mode: open <http://localhost:6969> in any browser |
@@ -96,35 +96,36 @@ Chromium's sandbox is on, except for root or with `--no-sandbox`. The DevTools p
 
 ## Speed, measured
 
-`scripts/bench/app.py`, median of 5 starts each, in a 4-CPU cloud machine without a graphics card (`FLAGS=--disable-gpu`), the programs of both in the disk cache. Not measured on a real desktop.
+`scripts/bench/app.py`, median of 3 starts each, in a 4-CPU cloud machine without a graphics card (`FLAGS=--disable-gpu`), the programs of both in the disk cache. Not measured on a real desktop.
 
 | | Original | Rust, complete | Rust, native |
 | --- | --- | --- | --- |
-| Window on screen | 149 ms | 152 ms | **24 ms** |
-| Shell ready | 363 ms | 334 ms | **24 ms** |
-| Prompt on screen | 451 ms | 429 ms | **24 ms** |
-| CPU to start | 590 ms | 620 ms | **10 ms** |
-| Key press to pixel | 8.1 ms | 8.5 ms | **1.0 ms** |
-| `cat` of 200,000 lines | 288 ms | 245 ms | **218 ms** |
-| CPU for that `cat` | 650 ms | 510 ms | **320 ms** |
-| Memory after start | 324 MB | 351 MB | **10 MB** |
-| Memory after that `cat` | 411 MB | 404 MB | **28 MB** |
+| Window on screen | 202 ms | 208 ms | **38 ms** |
+| Shell ready | 490 ms | 464 ms | **38 ms** |
+| Prompt on screen | 589 ms | 578 ms | **39 ms** |
+| CPU to start | 860 ms | 940 ms | **30 ms** |
+| Key press to pixel | 9.4 ms | 10.3 ms | **1.3 ms** |
+| `cat` of 200,000 lines | 437 ms | 387 ms | **354 ms** |
+| CPU for that `cat` | 990 ms | 830 ms | **600 ms** |
+| CPU when idle | 20 ms/s | 20 ms/s | **0 ms/s** |
+| Memory after start | 278 MB | 379 MB | **29 MB** |
+| Memory after that `cat` | 366 MB | 441 MB | **46 MB** |
 
-About 150 ms of the `cat` is the system's own: no terminal can be faster than that.
+The native window gives back the parts of its program it doesn't need after 5 quiet seconds: from 29 MB to about 14, measured apart from this table.
 
 The same with browser tabs (`WEB=1`, median of 3, a page from the same computer, the original's own scroll behaviour in all three):
 
 | | Original | Rust, complete | Rust, native |
 | --- | --- | --- | --- |
-| Memory with a page open | 357 MB | 389 MB | **273 MB** |
-| Memory after closing the pages | 341 MB | 359 MB | **10 MB** |
-| First page, Enter to picture | 555 ms | **143 ms** | 167 ms |
-| Second page, Enter to picture | 556 ms | 140 ms | **47 ms** |
-| Key press to pixel in a page | **3.1 ms** | 3.6 ms | 3.6 ms |
-| CPU for 2 s of scrolling | **490 ms** | 800 ms | 760 ms |
-| CPU with a page open, idle | 10 ms/s | 13 ms/s | **0 ms/s** |
+| Memory with a page open | **310 MB** | 415 MB | 346 MB |
+| Memory after closing the pages | 295 MB | 385 MB | **24 MB** |
+| First page, Enter to picture | 577 ms | **156 ms** | 284 ms |
+| Second page, Enter to picture | 578 ms | 145 ms | **76 ms** |
+| Key press to pixel in a page | **3.8 ms** | 4.2 ms | 4.0 ms |
+| CPU for 2 s of scrolling | **650 ms** | 1060 ms | 800 ms |
+| CPU with a page open, idle | 13 ms/s | 17 ms/s | **3 ms/s** |
 
-Scrolling a page costs the native window more than the original: Chromium composes every frame in main memory, and the window copies it from there.
+With a page open there is a whole Chromium in the native app too: it takes more memory than the original there, and more CPU for scrolling. Once the last page is closed, Chromium ends.
 
 The start is that of the third launch and later: Chromium keeps compiled scripts from then on (`crates/app/src/ui.rs`).
 

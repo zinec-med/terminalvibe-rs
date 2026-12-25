@@ -65,6 +65,8 @@ fn open(cols: u16, rows: u16) -> io::Result<(OwnedFd, OwnedFd)> {
         t.c_lflag = libc::ICANON | libc::ISIG | libc::IEXTEN | libc::ECHO | libc::ECHOE | libc::ECHOK | libc::ECHOKE | libc::ECHOCTL;
         for (i, c) in [(libc::VEOF, 4), (libc::VEOL, 0xff), (libc::VEOL2, 0xff), (libc::VERASE, 0x7f), (libc::VWERASE, 23), (libc::VKILL, 21), (libc::VREPRINT, 18),
             (libc::VINTR, 3), (libc::VQUIT, 0x1c), (libc::VSUSP, 26), (libc::VSTART, 17), (libc::VSTOP, 19), (libc::VLNEXT, 22), (libc::VDISCARD, 15), (libc::VMIN, 1), (libc::VTIME, 0)] { t.c_cc[i] = c; }
+        // Left at 0 they'd be Ctrl+Space, which would stop the program.
+        #[cfg(target_os = "macos")] for (i, c) in [(libc::VDSUSP, 25), (libc::VSTATUS, 20)] { t.c_cc[i] = c; }
         libc::cfsetspeed(&mut t, libc::B38400);
         check(libc::openpty(&mut m, &mut s, std::ptr::null_mut(), &mut t, &mut size))?;
         let fds = (OwnedFd::from_raw_fd(m), OwnedFd::from_raw_fd(s));
@@ -219,7 +221,8 @@ mod tests {
     #[test]
     fn output_and_exit_code() {
         let (p, rx) = sh("tty >/dev/null && printf 'héllo'; pwd; exit 3", 0);
-        assert_eq!(collect(&p, rx, true), ("héllo/tmp\r\n".into(), 3));
+        let tmp = Path::new("/tmp").canonicalize().unwrap(); // (/private/tmp on a Mac)
+        assert_eq!(collect(&p, rx, true), (format!("héllo{}\r\n", tmp.display()), 3));
     }
     #[test]
     fn input_resize_and_ctrl_c() {
@@ -229,6 +232,7 @@ mod tests {
         let mut all = String::new();
         while !all.contains("40 100") { all.push_str(&rx.recv_timeout(Duration::from_secs(5)).unwrap().unwrap()); }
         assert!(all.contains("got abc"));
+        std::thread::sleep(Duration::from_millis(500)); // bash goes on if stty is just ending: it takes the Ctrl+C for stty's
         p.write(b"\x03");
         assert!(collect(&p, rx, true).0.contains("^C"));
     }
