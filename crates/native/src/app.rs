@@ -1032,6 +1032,7 @@ impl App {
             }
             Act::Beside(h, what) => return self.beside_does(&h, &what, Some(&t)),
             Act::LaneName(b, id) => self.lane_named(&b, &id, &t, colour),
+            Act::Shelf(w, id) if w == "goal" => self.goal_set(&id, &t, vec![]),
             Act::Shelf(w, id) if w == "snooze-for" => self.snoozed_for(&id, &t), Act::Shelf(_, id) => self.shelf_renamed(&id, &t), Act::NewProject(d) => if !t.is_empty() { std::thread::spawn(move || { let r = crate::chat::api("project:create", &[json!(d), json!(t)]).unwrap_or_default(); crate::tell(Ev::Chat(String::new(), "project", r)); }); },
             Act::SnippetName => return if !t.is_empty() { self.prompt("Command to insert", "", Act::Snippet(t)) },
             Act::Snippet(n) => { if !t.is_empty() { crate::palette::add_snippet(&n, &t); self.palette(crate::palette::Mode::Snippets); } return; }

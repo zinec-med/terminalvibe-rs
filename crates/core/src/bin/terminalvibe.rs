@@ -3,6 +3,7 @@ use tv_core::sys::process::CommandExt;
 use tv_core::{cli, config};
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().is_some_and(|a| a == tv_core::mcps::WORD) { std::process::exit(tv_core::mcps::run(args.get(1).map_or("", |s| s))); }
     if args.first().is_some_and(|a| a == "mcp-tools") { return tv_core::mcp::serve(); } // started by chat agents
     let o = cli::parse(&args);
     match o.cmd.as_deref() {

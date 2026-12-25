@@ -295,6 +295,7 @@ impl App {
             let key = format!("{from}..{to}"); if c.diffs.contains_key(&key) { continue; } c.diffs.insert(key.clone(), None); later(id, "diff", move || json!({ "key": key, "files": git::turn_diff(&cwd, &from, &to) })); }
     }
     pub fn chat_error(&mut self, id: &str, text: &str, harness: &str) {
+        self.goal_broke(id, "It ended with an error");
         let at = now(); let quota = crate::thread::trouble(harness, text); let request = self.chats.get(id).and_then(|c| c.pending.last().map(|p| p.text.clone()));
         self.chat_set(id, |c| { c["interruptedAt"] = json!(at); list(c, "interruptions").push(json!({ "at": at, "why": "error" })); let l = list(c, "errors"); if !l.last().is_some_and(|e| e["message"] == text && at - e["at"].as_i64().unwrap_or(0) < 2000) { let mut e = json!({ "at": at, "message": text }); if quota { e["harness"] = json!(harness); e["request"] = json!(request); } l.push(e); } });
         let seen = self.seen(id); self.chat_set(id, |c| { c["lastFailed"] = json!(true); if !seen { c["unseenError"] = json!(true); } });
@@ -306,7 +307,7 @@ impl App {
     pub fn chat_said(&mut self, id: &str, what: &str, v: Value) {
         if what == "beside" { return self.beside_told(id, &v); }
         if what == "agents" { let was = (self.agents.found.take(), std::mem::take(&mut self.agents.acp)); self.agents.found = Some(v["found"].as_object().into_iter().flatten().map(|(k, p)| (k.clone(), p.as_str().map(Into::into))).collect()); self.agents.threads_dir = st(&v, "threadsDir").into(); self.agents.acp = v["acpProviders"].as_array().into_iter().flatten().filter_map(|p| Some((p["id"].as_str()?.to_owned(), p["name"].as_str().unwrap_or(p["id"].as_str()?).to_owned()))).collect(); if was.0 == self.agents.found && was.1 == self.agents.acp { return; } self.agents_known(); self.agents.saved(); self.codex_models(); let acp: Vec<String> = self.agents.acp.iter().map(|a| a.0.clone()).chain(["zcode".into()]).collect(); for h in acp { self.load_models(&h, "", false); } for c in self.chats.values_mut() { c.stale = true; } self.all = true; return; }
-        if what == "spoken" { return self.spoken(&v); } if what == "cli" { return self.cli_came(id, &v); } if what == "acp-login" { return self.acp_login(&v); } if what == "limits" { return self.limits_came(v); } if matches!(what, "checks" | "checks-logs" | "checks-merged") { return self.checks_said(what, id, v); } if matches!(what, "pulls" | "branches" | "switched") { return self.foot_said(id, what, v); }
+        if what == "goal" { return self.goal_said(id, &v); } if what == "spoken" { return self.spoken(&v); } if what == "cli" { return self.cli_came(id, &v); } if what == "acp-login" { return self.acp_login(&v); } if what == "limits" { return self.limits_came(v); } if matches!(what, "checks" | "checks-logs" | "checks-merged") { return self.checks_said(what, id, v); } if matches!(what, "pulls" | "branches" | "switched") { return self.foot_said(id, what, v); }
         if what == "mic" { return self.mic_said(v); } if what == "blocks" { return self.blocks_said(v); } if what == "say" { return self.say(v.as_str().unwrap_or("")); } if what == "list" { return self.known_came(v); } if matches!(what, "updates" | "updated" | "update-progress") { return self.updates_said(what, v); } if matches!(what, "project-icon" | "branch" | "retitled") { return self.shelf_said(what, &v); } if what == "project" { return match v["path"].as_str().filter(|_| v["ok"] == true) { Some(p) => { self.chat_in(Some(p.to_owned())); } None => self.say(v["error"].as_str().unwrap_or("Could not create the project")) }; }
         if what == "levels" { let (h, m) = (st(&v, "harness"), st(&v, "model")); self.agents.levels(h, m, &v["v"]); for c in self.chats.values_mut() { c.news = true; } self.all = true; self.sheet(|s, a| { s.told(a, "models", Value::Null); true }); return; }
         if what == "models" { let h = st(&v, "harness").to_owned(); self.agents.loading.remove(&h); if !st(&v, "why").is_empty() { self.agents.failed.insert(h, st(&v, "why").into()); } self.agents.learned(st(&v, "harness"), &v["models"], st(&v, "cwd")); for c in self.chats.values_mut() { c.stale = true; c.news = true; } self.sheet(|s, a| { s.told(a, "models", Value::Null); true }); return; }
@@ -366,7 +367,7 @@ impl App {
             "idle" => {
                 let was = l.busy; l.busy = false; l.compacting = false; l.idle_at = now(); let asks = l.ask.is_some(); c.last_idle = now(); let done = v["error"].is_null() && (was || c.turn.is_some()); c.ask_at = Instant::now(); self.working.remove(id); self.all = true;
                 if let Some(e) = v["error"].as_str() { let e = format!("{name}: {e}"); self.chat_error(id, &e, &harness); if crate::login::needs(&e) { self.end_agent(id); } }
-                if done && crate::shelf::quota(&self.chat_of(id)).is_some() { self.chat_set(id, |c| c["quotaRecoveredAt"] = json!(now())); } if done && !asks { self.finished(&json!({ "id": id, "kind": "agent", "name": harness, "completed": true })); }
+                if done && crate::shelf::quota(&self.chat_of(id)).is_some() { self.chat_set(id, |c| c["quotaRecoveredAt"] = json!(now())); } if done && !asks && !self.goal_rests(id) { self.finished(&json!({ "id": id, "kind": "agent", "name": harness, "completed": true })); }
             }
             "ask" => { let mut a = v["ask"].clone(); if a["tty"] == true { let same = l.ask.as_ref().is_some_and(|x| x["id"] == a["id"]); if same || self.cli.contains_key(id) { l.ask = Some(a); self.all = true; return self.redraw_chat(id); } } else if yes(&a["multi"]) { for o in a["options"].as_array_mut().into_iter().flatten() { if !yes(&o["submit"]) && !yes(&o["input"]) { o["checked"] = json!(false); } } } l.ask = Some(a); c.folded = false; self.all = true; self.finished(&json!({ "id": id, "kind": "agent", "name": harness, "asks": true })); }
             "ask-done" => if l.ask.as_ref().is_some_and(|a| a["id"] == v["id"]) { l.ask = None; },
@@ -415,6 +416,7 @@ impl App {
         // A question that takes words: they are typed here.
         if let Some(i) = c.live.as_ref().and_then(|l| l.ask.as_ref()).and_then(|a| a["options"].as_array()?.iter().position(|o| yes(&o["input"]))).filter(|_| !typed.starts_with('/')) { self.clear_draft(id); return self.answer_chat(id, i, Some(text)); }
         let low = typed.to_lowercase(); if let Some(ask) = side_ask(&typed) { let ask = ask.to_owned(); self.clear_draft(id); self.side_chat(id, &ask, files); return; }
+        if !typed.starts_with('/') { self.goal_answered(id); } let c = self.chats.get_mut(id).unwrap();
         let after = c.turn.as_ref().map_or(now(), |t| if t.sent > 0 { t.sent } else { now() }); let m = json!({ "id": crate::model::uuid(), "text": text, "typed": typed, "files": files, "at": now(), "after": after }); let working = c.work().is_some(); let hold = c.starting.is_some() || c.sending; let ctrl = self.mods.control_key(); let queued = self.chat_of(id)["queuedMessages"].as_array().is_some_and(|q| !q.is_empty());
         self.clear_draft(id);
         if (working || queued) && ctrl || working && low.starts_with("/compact") || hold { self.chat_set(id, |c| { if !queued { c.as_object_mut().unwrap().remove("queuePaused"); } list(c, "queuedMessages").push(m); }); self.redraw_chat(id); } else { self.deliver(id, m, working, false); }
@@ -424,7 +426,7 @@ impl App {
     /// Give a message to the agent: to the one that runs, or to one that is started for it.
     pub fn deliver(&mut self, id: &str, m: Value, steer: bool, queued: bool) {
         let typed = m["typed"].as_str().unwrap_or(st(&m, "text")).trim().to_owned(); let files = m["files"].as_array().cloned().unwrap_or_default();
-        if files.is_empty() && typed.eq_ignore_ascii_case("/clear") { return self.new_thread(id); } if files.is_empty() && typed.eq_ignore_ascii_case("/login") { return self.chat_sign_in(id); }
+        if files.is_empty() && typed.eq_ignore_ascii_case("/clear") { return self.new_thread(id); } if files.is_empty() && typed.eq_ignore_ascii_case("/login") { return self.chat_sign_in(id); } if let Some(g) = crate::goals::asked(&typed) { let g = g.to_owned(); return self.goal_typed(id, &g, files); }
         self.leave_cli(id);
         self.chat_set(id, |c| { if !yes(&c["title"]) && !typed.is_empty() { c["title"] = json!(typed.lines().next().unwrap_or("").chars().take(80).collect::<String>()); c["untitled"] = json!(true); } c["updatedAt"] = json!(now()); c.as_object_mut().map(|c| for k in ["lastFailed", "unseenError", "unseenCompletion", "unread", "snoozedUntil", "snoozedAt"] { c.remove(k); }); for s in c["stopped"].as_array_mut().into_iter().flatten() { if s["nextAt"].is_null() { s["nextAt"] = json!(now()); } } });
         let v = self.chat_of(id); if v["untitled"] == true { self.chat_set(id, |c| c.as_object_mut().unwrap().remove("untitled")); self.chat_label(id); self.auto_title(id, &typed, false); }
@@ -449,7 +451,7 @@ impl App {
         if let Some(c) = self.chats.get_mut(id) { c.titling = true; } later(id, "title", move || json!({ "was": was, "title": tv_core::agentcli::title(&h, &t, &m, &tv_core::util::env()) }));
     }
     pub fn stop_chat(&mut self, id: &str) {
-        let at = now(); let Some(c) = self.chats.get_mut(id) else { return }; for s in &c.stops { s.1.store(true, SeqCst); } let pending = std::mem::take(&mut c.pending); let starting = c.starting.take().is_some(); c.turn = None; c.sending = false; c.stops.clear(); let live = c.live.is_some();
+        self.goal_broke(id, "You stopped it"); let at = now(); let Some(c) = self.chats.get_mut(id) else { return }; for s in &c.stops { s.1.store(true, SeqCst); } let pending = std::mem::take(&mut c.pending); let starting = c.starting.take().is_some(); c.turn = None; c.sending = false; c.stops.clear(); let live = c.live.is_some();
         if starting || !live { c.live = None; tell_sdk("chat-sdk:stop", &[json!(id)]); } else { tell_sdk("chat-sdk:interrupt", &[json!(id)]); }
         self.chat_set(id, |c| { c["interruptedAt"] = json!(at); list(c, "interruptions").push(json!({ "at": at, "why": "user" })); if c["queuedMessages"].as_array().is_some_and(|q| !q.is_empty()) { c["queuePaused"] = json!(true); } for p in pending { list(c, "stopped").push(json!({ "text": p.text, "at": p.at, "afterTs": p.after, "interruptionAt": at, "submitted": p.submitted, "resume": p.text.starts_with(RESUME) })); } });
         self.derive_chat(id); self.all = true;
@@ -611,6 +613,7 @@ impl App {
             Do::Copy(t) => { set_clip(t.to_string(), false); self.say("Copied"); } Do::Link(l) => self.chat_link(id, &l), Do::Pic(p) => self.chat_picture(id, &p),
             Do::Reply(t, who) => { if let Some(c) = self.chats.get_mut(id) { c.files.retain(|f| !yes(&f["reply"])); c.files.push(json!({ "cite": &*t, "reply": true, "agent": who })); c.chips(); c.news = true; } self.keep_draft(id); }
             Do::Undo(k) => { let n = self.chats.get(id).and_then(|c| c.laid.range(&k).map(|_| c.laid.files(&k).len())).unwrap_or(0); if n > 0 { self.confirm(format!("Undo this turn's changes to {n} file{}?", if n == 1 { "" } else { "s" }), "Undo", crate::app::Act::Chat(id.into(), format!("undo:{k}"))); } } Do::Act("ask", i) => if let Ok(i) = i.parse() { self.answer_chat(id, i, None); }, Do::Act("askfold", _) => { if let Some(c) = self.chats.get_mut(id) { c.folded = !c.folded; c.news = true; } }
+            Do::Act("goal", v) => self.goal_does(id, &v),
             Do::Act("speak", v) => self.speak(id, &v),
             Do::Act("again", v) => self.rewind_chat(id, &v),
             Do::Act("shot", v) => { let (t, k) = (self.theme.clone(), self.scale); match flow::table_pic(&mut self.fonts, &t, k, &v) { Some(p) => { crate::app::clip_pic(p); self.say("Copied as a picture"); } None => self.say("This table is too large for a picture") } }

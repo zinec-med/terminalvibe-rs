@@ -60,11 +60,11 @@ pub fn setup(harness: &str, generic: bool, key: &str, o: &Value, env: &Env) -> S
     for k in ["TERMINALVIBE_CONTROL_FILE", "TERMINALVIBE_PANE_ID"] { if let Some(v) = env.get(k) { own.insert(k.into(), v.clone()); } }
     // Without a harness there is nothing to say about subagents.
     let rules = if launch.is_empty() { String::new() } else { rules(harness) };
-    let (command, args) = (server(), ["mcp-tools"]);
+    let (command, args) = (server(), ["mcp-tools"]); let theirs = crate::mcps::on();
     let mut s = Setup { access_file: Some(file), ..Default::default() };
     match harness {
         "claude" => {
-            s.args = vec!["--mcp-config".into(), json!({ "mcpServers": { "terminalvibe": { "type": "stdio", "command": command, "args": args } } }).to_string()];
+            s.args = vec!["--mcp-config".into(), json!({ "mcpServers": { "terminalvibe": { "type": "stdio", "command": command, "args": args } } }).to_string()]; s.args.extend(crate::mcps::for_claude(&theirs));
             if !rules.is_empty() { s.args.extend(["--append-system-prompt".into(), rules]); }
             own.insert("MCP_TOOL_TIMEOUT".into(), "3600000".into());
             s.env = own;
@@ -74,12 +74,14 @@ pub fn setup(harness: &str, generic: bool, key: &str, o: &Value, env: &Env) -> S
             // never in the arguments. Approved: a subagent never gets more than the chat's own pick.
             let c = |k: &str, v: Value| ["-c".to_owned(), format!("mcp_servers.terminalvibe.{k}={v}")];
             s.args = [c("command", json!(command)), c("args", json!(args)), c("env_vars", json!(FORWARD)), c("tool_timeout_sec", json!(3600)), c("default_tools_approval_mode", json!("approve"))].concat();
+            s.args.extend(crate::mcps::for_codex(&theirs, &mut own));
             if !rules.is_empty() { s.args.extend(["-c".into(), "features.multi_agent=false".into()]); } // its own never show in the chat
             s.env = own;
         }
         "opencode" => {
             let mut c = env.get("OPENCODE_CONFIG_CONTENT").and_then(|c| serde_json::from_str::<Value>(c).ok()).filter(Value::is_object).unwrap_or_else(|| json!({}));
             if !c["mcp"].is_object() { c["mcp"] = json!({}); }
+            for (k, v) in crate::mcps::for_opencode(&theirs) { c["mcp"][k] = v; }
             c["mcp"]["terminalvibe"] = json!({ "type": "local", "command": [&*command, args[0]], "enabled": true, "timeout": 3600000 });
             // 2.x would hide these tools behind a script tool, and a subagent started from one has no row in the chat.
             if crate::terms::opencode_v2(o["bin"].as_str().unwrap_or(""), env) { c["mcp"]["terminalvibe"]["codemode"] = false.into(); }
@@ -94,7 +96,7 @@ pub fn setup(harness: &str, generic: bool, key: &str, o: &Value, env: &Env) -> S
             s.env = own;
         }
         // ACP takes them as a session opens, the environment as name and value pairs.
-        _ => s.servers = vec![json!({ "name": "terminalvibe", "command": command, "args": args, "env": own.iter().map(|(k, v)| json!({ "name": k, "value": v })).collect::<Vec<_>>() })],
+        _ => s.servers = vec![json!({ "name": "terminalvibe", "command": command, "args": args, "env": own.iter().map(|(k, v)| json!({ "name": k, "value": v })).collect::<Vec<_>>() })].into_iter().chain(crate::mcps::for_acp(&theirs)).collect(),
     }
     s
 }

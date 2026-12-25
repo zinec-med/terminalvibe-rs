@@ -9,7 +9,7 @@ pub mod config;
 pub mod context;
 pub mod control;
 pub mod files;
-pub mod mcp;
+pub mod mcp; pub mod mcps;
 pub mod mobile;
 pub mod page;
 pub mod pilot;

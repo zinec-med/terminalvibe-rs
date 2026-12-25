@@ -146,6 +146,7 @@ impl App {
     }
     fn phone_send(&mut self, key: &str, a: &Value) -> Res<Then> {
         let id = self.phone_chat(key)?; let typed = a[1].as_str().unwrap_or("").trim().to_owned(); let files = a[2].as_array().cloned().unwrap_or_default(); let text = crate::chat::message(&typed, &files); if text.is_empty() { return Err("Empty message".into()); }
+        if let Some(g) = crate::goals::asked(&typed).filter(|g| !g.is_empty()).map(str::to_owned) { self.goal_typed(&id, &g, files); return Ok(Then::Now(json!(true))); }
         let low = typed.to_lowercase(); if let Some(ask) = ["/side", "/btw"].iter().find_map(|w| low.strip_prefix(w).filter(|r| r.is_empty() || r.starts_with(char::is_whitespace)).map(|_| typed[w.len()..].trim().to_owned())) { let s = self.side_chat(&id, &ask, files); return Ok(Then::Now(json!({ "side": self.thread_key(&s) }))); }
         let c = self.chats.get_mut(&id).ok_or(GONE)?; if c.edge.away != 0 { return Err("This thread is working in another app".into()); } let after = c.turn.as_ref().map_or(now(), |t| if t.sent > 0 { t.sent } else { now() }); let working = c.work().is_some(); let hold = c.starting.is_some() || c.sending;
         let mut m = json!({ "id": uuid(), "text": text, "typed": typed, "files": files, "at": now(), "after": after }); let mode = a[3].as_str().unwrap_or("send"); let timed = mode == "schedule";
