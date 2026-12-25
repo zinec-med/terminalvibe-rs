@@ -540,7 +540,7 @@ fn overlay(a: &mut App, cv: &mut Canvas, frosted: bool) {
         for g in &tip.agents { if let Some(l) = a.logos.get(&g.0, z(14.0)) { cv.logo(r.x + px, y + z(3.0), z(14.0), l, g.1); } else { cv.icon((r.x + px) as f32 + 7.0 * k, y as f32 + 10.0 * k, crate::icons::icon("robot"), 14.0 * k, g.1, false); } cv.text(r.x + px + z(22.0), y + z(14.6), &g.2, REGULAR, 12.0 * k, t.muted); let e = cv.width(&g.3, REGULAR, 12.0 * k); cv.text(r.x + r.w - px - e, y + z(14.6), &g.3, REGULAR, 12.0 * k, t.dim); y += z(21.0); }
         for p in &tip.programs { if let Some(l) = a.logos.get(p, z(14.0)) { cv.logo(r.x + px, y + z(3.0), z(14.0), l, t.muted); } else { cv.icon((r.x + px) as f32 + 7.0 * k, y as f32 + 10.0 * k, TERMINAL, 14.0 * k, t.dim, false); } cv.text(r.x + px + z(22.0), y + z(14.6), p, REGULAR, 12.0 * k, t.muted); y += z(21.0); }
     }
-    a.lift_paint(cv); a.attach_paint(cv); a.note_paint(cv); a.refer_paint(cv); if a.toasts.any() { crate::toasts::paint(a, cv); }
+    a.paint_numbers(cv); a.lift_paint(cv); a.attach_paint(cv); a.note_paint(cv); a.refer_paint(cv); if a.toasts.any() { crate::toasts::paint(a, cv); }
 }
 
 /// Something personal, made unreadable: soft bars instead of the words.

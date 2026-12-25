@@ -2,7 +2,7 @@
 //! The complete app (chats, web tabs, tasks, settings) is `terminalvibe-desktop`; both use the same saved workspaces.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 #[cfg(test)] mod speed;
-mod keep; mod sound; mod snapshot;
+mod keep; mod sound; mod snapshot; mod panes;
 mod app; mod field; mod ask; mod back; mod chat; mod chatmore; mod chatmenu; mod viewer; mod annotate; mod chatview; mod schedule; mod skill; mod sources; mod login; mod cli; mod element; 
 mod dictate; mod hear; mod whisper; mod blocks; mod code; mod driver; mod hands; mod hl; mod remote; mod pointer; mod ask_page; mod secret; mod graph; mod refs; mod phone; mod qr; #[cfg(windows)] mod caption; #[cfg(windows)] mod droptarget; #[cfg(target_os = "linux")] #[path = "dropx.rs"] mod droptarget; 
 
@@ -36,6 +36,10 @@ pub const SHORTCUTS: &[(&str, &str, &str)] = &[
     ("usageLimits", "Ctrl+Shift+U", "Usage limits"), ("streamerMode", "", "Toggle streamer mode"), ("dictation", "Ctrl+Alt+M", "Toggle dictation (mic)"), ("askBrowser", "Ctrl+Space", "Ask the browser (in a browser tab)"), ("switchWs1", "Alt+1", "Switch to workspace 1"),
     ("switchWs2", "Alt+2", "Switch to workspace 2"), ("switchWs3", "Alt+3", "Switch to workspace 3"), ("switchWs4", "Alt+4", "Switch to workspace 4"), ("switchWs5", "Alt+5", "Switch to workspace 5"), ("switchWs6", "Alt+6", "Switch to workspace 6"),
     ("switchWs7", "Alt+7", "Switch to workspace 7"), ("switchWs8", "Alt+8", "Switch to workspace 8"), ("switchWs9", "Alt+9", "Switch to workspace 9"),
+    ("reopenTab", "Ctrl+Alt+R", "Reopen closed tab"), ("typeAll", "Ctrl+Alt+B", "Type in all terminals at once"), ("paneNumbers", "Ctrl+Alt+P", "Show pane numbers"), ("nextLayout", "Ctrl+Alt+O", "Next pane layout"), ("spreadPanes", "Ctrl+Alt+S", "Even out panes"),
+    ("lastPane", "Ctrl+Alt+Z", "Last pane"), ("lastTab", "", "Last tab"), ("growLeft", "Alt+Shift+H", "Resize pane left"), ("growDown", "Alt+Shift+J", "Resize pane down"), ("growUp", "Alt+Shift+K", "Resize pane up"), ("growRight", "Alt+Shift+L", "Resize pane right"),
+    ("swapNext", "", "Swap with the next pane"), ("swapPrev", "", "Swap with the previous pane"), ("rotatePanes", "", "Rotate panes"), ("layoutColumns", "", "Layout: even columns"), ("layoutRows", "", "Layout: even rows"), ("layoutMainLeft", "", "Layout: this pane left, the others beside it"),
+    ("layoutMainTop", "", "Layout: this pane on top, the others below"), ("layoutTiled", "", "Layout: tiles"),
 ];
 static WOKEN: AtomicBool = AtomicBool::new(false);
 pub fn news() { if !WOKEN.swap(true, SeqCst) { tell(Ev::News); } }
@@ -237,7 +241,7 @@ impl ApplicationHandler<Ev> for Main {
         if let Some(t) = self.app.web.rests_at() { by(t); } if let Some(t) = self.app.keys_tick(now) { by(t); }
         self.app.site_icons(); self.app.blocks_sync(); self.app.blocks_end(); if let Some(t) = self.app.blocks_rest() { by(t); }
         if crate::veil::NEWS.swap(false, std::sync::atomic::Ordering::SeqCst) { self.app.all = true; } self.app.secrets_tick(); self.app.over_hover(); for t in [self.app.over_tick(now), self.app.ask_turns(now), self.app.fit_pages(now)].into_iter().flatten() { by(t); }
-        for t in [self.app.web_loads(now), self.app.tips(now), self.app.drops(now)].into_iter().flatten() { by(t); }
+        for t in [self.app.web_loads(now), self.app.tips(now), self.app.drops(now), self.app.numbers_tick(now)].into_iter().flatten() { by(t); }
         if !self.app.hidden { if let Some(t) = self.app.sheet_tick(now) { by(t); } }
         drop(s); let s = Stall::of("motion"); if self.app.hidden { self.app.motion.show = Default::default(); } else if let Some(t) = self.app.motion_tick(now) { by(t); }
         drop(s); if self.app.blinks() { let t = self.app.caret_at + Duration::from_millis(600); if t <= now { self.app.blink(); by(now + Duration::from_millis(600)); } else { by(t); } } else if !self.app.blink_on { self.app.blink(); }

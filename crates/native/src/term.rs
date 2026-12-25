@@ -97,7 +97,7 @@ impl Tv {
         }
         terms::ack(id, tv_core::flow::utf16_len(text));
     }
-    fn say(&self, id: &str, text: &str) {
+    pub fn say(&self, id: &str, text: &str) {
         let mut left = text; while !left.is_empty() { let mut n = left.len().min(16 << 10); while !left.is_char_boundary(n) { n -= 1; } let part; (part, left) = left.split_at(n); let mut s = self.screen.lock(); let s = &mut *s; s.parser.advance(&mut s.term, part.as_bytes()); crate::phone::heard(id, part); }
         // At its prompt a shell's tab is named after the folder it is in, whatever the last program or the shell called itself.
         let mut tail = self.tail.lock().unwrap(); let seen = tail.len(); tail.push_str(text); if at_prompt(&tail) && tail.rfind(PROMPT).is_some_and(|i| i + PROMPT.len() > seen) { if let Some(d) = terms::folder(id) { *self.title.lock().unwrap() = Some(d.display().to_string()); } }
