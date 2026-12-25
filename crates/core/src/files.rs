@@ -13,9 +13,9 @@ pub fn local(v: &Value) -> Option<PathBuf> { v.as_str().filter(|s| s.len() <= 40
 fn ext(p: &Path) -> String { p.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default() }
 
 pub fn kind(v: &Value) -> Value { match abs(v).and_then(|p| p.metadata().ok()) { Some(m) if m.is_dir() => "dir".into(), Some(_) => "file".into(), None => Value::Null } }
-/// Folders first, then files, by name. .git is left out.
+/// Folders first, then files, by name. .git is left out. `~` is the home folder: a phone doesn't know where that is.
 pub fn list_dir(v: &Value) -> Value {
-    let Some(rd) = abs(v).and_then(|d| fs::read_dir(d).ok()) else { return Value::Null };
+    let Some(rd) = abs(v).or_else(|| (v == "~").then(crate::util::home)).and_then(|d| fs::read_dir(d).ok()) else { return Value::Null };
     let mut l: Vec<(bool, String, PathBuf)> = rd.flatten().filter(|e| e.file_name() != ".git").map(|e| (e.file_type().is_ok_and(|t| t.is_dir()), e.file_name().to_string_lossy().into_owned(), e.path())).collect();
     l.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| natural_cmp(&a.1, &b.1)));
     l.into_iter().map(|(d, n, p)| json!({ "name": n, "path": p, "dir": d })).collect()
