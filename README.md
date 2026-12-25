@@ -26,7 +26,7 @@ Windows x64 · Linux x64 · macOS 11 or newer
 It keeps an agent's chat, a shell and the page you are building in one window, a layout for each project. Everything is stored on your computer, in the same files as the original (`~/.terminalvibe`), so both versions see the same workspaces, chats, profiles and settings. There is no telemetry and no cloud of its own: agents use their own command line programs and accounts.
 
 > [!NOTE]
-> This is the `claude/features` branch. It has everything below, and [what the original doesn’t have](FEATURES.md): ideas from tmux, Claude Code desktop, Codex and T3 Code.
+> It also has [much that the original doesn’t](FEATURES.md): ideas from tmux, Claude Code desktop, Codex and T3 Code.
 
 ## Features
 

@@ -1,6 +1,6 @@
 # Features: done and planned
 
-`claude/features` is the native app of `main` with things the original TerminalVibe doesn't have. The ideas come from tmux, Claude Code desktop, Codex and T3 Code.
+What this app has that the original TerminalVibe doesn't. The ideas come from tmux, Claude Code desktop, Codex and T3 Code.
 Agents were tried with stand-ins that speak their protocols, not with real accounts.
 
 - [Done](#done): [terminals](#terminals), [chats](#chats), [pages and the app](#pages-and-the-app)
