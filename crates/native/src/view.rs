@@ -218,6 +218,7 @@ fn web(a: &mut App, cv: &mut Canvas, area: Rect, tab: &str, all: bool, age: u8, 
 fn broken(a: &mut App, cv: &mut Canvas, id: &str, r: Rect, f: &crate::web::Fault) {
     use crate::web::Fault; let (t, k) = (a.theme.clone(), a.scale); let z = |v: f32| (v * k).round() as i32; let side = a.extras.contains_key(id) || id.ends_with("#tools"); let was = cv.clip; cv.clip = r.cut(&was); let mid = r.x + r.w / 2;
     let url = a.web.page(id).map(|p| p.url.clone()).unwrap_or_default(); let own = |u: &str| crate::web::host(u).unwrap_or_else(|| u.to_owned());
+    let other = match f { Fault::Engine(_) if !a.web.alien => None, Fault::Engine(_) => a.web.exe().and_then(|e| crate::driver::better(&e)), _ => None };
     // Size, height and colour of each line; the address in the letters of code.
     let (head, lines, again): (String, Vec<(String, f32, bool)>, &str) = match f {
         Fault::Reach(u, _) if side => (format!("Can\u{2019}t reach {}", own(if u.is_empty() { &url } else { u })), vec![], "Try again"),
@@ -230,7 +231,8 @@ fn broken(a: &mut App, cv: &mut Canvas, id: &str, r: Rect, f: &crate::web::Fault
     cv.icon(mid as f32, y as f32 + ic * k / 2.0, WARN, ic * k, if *f == Fault::Crash && !side { t.error } else { t.dim }, false); y += z(ic) + z(gap);
     let (w, weight, c) = if side { (REGULAR, REGULAR, t.muted) } else { (SEMIBOLD, SEMIBOLD, t.fg) }; let hw = cv.width(&head, w, hs * k).min(wide); cv.fit(mid - hw / 2, y + z(14.6), hw + z(2.0), &head, weight, hs * k, c); y += z(20.0); if !rows.is_empty() { y += z(8.0); }
     for (l, s, m) in rows { if m { let w = (l.chars().count() as f32 * 0.6 * s * k) as i32; mono(cv, mid - w / 2, y + z(14.2), w + z(8.0), &l, s * k, t.muted); } else { let w = cv.width(&l, REGULAR, s * k); cv.text(mid - w / 2, y + z(14.2), &l, REGULAR, s * k, if s > 12.0 { t.muted } else { t.dim }); } y += z(20.0); }
-    y += z(12.0); let look = tv_ui::Look::new(t.clone(), k); let away = matches!(f, Fault::Reach(..)) && !side; let mut l = vec![]; if away { l.push(("Open in browser", "arrow-square-out", crate::app::On::Away)); } l.push((again, "", crate::app::On::Retry));
+    y += z(12.0); let look = tv_ui::Look::new(t.clone(), k); let away = matches!(f, Fault::Reach(..)) && !side; let mut l = vec![]; if away { l.push(("Open in browser", "arrow-square-out", crate::app::On::Away)); } let swap = other.as_ref().map(|b| format!("Use {}", b.0)); if let Some(s) = &swap { l.push((s, "", crate::app::On::Swap)); }
+    l.push((again, "", crate::app::On::Retry));
     let ws: Vec<i32> = l.iter().map(|b| look.button_width(cv, b.0, b.1)).collect(); let mut x = mid - (ws.iter().sum::<i32>() + z(8.0) * (l.len() as i32 - 1)) / 2;
     for ((s, i, on), w) in l.into_iter().zip(ws) { let b = Rect::new(x, y, w, z(32.0)); let hit = Hit::Web(id.to_owned(), on); let tone = if on == crate::app::On::Retry && !side && *f != Fault::Crash { tv_ui::look::Tone::Primary } else { tv_ui::look::Tone::Plain }; look.button(cv, b, s, i, tone, tv_ui::State { hot: (a.hover == hit) as u8 as f32, ..Default::default() }); if !a.hits.iter().any(|h| h.1 == hit) { a.hits.push((b, hit)); } x += w + z(8.0); }
     cv.clip = was;
