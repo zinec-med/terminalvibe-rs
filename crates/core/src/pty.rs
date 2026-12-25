@@ -32,8 +32,14 @@ pub struct Pty {
     rows: AtomicI32,
     cols: AtomicI32,
     stopped: AtomicBool,
+    /// Given away: its thread ends, its program doesn't. And whether it has ended.
+    away: AtomicBool, left: (Mutex<bool>, std::sync::Condvar),
 }
 
+/// The terminal itself, apart from its program: who has it has the terminal.
+pub struct Ends(pub OwnedFd);
+/// Wait for either. True: there is something at the first, and nothing at the second.
+pub fn either(a: RawFd, b: RawFd) -> bool { loop { let mut l = [pollfd(a, libc::POLLIN), pollfd(b, libc::POLLIN)]; if ready(&mut l, -1) >= 0 { if l[1].revents != 0 { return false; } if l[0].revents != 0 { return true; } } } }
 fn check(r: i32) -> io::Result<i32> { if r < 0 { Err(io::Error::last_os_error()) } else { Ok(r) } }
 /// What wakes the thread of a terminal: where it listens, and where to knock.
 fn waker() -> io::Result<(OwnedFd, OwnedFd)> {
@@ -101,9 +107,18 @@ pub fn spawn(spec: Spec, scrollback: Arc<AtomicUsize>, sink: impl Sink) -> io::R
     let child = c.spawn()?;
     drop(c); // closes our copies of the terminal's other end: its hang-up is how we learn everything has exited
     let pid = child.id() as i32;
+    run(master, pid, Some(child), cols, rows, scrollback, sink)
+}
+/// One that was given back.
+pub fn adopt(e: Ends, pid: i32, cols: u16, rows: u16, scrollback: Arc<AtomicUsize>, sink: impl Sink) -> io::Result<Arc<Pty>> {
+    // The program that leads the terminal is still the one we knew, not another with its number.
+    if unsafe { libc::tcgetsid(e.0.as_raw_fd()) } != pid { return Err(io::ErrorKind::NotFound.into()); }
+    unsafe { check(libc::fcntl(e.0.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK))?; } run(e.0, pid, None, cols, rows, scrollback, sink)
+}
+fn run(master: OwnedFd, pid: i32, child: Option<Child>, cols: u16, rows: u16, scrollback: Arc<AtomicUsize>, sink: impl Sink) -> io::Result<Arc<Pty>> {
     let (wake, waker) = waker()?;
     let pty = Arc::new(Pty { pid, master, wake, waker, gone: AtomicBool::new(false), input: Mutex::default(), acked: AtomicUsize::new(0), waiting: AtomicBool::new(false), scrollback,
-        rows: AtomicI32::new(rows.into()), cols: AtomicI32::new(cols.into()), stopped: AtomicBool::new(false) });
+        rows: AtomicI32::new(rows.into()), cols: AtomicI32::new(cols.into()), stopped: AtomicBool::new(false), away: AtomicBool::new(false), left: Default::default() });
     let p = pty.clone();
     std::thread::Builder::new().name(format!("pty-{pid}")).stack_size(256 * 1024).spawn(move || p.serve(child, sink))?;
     Ok(pty)
@@ -137,11 +152,17 @@ impl Pty {
         self.wake();
     }
 
-    fn serve(self: Arc<Self>, mut child: Child, mut sink: impl Sink) {
+    /// Give the terminal away: what it said so far is delivered, the rest is for who has it then.
+    pub fn detach(&self) -> io::Result<Ends> {
+        let e = Ends(self.master.try_clone()?); self.away.store(true, SeqCst); self.stopped.store(true, SeqCst); self.wake();
+        let (g, w) = self.left.1.wait_timeout_while(self.left.0.lock().unwrap(), Duration::from_secs(3), |l| !*l).unwrap(); drop(g); if w.timed_out() { return Err(io::ErrorKind::TimedOut.into()); } Ok(e)
+    }
+
+    fn serve(self: Arc<Self>, child: Option<Child>, mut sink: impl Sink) {
         let fd = self.master.as_raw_fd();
         #[cfg(target_os = "linux")] let pidfd = unsafe { libc::syscall(libc::SYS_pidfd_open, self.pid, 0) } as i32;
         // No descriptor for a program elsewhere: another thread waits for its end.
-        #[cfg(not(target_os = "linux"))] let pidfd = { let me = self.clone(); let _ = std::thread::Builder::new().stack_size(64 * 1024).spawn(move || { crate::sys::wait_end(me.pid); me.gone.store(true, SeqCst); me.wake(); }); -1 };
+        #[cfg(not(target_os = "linux"))] let pidfd = { let (me, ours) = (self.clone(), child.is_some()); let _ = std::thread::Builder::new().stack_size(64 * 1024).spawn(move || { if ours { crate::sys::wait_end(me.pid); } else { crate::sys::wait_other(me.pid); } me.gone.store(true, SeqCst); me.wake(); }); -1 };
         let _pidfd = (pidfd >= 0).then(|| unsafe { OwnedFd::from_raw_fd(pidfd) });
         let mut flow = Flow::new();
         let mut utf8 = Utf8Stream::default();
@@ -184,9 +205,15 @@ impl Pty {
             }
             flow.tick(Instant::now(), &mut |d| sink.data(d));
         }
+        if self.away.load(SeqCst) { flow.end(&mut |d| sink.data(d)); *self.left.0.lock().unwrap() = true; self.left.1.notify_all(); return; }
         let stopped = self.stopped.load(SeqCst);
         if !stopped { flow.end(&mut |d| sink.data(d)); }
         // The terminal can close before its program ends (a daemon closing stdio): wait for the program itself.
+        let Some(mut child) = child else {
+            // Not our child: how it ended is not told.
+            if !stopped || self.away.load(SeqCst) { #[cfg(target_os = "linux")] if pidfd >= 0 { ready(&mut [pollfd(pidfd, libc::POLLIN)], -1); } #[cfg(not(target_os = "linux"))] while !self.gone.load(SeqCst) { std::thread::sleep(Duration::from_millis(50)); } }
+            return sink.exit(0);
+        };
         let status = child.wait().ok();
         use std::os::unix::process::ExitStatusExt;
         let code = status.map_or(-1, |s| s.code().unwrap_or_else(|| s.signal().map_or(-1, |_| 0)));

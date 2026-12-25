@@ -19,8 +19,10 @@ pub struct Said { id: String, title: Arc<Mutex<Option<String>>> }
 static COLOURS: Mutex<Option<Theme>> = Mutex::new(None);
 pub fn colours() -> Option<Theme> { COLOURS.lock().unwrap().clone() }
 pub fn set_colours(t: &Theme) { *COLOURS.lock().unwrap() = Some(t.clone()); }
+thread_local! { /** What it said before is read again: nobody waits for an answer to that. */ static MUTE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
 impl EventListener for Said {
     fn send_event(&self, e: Event) {
+        if MUTE.get() && !matches!(e, Event::Title(_)) { return; }
         match e {
             // It can show pictures too.
             Event::PtyWrite(t) => terms::write(&self.id, if t == "\x1b[?6c" { b"\x1b[?62;4;9;22c" } else { t.as_bytes() }),
@@ -47,6 +49,8 @@ pub struct Tv { pub screen: FairMutex<Screen>, /// The size its program knows, a
     pub told: std::sync::atomic::AtomicU32, pub quiet: std::sync::atomic::AtomicI64, pub news: AtomicBool, pub at: std::sync::atomic::AtomicI64, queue: Mutex<(bool, VecDeque<String>)>, graph: Mutex<crate::graph::Graph>, pub title: Arc<Mutex<Option<String>>>, /** The end of what came last: a mark can come in two pieces. */ tail: Mutex<String> }
 static ALL: LazyLock<RwLock<HashMap<String, Arc<Tv>>>> = LazyLock::new(Default::default);
 pub fn get(id: &str) -> Option<Arc<Tv>> { ALL.read().unwrap().get(id).cloned() }
+/// The window may have changed its size while the program was starting: tell it the one it has now.
+pub fn agree(id: &str) { if let Some(v) = get(id) { let n = v.told.load(SeqCst); if n != 0 { terms::resize(id, (n >> 16) as u16, n as u16); } } }
 pub fn forget(id: &str) { ALL.write().unwrap().remove(id); }
 
 pub struct Look { pub scrollback: usize, pub cursor: CursorShape, pub blink: bool }
@@ -83,7 +87,11 @@ const PROMPT: &str = "\x1b]133;A";
 fn at_prompt(t: &str) -> bool { t.rfind(PROMPT).is_some_and(|i| !["\x1b]0;", "\x1b]2;"].iter().any(|k| t[i..].contains(k))) }
 #[test] fn prompts() { assert!(at_prompt("x\x1b]0;vim\x07\x1b]133;A\x07$ ") && !at_prompt("\x1b]133;A\x07\x1b]0;me@pc: ~/a\x07$ ") && !at_prompt("$ ls")); }
 impl Tv {
-    #[cfg(test)] pub fn reading(&self) -> bool { self.queue.lock().unwrap().0 }
+    #[cfg(test)] pub fn reading(&self) -> bool { self.reads() }
+    /// Whether some of what came isn't read yet.
+    pub fn reads(&self) -> bool { self.queue.lock().unwrap().0 }
+    /// Tell it what it said before.
+    pub fn again(&self, id: &str, text: &str) { MUTE.set(true); self.say(id, text); MUTE.set(false); }
     /// What is on the screen now, line by line.
     pub fn rows(&self) -> Vec<String> { let s = self.screen.lock(); (0..s.size.rows as i32).map(|y| (0..s.size.cols).map(|x| s.term.grid()[Line(y)][Column(x)].c).collect::<String>().trim_end().to_owned()).collect() }
     /// Whether it is drawing itself again after its size changed: half of that would flicker.

@@ -24,7 +24,7 @@ pub mod pasted;
 pub mod procs;
 pub mod providers;
 #[cfg_attr(windows, path = "pty_win.rs")]
-pub mod pty;
+pub mod pty; pub mod keeper;
 pub mod secrets;
 pub mod shells;
 pub mod server;

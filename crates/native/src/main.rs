@@ -3,7 +3,7 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 #[cfg(test)] mod speed;
 mod keep; mod sound; mod snapshot; mod panes; mod alerts; mod marks; mod review;
-mod app; mod field; mod ask; mod back; mod chat; mod chatmore; mod chatmenu; mod viewer; mod annotate; mod chatview; mod checks; mod schedule; mod snooze; mod speak; mod goals; mod skill; mod sources; mod login; mod cli; mod element; 
+mod app; mod field; mod ask; mod back; mod chat; mod chatmore; mod chatmenu; mod viewer; mod annotate; mod chatview; mod checks; mod schedule; mod snooze; mod speak; mod goals; mod held; mod skill; mod sources; mod login; mod cli; mod element; 
 mod dictate; mod hear; mod whisper; mod blocks; mod code; mod driver; mod hands; mod hl; mod remote; mod pointer; mod ask_page; mod secret; mod graph; mod refs; mod phone; mod qr; #[cfg(windows)] mod caption; #[cfg(windows)] mod droptarget; #[cfg(target_os = "linux")] #[path = "dropx.rs"] mod droptarget; 
 
 mod tty; mod veil; mod diffs; mod explorer; mod panel; mod edit; mod files; mod flow; mod groups; mod hints; mod keys; mod logos; mod md; mod mdin; mod menu; mod model; mod models; mod motion; mod roll; mod palette; mod pics; mod picker; mod profiles; mod sheet;
@@ -337,7 +337,7 @@ fn stop_when_told() {
 
 /// What needs no window: the tools a chat's agent starts this program for, and the commands that only print or save.
 fn helper() -> bool {
-    let args: Vec<String> = std::env::args().skip(1).collect(); if args.first().is_some_and(|a| a == tv_core::mcps::WORD) { std::process::exit(tv_core::mcps::run(args.get(1).map_or("", |s| s))); } if args.first().is_some_and(|a| a == "mcp-tools") { tv_core::mcp::serve(); return true; } if args.first().is_some_and(|a| a == hear::WORD) { hear::run(); return true; }
+    let args: Vec<String> = std::env::args().skip(1).collect(); if args.first().is_some_and(|a| a == tv_core::mcps::WORD) { std::process::exit(tv_core::mcps::run(args.get(1).map_or("", |s| s))); } if args.first().is_some_and(|a| a == tv_core::keeper::WORD) { tv_core::keeper::run(); return true; } if args.first().is_some_and(|a| a == "mcp-tools") { tv_core::mcp::serve(); return true; } if args.first().is_some_and(|a| a == hear::WORD) { hear::run(); return true; }
     let o = tv_core::cli::parse(&args); let what = o.cmd.as_deref().unwrap_or(""); if !matches!(what, "help" | "list" | "close") { return false; }
     #[cfg(windows)] unsafe { windows_sys::Win32::System::Console::AttachConsole(u32::MAX); }
     config::ensure_dirs(); print!("{}", match what { "list" => tv_core::cli::list(&o), "close" => tv_core::cli::close(&o), _ => tv_core::cli::USAGE.to_owned() }); true
@@ -374,13 +374,13 @@ fn main() {
     // The phone app, when the window is up.
     std::thread::spawn(|| { std::thread::sleep(Duration::from_millis(1500)); tv_core::mobile::start(); });
     let mut app = App::new();
-    app.know_agents(); app.layout(); // starts the shells while the window opens
+    app.know_agents(); app.take_terms(); app.layout(); // starts the shells while the window opens
     let mut m = Main { beat: false, aside: vec![], #[cfg(windows)] flip: None, #[cfg(windows)] gave_up: 0, app, surface: None, painted: Instant::now() - FRAME, given_back: false, lean: Some(Instant::now() + Duration::from_secs(5)) };
     if let Err(e) = el.run_app(&mut m) { eprintln!("[window] {e}"); }
     m.surface = None; #[cfg(windows)] { m.flip = None; } m.app.window = None;
     // Nobody that it started stays: neither the web engine, nor agents at work, nor what runs in the terminals, nor sign-ins.
     over_soon(); m.app.web.bye(); tv_core::pilot::close_all(); drop(control); tv_core::agentcli::login_cancel(); tv_core::git::login_cancel();
-    std::thread::scope(|s| { s.spawn(tv_core::chat::close_all); s.spawn(terms::close_all); });
+    std::thread::scope(|s| { s.spawn(tv_core::chat::close_all); m.app.give_terms(); s.spawn(terms::close_all); });
     tv_core::shells::remove_hooks(); config::end_cli(); drop(m); tv_core::sys::leave();
 }
 /// The app was closed: if anything holds that up, it ends all the same.

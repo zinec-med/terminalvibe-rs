@@ -63,7 +63,7 @@ impl App {
             if chat["worktree"] == true { let r = git::worktree_add(cwd.as_ref()); if r["ok"] != true { return json!({ "error": format!("Could not create the worktree: {}", st(&r, "error")), "cwd": cwd }); } at = json!({ "cwd": r["path"], "branch": r["branch"], "worktree": { "root": r["root"], "branch": r["branch"], "project": cwd } }); cwd = st(&r, "path").into(); }
             let mut v = json!({ "id": tab, "cols": size.cols, "rows": size.rows, "cwd": cwd, "provider": o.harness, "argv": argv, "returnToShell": true, "replaceIdle": true }); if let Some(b) = &bin { v["executable"] = json!(b); }
             if acp { v["acpResume"] = json!({ "sessionId": if resume { json!(new) } else { Value::Null }, "model": if o.model == "default" { Value::Null } else { json!(o.model) }, "access": o.access, "effort": o.effort }); }
-            if !terms::create_from_page(v) { return json!({ "error": format!("Could not start {who} here. Check Settings › Providers, then switch views to try again."), "cwd": cwd }); }
+            if !terms::create_from_page(v) { return json!({ "error": format!("Could not start {who} here. Check Settings › Providers, then switch views to try again."), "cwd": cwd }); } term::agree(&tab);
             json!({ "at": at, "cwd": cwd, "seg": if resume { json!(sid) } else { Value::Null }, "new": { "harness": o.harness, "sessionId": if new.is_empty() { Value::Null } else { json!(new) }, "cwd": cwd, "since": now() - 5000, "model": o.model, "effort": o.effort } })
         });
     }

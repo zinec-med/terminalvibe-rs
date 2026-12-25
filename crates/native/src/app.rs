@@ -84,7 +84,7 @@ pub struct App {
     pub hold: Option<Instant>, /// What scrolls, as it was painted; how many of these are in the window itself; where the mouse was when it last scrolled.
     pub reels: Vec<crate::roll::Reel>, pub areas: Vec<crate::paint::Area>, pub low: usize, pub scroll_at: (i32, i32), /// The field that is typed in, and the mouse that marks in it.
     pub spot: Option<crate::field::Spot>, /** What came with the mouse in the last picture, and in this one. */ pub pops: Vec<Rect>, pub popped: Vec<Rect>, pub beam: Option<(Rect, Vec<u32>, crate::theme::Rgb)>, pub beams: bool, pub hand: Option<crate::field::Hand>, /// A side or an edge was pulled since the last frame.
-    pub tugs: bool, pub grown: bool, pub again_at: u8, pub all: bool, pub again: bool, pub window: Option<Arc<Window>>, pub quit: bool, pub drop_at: Option<(String, usize)>, pub slid: HashMap<String, (i32, String, i32, i32)>, pub logos: crate::logos::Logos, /** The folder a tab is named after. */ #[cfg(windows)] pub homes: HashMap<String, String>, pub running: HashMap<String, String>, pub programs_at: Option<Instant>,
+    pub tugs: bool, pub grown: bool, pub again_at: u8, pub all: bool, pub again: bool, pub window: Option<Arc<Window>>, pub quit: bool, /** This time terminals don't go on. */ pub end_all: bool, pub drop_at: Option<(String, usize)>, pub slid: HashMap<String, (i32, String, i32, i32)>, pub logos: crate::logos::Logos, /** The folder a tab is named after. */ #[cfg(windows)] pub homes: HashMap<String, String>, pub running: HashMap<String, String>, pub programs_at: Option<Instant>,
     pub tip: Option<(Rect, bool, Tip)>, /** What the mouse is over within a chat: its place and its hint. */ hint: Option<(Rect, String)>, tip_at: Option<Instant>, tip_warm: Instant, drops: Vec<std::path::PathBuf>, drop_by: Option<Instant>, pub wayland: bool, /** Where pages with a window of their own were painted last, and what lies over them. */ pub covers: Vec<crate::paint::Under>, keys_at: Instant, keys_gone: bool, clicked_page: bool, pub web: Web, pub over: HashMap<String, crate::pointer::Over>, pub asks: HashMap<String, crate::ask_page::Bar>, pub ask_at: Option<String>, pub secrets: Vec<Value>, pub under: Option<Box<dyn crate::sheet::Sheet>>, pub ended: std::collections::HashSet<String>, pub bar: Option<String>, pub web_at: String, pub docks: HashMap<String, (&'static str, f32)>, dock: &'static str, tick_at: Instant,
     mouse: (i32, i32), pub mods: ModifiersState, pub drag: Option<Drag>, clicks: (Instant, (i32, i32), u8), wheel: f32, state_seen: Option<SystemTime>, pub save_at: Option<Instant>, pub tick: bool,
 }
@@ -98,7 +98,7 @@ impl App {
         let ty = Type { size: 14.0, w: 8, h: 19, base: 15, px: 1 };
         let look = Look { scrollback: 10000, cursor: CursorShape::Block, blink: true };
         let mut a = App { keyed: false, reborn: None, numbers: None, gone: vec![], alerts: vec![], watched: HashMap::new(), watch_at: None, sought: String::new(), beside: HashMap::new(), extras: HashMap::new(), cuts: HashMap::new(), inner: None, panel_w: crate::panel::width(), unpacked: Default::default(), chats: HashMap::new(), chat_mode: String::new(), limits: Default::default(), shelf: crate::shelf::Shelf::new(), updates: Default::default(), pulls: HashMap::new(), checks: HashMap::new(), checks_at: None, switching: None, sweep: None, spins: vec![], spin_at: now, lists: HashMap::new(), agents: Default::default(), closed: vec![], fonts: Fonts::new(), theme, model: Model::default(), set: Value::Null, scale: 1.0, size: (1200, 684), ty, look, panes: vec![], sashes: vec![], hits: vec![], hover: Hit::None, menu: None, menu_by: Hit::None, dialog: None, find: None, past: None, sheet: None, toasts: Default::default(), backs: vec![], zooms: HashMap::new(), picked: vec![], chosen: Default::default(), pics: Default::default(), front: vec![], recent: vec![], unnoted: Default::default(), drop_half: None, lane_at: None, said: Said::default(), side_top: 0, side_tall: 0, side_spot: None,
-            focused: true, maximized: false, hidden: false, side: true, peek: false, #[cfg(windows)] homes: HashMap::new(), working: HashMap::new(), cli: HashMap::new(), dictate: Default::default(), blocks: Default::default(), refer: None, refer_at: None, last_agent: HashMap::new(), phoned: HashMap::new(), lift: None, dropped_note: None, attach_on: None, drop_on: None, voice: None, files_over: false, text_over: false, side_w: 200.0, blink_on: true, caret_at: now, typed: now, writes: vec![], motion: Default::default(), near: false, top: false, soft: false, repaint: false, hold: None, reels: vec![], areas: vec![], low: 0, scroll_at: (-1, -1), spot: None, beam: None, beams: false, pops: vec![], popped: vec![], hand: None, tugs: false, grown: false, again_at: 0, all: true, again: false, window: None, quit: false, drop_at: None, slid: HashMap::new(), logos: Default::default(), running: HashMap::new(), programs_at: None,
+            focused: true, maximized: false, hidden: false, side: true, peek: false, #[cfg(windows)] homes: HashMap::new(), working: HashMap::new(), cli: HashMap::new(), dictate: Default::default(), blocks: Default::default(), refer: None, refer_at: None, last_agent: HashMap::new(), phoned: HashMap::new(), lift: None, dropped_note: None, attach_on: None, drop_on: None, voice: None, files_over: false, text_over: false, side_w: 200.0, blink_on: true, caret_at: now, typed: now, writes: vec![], motion: Default::default(), near: false, top: false, soft: false, repaint: false, hold: None, reels: vec![], areas: vec![], low: 0, scroll_at: (-1, -1), spot: None, beam: None, beams: false, pops: vec![], popped: vec![], hand: None, tugs: false, grown: false, again_at: 0, all: true, again: false, window: None, quit: false, end_all: false, drop_at: None, slid: HashMap::new(), logos: Default::default(), running: HashMap::new(), programs_at: None,
             tip: None, tip_at: None, hint: None, tip_warm: now, drops: vec![], drop_by: None, wayland: false, covers: vec![], keys_at: now, keys_gone: false, clicked_page: false, web: Web::default(), over: HashMap::new(), asks: HashMap::new(), ask_at: None, secrets: vec![], under: None, ended: Default::default(), bar: None, web_at: String::new(), docks: HashMap::new(), dock: web::dock(), tick_at: now,
             scanned: None, mouse: (-1, -1), mods: ModifiersState::empty(), drag: None, clicks: (now, (0, 0), 0), wheel: 0.0, state_seen: seen(), save_at: None, tick: false };
         a.open_state();
@@ -115,11 +115,11 @@ impl App {
     }
     /// Put everything open away, and open another profile. None: the one that was open is gone, its state with it.
     pub fn other_profile(&mut self, id: Option<&str>) {
-        if let Some(id) = id { self.save_now(); if !config::profile_switch(id) { return self.say("This profile no longer exists"); } }
+        if let Some(id) = id { self.save_now(); if !config::profile_switch(id) { return self.say("This profile no longer exists"); } self.give_terms(); }
         (self.save_at, self.find, self.past, self.bar, self.drag, self.tip) = (None, None, None, None, None, None);
         for t in self.model.ws.iter().flat_map(|w| w.tabs().into_iter().map(|t| t.id.clone())).collect::<Vec<_>>() { self.end_tab(t); }
         self.running.clear(); self.slid.clear(); self.panes.clear(); self.sashes.clear(); self.beside.clear(); self.extras.clear(); self.unpacked.clear(); self.inner = None;
-        self.open_state(); self.layout(); self.all = true;
+        self.open_state(); self.take_terms(); self.layout(); self.all = true;
     }
     /// A tab's page, shell and screen end.
     pub fn end_tab(&mut self, id: String) { crate::alerts::forget(&id); self.end_beside(&id); self.unpacked.remove(&id); self.cli.remove(&id); if self.chats.contains_key(&id) { self.end_agent(&id); self.chats.remove(&id); } self.web.close(&id); self.docks.remove(&id); std::thread::spawn(move || { terms::close(&id); term::forget(&id); PROXY.get().map(|p| p.send_event(Ev::Freed)); }); }
@@ -631,7 +631,7 @@ impl App {
     /// A tab's terminal, started when it is first looked at.
     pub fn show(&self, t: &Tab, size: Size) -> Arc<Tv> {
         if let Some(v) = term::get(&t.id) {
-            if crate::phone::held(&t.id) { return v; }
+            if crate::phone::held(&t.id) || crate::held::returns(&t.id) { return v; }
             let hold = self.hold.is_some(); let new = { let mut s = v.screen.lock(); let size = if hold { Size { cols: s.size.cols, ..size } } else { size }; let new = s.size != size; s.resize(size); s.cell = self.cell_of(&t.id); new };
             if new { v.news.store(true, SeqCst); } let told = (size.cols as u32) << 16 | size.rows as u32;
             if !hold && v.told.swap(told, SeqCst) != told { v.quiet.store(crate::chat::now(), SeqCst); terms::resize(&t.id, size.cols as u16, size.rows as u16); }
@@ -641,7 +641,7 @@ impl App {
         let (id, cwd, shell) = (t.id.clone(), t.str("cwd").map(str::to_owned), t.str("shell").map(str::to_owned));
         let spec = terms::Spec { id: id.clone(), cols: Some(size.cols as u16), rows: Some(size.rows as u16), cwd, shell, ..Default::default() };
         let run = RUNS.lock().unwrap().remove(&id);
-        std::thread::spawn(move || if terms::create(spec) { if let Some(c) = run { terms::write(&id, c.as_bytes()); } } else { term::data(&id, "\r\n\x1b[31m[Error: Terminal failed to start. Check your shell settings and try opening a new tab.]\x1b[0m\r\n".into(), crate::news); });
+        std::thread::spawn(move || if terms::create(spec) { term::agree(&id); if let Some(c) = run { terms::write(&id, c.as_bytes()); } } else { term::data(&id, "\r\n\x1b[31m[Error: Terminal failed to start. Check your shell settings and try opening a new tab.]\x1b[0m\r\n".into(), crate::news); });
         v
     }
     pub fn grid_origin(&self, a: Rect) -> (i32, i32) { (a.x + self.z(8.0), a.y + self.z(4.0)) }
@@ -830,7 +830,12 @@ impl App {
         let procs: Vec<Proc> = l.iter().flat_map(|t| self.procs_in(t)).collect();
         self.warn(if l.len() > 1 { "Close these tabs?" } else { "Close tab?" }, format!("{} {} still running, locked or showing a page.", busy.join(", "), if busy.len() > 1 { "are" } else { "is" }), "Close tabs", Act::CloseMany(l)); if let Some(d) = &mut self.dialog { d.procs = procs; }
     }
-    fn ask_quit(&mut self) {
+    pub fn ask_quit(&mut self) {
+        if self.keeps_terms() {
+            let n = self.keepable().len(); let at: Vec<String> = self.model.ws.iter().flat_map(|w| w.tabs()).filter(|t| self.is_chat(&t.id) && self.working.contains_key(&t.id)).map(|t| bold(t.label())).collect(); let mut l = vec![];
+            if !at.is_empty() { l.push(format!("{} still at work in {} and will be stopped.", if at.len() == 1 { "An agent is" } else { "Agents are" }, at.join(", "))); } if n > 0 { l.push(format!("{} in the background, and {} here again when you open TerminalVibe.", if n == 1 { "Your terminal goes on".into() } else { format!("Your {n} terminals go on") }, if n == 1 { "is" } else { "are" })); }
+            return self.warn("Quit TerminalVibe?", if l.is_empty() { "Nothing is running.".into() } else { l.join(" ") }, "Quit", Act::Quit);
+        }
         let l = self.running_text("Quitting will terminate them."); self.warn("Quit TerminalVibe?", l.unwrap_or("All terminals are idle.".into()), "Quit", Act::Quit);
     }
     /// What still runs in the terminals, and what `end` says about it; None when they are idle.
@@ -1004,7 +1009,7 @@ impl App {
             Act::SnippetName | Act::Snippet(_) | Act::NewProject(_) => {}
             Act::Forget => { web::save_history(vec![]); if let Some(d) = &mut self.past { d.all = vec![]; } self.search_past(); }, 
             Act::Complete => self.complete(), Act::Sheet(s) => { self.sheet(|x, a| x.did(a, &s)); }
-            Act::Quit if !sure => self.ask_quit(),
+            Act::Quit if !sure => { self.end_all = false; self.ask_quit() }
             Act::Quit => { #[cfg(not(test))] crate::over_soon(); self.save_now(); if let Some(w) = &self.window { w.set_visible(false); } self.quit = true; }
         }
     }

@@ -37,6 +37,8 @@ fn split(b: &[u8]) -> (Vec<String>, Vec<Vec<u8>>) {
 pub fn cwd(pid: i32) -> Option<PathBuf> { let i: libc::proc_vnodepathinfo = info(pid, libc::PROC_PIDVNODEPATHINFO)?; let p: Vec<libc::c_char> = i.pvi_cdir.vip_path.iter().flatten().copied().collect(); let p = text(&p); (!p.is_empty()).then(|| p.into()) }
 pub fn exe(pid: i32) -> Option<PathBuf> { let mut b = [0u8; 4096]; let n = unsafe { libc::proc_pidpath(pid, b.as_mut_ptr().cast(), b.len() as u32) }; (n > 0).then(|| String::from_utf8_lossy(&b[..n as usize]).into_owned().into()) }
 /// (address, port, program) of every listening TCP socket.
+/// Wait for the end of a program that isn't our child.
+pub fn wait_other(pid: i32) { unsafe { let k = libc::kqueue(); if k < 0 { return; } let e = libc::kevent { ident: pid as _, filter: libc::EVFILT_PROC, flags: libc::EV_ADD | libc::EV_ONESHOT, fflags: libc::NOTE_EXIT, data: 0, udata: std::ptr::null_mut() }; let mut o = e; libc::kevent(k, &e, 1, &mut o, 1, std::ptr::null()); libc::close(k); } }
 pub fn listening() -> Vec<(String, u16, i32)> { std::process::Command::new("/usr/sbin/lsof").args(["-nP", "-iTCP", "-sTCP:LISTEN", "-Fpn"]).stderr(std::process::Stdio::null()).output().map(|o| listed(&String::from_utf8_lossy(&o.stdout))).unwrap_or_default() }
 fn listed(t: &str) -> Vec<(String, u16, i32)> {
     let (mut pid, mut out) = (0, vec![]); for l in t.lines() { if let Some(p) = l.strip_prefix('p') { pid = p.parse().unwrap_or(0); } else if let Some((a, p)) = l.strip_prefix('n').and_then(|n| n.rsplit_once(':')) { if let Ok(p) = p.parse() { let x = (a.trim_matches(['[', ']']).to_owned(), p, pid); if !out.contains(&x) { out.push(x); } } } } out
