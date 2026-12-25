@@ -30,8 +30,9 @@ impl App {
         }
     }
     /// Where the button of a menu is.
-    fn foot_at(&self, id: &str, b: &str) -> Option<Rect> { self.hits.iter().rev().find(|h| matches!(&h.1, Hit::Chat(t, On::Btn(x)) if t == id && *x == b)).map(|h| h.0) }
+    pub fn foot_at(&self, id: &str, b: &str) -> Option<Rect> { self.hits.iter().rev().find(|h| matches!(&h.1, Hit::Chat(t, On::Btn(x)) if t == id && *x == b)).map(|h| h.0) }
     pub fn foot_click(&mut self, id: &str, b: &str) {
+        if b == "checks" { return self.checks_menu(id); }
         let cwd = self.chat_cwd(id);
         match b {
             "cwd" => {
@@ -79,11 +80,13 @@ impl App {
 pub fn paint(a: &mut App, cv: &mut Canvas, id: &str, r: Rect, fresh: bool, chat: &Value, hits: &mut Vec<(Rect, On)>) {
     let (t, k) = (a.theme.clone(), a.scale); let z = |v: f32| (v * k).round() as i32; let cwd = a.chat_cwd(id); let none = cwd.is_empty() || chat["scratch"] == true; let is = |b: &'static str| a.hover == Hit::Chat(id.into(), On::Btn(b)) || a.lit_chip(id, b);
     let chip = |cv: &mut Canvas, x: i32, w: i32, ic: &str, l: &str, code: bool, hot: bool, tint: Option<u32>| { let b = Rect::new(x, r.y, w, z(24.0)); if hot { cv.round(b, 10.0 * k, t.hover, 1.0, 4.0); } let c = if hot { t.fg } else { t.muted }; cv.icon(x as f32 + 12.5 * k, r.y as f32 + 12.0 * k, icon(ic), 13.0 * k, tint.unwrap_or(c), false); if code { mono(cv, x + z(25.0), r.y + z(16.0), w - z(28.0), l, 11.5 * k, c); } else { cv.fit(x + z(25.0), r.y + z(16.2), w - z(30.0), l, REGULAR, 12.0 * k, c); } b };
-    let mut right = r.x + r.w; let cur = a.branch_known(&cwd); let saved = st(chat, "branch"); let shown = if saved.is_empty() { cur.clone().unwrap_or_default() } else { saved.into() };
+    let mut turns = None; let mut right = r.x + r.w; let cur = a.branch_known(&cwd); let saved = st(chat, "branch"); let shown = if saved.is_empty() { cur.clone().unwrap_or_default() } else { saved.into() };
     if !none && !shown.is_empty() {
         let new = chat["worktree"] == true; let off = !saved.is_empty() && cur.as_deref().is_some_and(|b| b != saved); let l = if new { "New worktree".into() } else { cut_to(&shown, ((r.w / 3) as f32 / (6.9 * k)) as usize) }; let w = z(31.0) + if new { cv.width(&l, REGULAR, 12.0 * k) } else { (l.chars().count() as f32 * 6.9 * k).round() as i32 }; right -= w;
         hits.push((chip(cv, right, w, if new { "git-fork" } else if off { "warning" } else if !chat["worktree"].is_null() { "git-fork" } else { "git-branch" }, &l, !new, is("branch"), None), On::Btn("branch"))); right -= z(4.0);
-        let p = a.pulls.get(&cwd).filter(|_| cur.is_some()); let n = p.and_then(|p| p.v["pulls"].as_array()).map_or(0, Vec::len); if n > 0 || p.is_some_and(|p| p.v["auth"] == true) { let l = match n { 0 => "Pull requests".into(), 1 => format!("PR #{}", p.unwrap().v["pulls"][0]["number"]), n => format!("{n} PRs") }; let w = z(31.0) + cv.width(&l, REGULAR, 12.0 * k); if right - w > r.x + z(90.0) { right -= w; hits.push((chip(cv, right, w, "git-pull-request", &l, false, is("pr"), None), On::Btn("pr"))); right -= z(4.0); } }
+        let (own, spin) = crate::checks::chip(a, cv, id, &cwd, right, r.x + z(90.0), r.y, hits); turns = spin; if own > 0 { right -= own + z(4.0); } let mine = if own > 0 { a.pr_of(&cwd).map(|p| p.v["number"].clone()) } else { None };
+        let p = a.pulls.get(&cwd).filter(|_| cur.is_some()); let n = p.and_then(|p| p.v["pulls"].as_array()).map_or(0, Vec::len); if n > 0 && !(n == 1 && mine.is_some_and(|m| m == p.unwrap().v["pulls"][0]["number"])) || p.is_some_and(|p| p.v["auth"] == true) { let l = match n { 0 => "Pull requests".into(), 1 => format!("PR #{}", p.unwrap().v["pulls"][0]["number"]), n => format!("{n} PRs") }; let w = z(31.0) + cv.width(&l, REGULAR, 12.0 * k); if right - w > r.x + z(90.0) { right -= w; hits.push((chip(cv, right, w, "git-pull-request", &l, false, is("pr"), None), On::Btn("pr"))); right -= z(4.0); } }
     }
     let l = if none { "No project".into() } else { crate::model::short(&cwd) }; let w = (z(31.0) + cv.width(&l, REGULAR, 12.0 * k)).min(right - r.x - z(8.0)); if w > z(40.0) { let b = chip(cv, r.x, w, if none { "selection" } else { "folder" }, &l, false, fresh && is("cwd"), None); hits.push((b, if fresh { On::Btn("cwd") } else { On::Btn("where") })); }
+    if let Some(s) = turns { a.spins.push(s); }
 }

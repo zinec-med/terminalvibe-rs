@@ -212,7 +212,7 @@ pub fn project_create(parent: &str, name: &str) -> Value {
 }
 
 // ── GitHub, through the user's own gh ──
-fn gh_env() -> Env { let mut e = terminal_env(&env()); e.insert("GH_PROMPT_DISABLED".into(), "1".into()); e }
+pub(crate) fn gh_env() -> Env { let mut e = terminal_env(&env()); e.insert("GH_PROMPT_DISABLED".into(), "1".into()); e }
 fn gh(args: &[&str]) -> Res<String> {
     let r = run("gh", args, Some(&home()), Some(&gh_env()), Duration::from_secs(15));
     if r.ok { return Ok(r.text()); }
@@ -224,7 +224,7 @@ fn origin(url: &str) -> Option<String> {
     Some(format!("{}/{}", &c[1], &c[2]))
 }
 fn github_repo(cwd: &Path) -> Option<String> { let r = git(cwd, &["remote", "get-url", "origin"]); if r.ok { origin(&r.out) } else { None } }
-fn https(v: &Value) -> bool { v["url"].as_str().is_some_and(|u| u.get(..8).is_some_and(|p| p.eq_ignore_ascii_case("https://"))) }
+pub(crate) fn https(v: &Value) -> bool { v["url"].as_str().is_some_and(|u| u.get(..8).is_some_and(|p| p.eq_ignore_ascii_case("https://"))) }
 
 pub fn pull_requests(cwd: &Path) -> Value {
     let Some(repo) = github_repo(cwd) else { return json!({ "error": "No github.com origin remote found for this project." }) };
