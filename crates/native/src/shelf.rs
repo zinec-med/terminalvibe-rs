@@ -105,7 +105,7 @@ impl App {
         if !self.shelf_left() { return None; } let z = |v: f32| self.z(v); let (top, h) = (z(crate::app::TITLE), self.size.1); let room = h - z(48.0) - top; let n = self.shelf.low.map_or(((h - top - z(10.0)) as f32 * 0.64) as i32, z).min(room - z(112.0)).max(z(120.0));
         Some(Rect::new(z(6.0), h - z(48.0) - n, z(self.side_w) - z(13.0), n))
     }
-    fn shelf_rect(&self) -> Rect { if let Some(r) = self.shelf_low() { return r; } let (now, top) = (self.shelf_px(), self.z(crate::app::TITLE)); let w = if self.slid_to(1).is_some() { self.z(self.shelf.w).max(now) } else { now }; Rect::new(if self.shelf_swap() { 0 } else { self.size.0 - now }, top, w, self.size.1 - top) }
+    pub fn shelf_rect(&self) -> Rect { if let Some(r) = self.shelf_low() { return r; } let (now, top) = (self.shelf_px(), self.z(crate::app::TITLE)); let w = if self.slid_to(1).is_some() { self.z(self.shelf.w).max(now) } else { now }; Rect::new(if self.shelf_swap() { 0 } else { self.size.0 - now }, top, w, self.size.1 - top) }
     pub fn shelf_drag(&mut self, grab: i32) {
         let (x, y) = self.pointer(); if self.shelf_left() { let h = (self.size.1 - self.z(48.0) - (y - grab)) as f32 / self.scale; self.shelf.low = Some(h.max(120.0)); if let Some(r) = self.shelf_low() { let h = r.h as f32 / self.scale; self.shelf.low = Some(h); tv_core::store::set("tv-threads-left-h", Some(&format!("{}", h.round()))); } }
         else { let w = if self.shelf_swap() { x } else { self.size.0 - x } as f32 / self.scale; self.shelf.w = w.clamp(220.0, 520.0); tv_core::store::set("tv-threads-w", Some(&format!("{}", self.shelf.w.round()))); } self.layout(); self.all = true;

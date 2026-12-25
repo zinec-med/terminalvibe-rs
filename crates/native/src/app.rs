@@ -569,7 +569,7 @@ impl App {
         let by = self.drop_by?;
         if by > now { return Some(by); }
         self.drop_by = None;
-        let l = std::mem::take(&mut self.drops);
+        let l = std::mem::take(&mut self.drops); if self.drop_folders(&l) { return None; }
         if let Hit::Shelf(crate::shelf::On::Card(t)) = self.at(self.mouse.0, self.mouse.1) { self.open_thread(&t); if let Some(id) = self.active().filter(|a| self.is_chat(a)) { self.chat_attach(&id, l); } return None; }
         if let Some(id) = match self.at(self.mouse.0, self.mouse.1) { Hit::Page(id) if id != crate::blocks::PAGE => Some(id), _ => None } { self.to_page(&id, "drop", json!({ "files": l })); } else if let Hit::Chat(id, _) = self.at(self.mouse.0, self.mouse.1) { self.focus(&id); self.chat_attach(&id, l); } else { let to = if let Hit::Term(t) = self.at(self.mouse.0, self.mouse.1) { Some(t) } else { self.active_tv().map(|t| t.0) }; if let Some(t) = to { self.drop_on_term(&t, &l); } }
         None
@@ -758,14 +758,33 @@ impl App {
         let live = from.and_then(|t| terms::folder(&t.id).map(|p| tv_core::util::show(&p)).or(t.str("cwd").map(str::to_owned)));
         Tab::new(ws.or(live).or_else(|| self.set["defaultTerminalPath"].as_str().filter(|s| !s.is_empty()).map(str::to_owned)), None)
     }
-    pub fn add_ws(&mut self, folder: Option<&str>, name: Option<String>) {
+    pub fn add_ws(&mut self, folder: Option<&str>, name: Option<String>) { self.add_ws_in(folder, name, None); }
+    /// `at`: the folder it is for.
+    fn add_ws_in(&mut self, folder: Option<&str>, name: Option<String>, at: Option<String>) {
         let mut w = Ws::new(name.unwrap_or_else(|| self.model.next_name()), folder);
-        let t = Tab::new(self.set["defaultTerminalPath"].as_str().filter(|s| !s.is_empty()).map(str::to_owned), None);
+        if let Some(d) = &at { w.raw.insert("cwd".into(), json!(d)); }
+        let t = Tab::new(at.or_else(|| self.set["defaultTerminalPath"].as_str().filter(|s| !s.is_empty()).map(str::to_owned)), None);
         (w.active, w.layout) = (t.id.clone(), Some(Node::Group(Group::of(t))));
         if folder.is_none() { self.model.order.push((false, w.id.clone())); }
         self.model.active = w.id.clone();
         self.model.ws.push(w);
         self.changed();
+    }
+    /// Which sidebar the mouse is over: the threads (true, beside their cards) or the workspaces.
+    pub fn aside(&self) -> Option<bool> {
+        if self.dialog.is_some() || self.sheet.is_some() || self.menu.is_some() { return None; } let (x, y) = self.mouse; if y < self.z(TITLE) { return None; }
+        match self.at(x, y) { Hit::Shelf(crate::shelf::On::Card(_)) => None, Hit::Shelf(_) => Some(true), _ => self.in_side(x).then_some(false) }
+    }
+    /// Folders let go over a sidebar: a chat in each, or a workspace.
+    fn drop_folders(&mut self, l: &[std::path::PathBuf]) -> bool {
+        let Some(chat) = self.aside() else { return false }; let l: Vec<String> = l.iter().filter(|p| p.is_dir()).take(8).map(|p| tv_core::util::show(p)).collect(); if l.is_empty() { return false; }
+        let into = match self.at(self.mouse.0, self.mouse.1) { Hit::Folder(f) | Hit::FolderAdd(f) | Hit::FolderMore(f) => Some(f), _ => None };
+        for d in l {
+            if chat { self.chat_in(Some(d)); continue; }
+            if let Some(w) = self.model.ws.iter().find(|w| w.raw.get("cwd").and_then(Value::as_str) == Some(&*d)).map(|w| w.id.clone()) { self.go(&w); continue; }
+            self.add_ws_in(into.as_deref(), Some(crate::shelf::folder(&d)), Some(d));
+        }
+        true
     }
     pub fn changed(&mut self) { self.find = None; self.past = None; self.bar = None; self.layout(); self.touch(); self.caret(); }
     pub fn go(&mut self, ws: &str) { if self.model.active != ws { self.model.active = ws.into(); self.changed(); } }
@@ -1851,7 +1870,7 @@ impl App {
     }
     pub fn drop_light(&mut self) {
         self.attach_light();
-        let to = if self.text_over { self.text_place().filter(|t| self.is_chat(t)) } else if self.files_over || matches!(self.drag, Some(Drag::Thread(_, true))) { match self.at(self.mouse.0, self.mouse.1) { Hit::Chat(id, _) => Some(id), _ if self.files_over => self.active().filter(|a| self.is_chat(a)), _ => None } } else { None };
+        let to = if self.text_over { self.text_place().filter(|t| self.is_chat(t)) } else if self.files_over || matches!(self.drag, Some(Drag::Thread(_, true))) { match self.at(self.mouse.0, self.mouse.1) { Hit::Chat(id, _) => Some(id), _ if self.files_over && self.aside().is_none() => self.active().filter(|a| self.is_chat(a)), _ => None } } else { None };
         if to != self.drop_on { let was = std::mem::replace(&mut self.drop_on, to.clone()); for id in [was, to].into_iter().flatten() { if let Some(c) = self.chats.get_mut(&id) { c.news = true; } } }
     }
     pub fn dropped(&mut self, p: std::path::PathBuf) { self.files_over = false; self.drop_light(); self.drops.push(p); self.drop_by = Some(Instant::now() + Duration::from_millis(80)); }
