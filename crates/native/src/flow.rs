@@ -265,7 +265,7 @@ impl<'a> Lay<'a> {
         for (n, b) in b.iter().enumerate() {
             // In a message itself, the first and the last thing that is more than plain words have no room of their own on that side (a list keeps that of its lines).
             let bare = if matches!(b, Block::List(_)) { 3.0 } else { 0.0 }; let top = |v: f32| if first == Some(n) && !matches!(b, Block::Head(..)) { bare } else { v };
-            self.br(); let key = format!("{key}/{n}");
+            self.br(); let key = format!("{key}/{n}"); let mut ui = false; // OpenUI keeps its room everywhere
             match b {
                 Block::Text(lines) => { self.space(&mut last, top(0.0)); for s in lines { if s.is_empty() { self.y += l.lh * k; self.p.text.push('\n'); } else { self.rich(s, x, w, l); self.br(); } } last = Some(0.0); }
                 Block::Head(h, s) => { let (size, top) = match h { 1 => (18.0, 16.0), 2 => (15.0, 16.0), _ => (l.size, 12.0) }; self.space(&mut last, top); self.rich(s, x, w, Look { size, lh: size * 1.35, weight: SEMIBOLD, ..l }); last = Some(8.0); }
@@ -291,8 +291,8 @@ impl<'a> Lay<'a> {
                 }
                 Block::Math(m) => { self.space(&mut last, top(8.0)); let (c, size) = (l.c, l.size); if let Ok(Some((key, pw, ph, _))) = self.drawn("block", m, size, c) { let s = (w / (pw * k)).min(1.0); let (pw, ph) = (pw * k * s, ph * k * s); let at = self.note(m); let _ = at; self.p.ops.push(Op::Pic(Rect::new((x + (w - pw) / 2.0).round() as i32, self.y.round() as i32, pw.round() as i32, ph.round() as i32), -1.0, false, key)); self.y += ph.round(); last = Some(8.0); continue; } let t = crate::md::math(m); for s in t.lines() { let n = s.chars().count() as f32 * 0.6 * 14.0 * k; let base = self.base(self.y, 24.0, 14.0, true); let at = self.note(s); self.p.ops.push(Op::Mono { x: x + ((w - n) / 2.0).max(0.0), base, t: s.into(), size: 14.0 * k, c: l.c, italic: true, bold: false, at }); self.y += 24.0 * k; } last = Some(8.0); }
                 Block::Code { tag, text, closed } => {
-                    let name = tag.trim().to_lowercase(); if *closed && name == "openui-action" { self.answers(text, x, w); last = Some(8.0); continue; } self.space(&mut last, top(8.0));
-                    if *closed && matches!(&*name, "openui" | "openui-lang") && self.live(Kind::Ui, text, x, w) {} else if *closed && name == "mermaid" && !text.trim().is_empty() { self.figure("mermaid", tag, text, x, w, &key, open); } else if matches!(&*name, "svg" | "xml" | "html" | "") && text.len() <= 200_000 && is_svg(text) { self.figure("svg", tag, text, x, w, &key, open); } else { self.code(tag, text, x, w, &key); } last = Some(8.0);
+                    let name = tag.trim().to_lowercase(); if *closed && name == "openui-action" { self.answers(text, x, w); last = Some(8.0); continue; } ui = *closed && matches!(&*name, "openui" | "openui-lang"); self.space(&mut last, if ui { 12.0 } else { top(8.0) });
+                    if ui && self.live(Kind::Ui, text, x, w) {} else if *closed && name == "mermaid" && !text.trim().is_empty() { self.figure("mermaid", tag, text, x, w, &key, open); } else if matches!(&*name, "svg" | "xml" | "html" | "") && text.len() <= 200_000 && is_svg(text) { self.figure("svg", tag, text, x, w, &key, open); } else { self.code(tag, text, x, w, &key); } last = Some(if ui { 12.0 } else { 8.0 });
                 }
                 Block::Html(t, plain) => { if l.sent || !{ self.space(&mut last, top(8.0)); self.live(Kind::Html, t, x, w) } { self.blocks(plain, x, w, l, &key, open); } last = Some(8.0); }
                 Block::Table { align, rows, source } => { self.space(&mut last, top(8.0)); self.table(align, rows, source, x, w, l, &key); last = Some(8.0); }
@@ -303,7 +303,7 @@ impl<'a> Lay<'a> {
                     if on { self.y += 4.0 * k; self.blocks(inner, x + 22.0 * k, w - 22.0 * k, l, &key, open); self.y += 6.0 * k; } last = Some(8.0);
                 }
             }
-            if end == Some(n) { last = Some(bare); }
+            if end == Some(n) && !ui { last = Some(bare); }
         }
         self.br();
     }
