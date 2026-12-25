@@ -62,13 +62,15 @@ pub struct Page {
     pub bar: Field, pub url: String, pub title: String, pub loading: bool, pub back: bool, pub forward: bool, pub failed: Option<Fault>, /** How often it was tried again by itself, and when it is next. */ pub tries: u8, pub again: Option<Instant>, pub pic: Option<Picture>, pub zoom: i32, pub level: f64, pub cursor: u32, pub found: Option<(i64, i64)>, /** Whether it makes sound, and whether the user muted it. */ pub sound: bool, pub mute: bool,
     /// Parts of the picture that changed since the last two times it was painted.
     pub news: Vec<Rect>, pub last: Vec<Rect>,
-    /** What it does with the wheel is its own affair: it gets whole notches. */ pub takes: bool, pub picking: bool, pub tip: String, pub icon: Option<Vec<u8>>, live: bool, shown: bool, size: (i32, i32, u32), focus: bool, buttons: u32,
+    /** What it does with the wheel is its own affair: it gets whole notches. */ pub takes: bool, pub picking: bool, pub tip: String, pub icon: Option<Vec<u8>>, live: bool, shown: bool, size: (i32, i32, u32), focus: bool, /** It may have lost the keyboard, or not: it is told again either way. */ retell: bool, buttons: u32,
     /// It has a window of its own (see `slot`): `pic` is then only what shows beneath what lies over it, taken for these reasons.
     pub direct: bool, pub taken: u32, /** The app's keys, as the engine knows them for it, and when it was told to take the keyboard. */ keys: Value, pub told_at: Option<Instant>,
     /// Whether it tells what happens in it (see `hands`).
     heard: bool, was: bool,
     /// By when there has to be a picture of it: it is there, but nothing shows yet.
     due: Option<Instant>,
+    /// When an agent last did something in it.
+    steered: Option<Instant>,
     /// The zoom a narrow pane gave it, whether the user picked one, and when the pane's size changed last.
     fit: f64, hand: bool, sized: Option<Instant>,
 }
@@ -155,7 +157,10 @@ fn escape(t: &str, path: bool) -> String { t.bytes().map(|b| if b.is_ascii_alpha
 
 impl Web {
     pub fn page(&self, id: &str) -> Option<&Page> { self.pages.get(id) }
+    /// Whether an agent is at work in it.
+    pub fn steered(&self, id: &str) -> bool { self.pages.get(id).is_some_and(|p| p.steered.is_some_and(|t| t.elapsed() < Duration::from_secs(60))) }
     pub fn say(&mut self, id: &str, what: &str, mut v: Value) {
+        if what == "cdp" && v["send"]["id"].as_u64().is_some_and(|n| n >= crate::hands::OURS) { if let Some(p) = self.pages.get_mut(id) { p.steered = Some(Instant::now()); } }
         v["do"] = what.into(); v["page"] = id.into();
         let Some(e) = &mut self.engine else { return };
         let mut t = v.to_string(); t.push('\n');
@@ -288,13 +293,13 @@ impl Web {
         true
     }
     pub fn focus(&mut self, on: Option<&str>) {
-        let l: Vec<(String, bool)> = self.pages.iter().filter(|(id, p)| p.live && p.focus != (Some(id.as_str()) == on)).map(|(id, _)| (id.clone(), Some(id.as_str()) == on)).collect();
-        for (id, v) in l { let p = self.pages.get_mut(&id).unwrap(); p.focus = v; if p.direct { p.told_at = Some(Instant::now()); if !v && self.slots.here() { self.slots.untype(); } } self.say(&id, "focus", json!({ "on": v })); }
+        let l: Vec<(String, bool)> = self.pages.iter().filter(|(id, p)| p.live && (p.focus != (Some(id.as_str()) == on) || p.retell)).map(|(id, _)| (id.clone(), Some(id.as_str()) == on)).collect();
+        for (id, v) in l { let p = self.pages.get_mut(&id).unwrap(); p.focus = v; p.retell = false; if p.direct { p.told_at = Some(Instant::now()); if !v && self.slots.here() { self.slots.untype(); } } self.say(&id, "focus", json!({ "on": v })); }
     }
     /// The keys that are the app's in a page with a window of its own.
     pub fn keys(&mut self, id: &str, l: Value) { let Some(p) = self.pages.get_mut(id).filter(|p| p.direct && p.keys != l) else { return }; p.keys = l.clone(); self.say(id, "keys", json!({ "l": l })); }
     /// It may not have it any more: then it is told again.
-    pub fn forget_keys(&mut self, id: &str) { if let Some(p) = self.pages.get_mut(id) { p.focus = false; } }
+    pub fn forget_keys(&mut self, id: &str) { if let Some(p) = self.pages.get_mut(id) { p.retell = true; } }
     /// It took the keyboard: whether nobody had told it to.
     pub fn got_keys(&mut self, id: &str) -> bool { self.pages.get_mut(id).is_some_and(|p| { p.focus = true; p.told_at.take().is_none_or(|t| t.elapsed() > Duration::from_millis(400)) }) }
     /// Pages to be drawn though nobody sees them, for an agent.

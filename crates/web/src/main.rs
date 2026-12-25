@@ -171,6 +171,7 @@ fn told(v: Value) {
         "find" => if word("text").is_empty() { h.stop_finding(1); } else { if v["next"] != true { let t = word("text"); with(&id, |p| p.find = Some((t, v["back"] != true))); } h.find(Some(&s(&word("text"))), (v["back"] != true).into(), 0, (v["next"] == true).into()); },
         "zoom" => { let z = v["level"].as_f64().unwrap_or(0.0); with(&id, |p| p.zoom = z); h.set_zoom_level(z + with(&id, |p| scales(p.k).1).unwrap_or(0.0)); }
         "mute" => h.set_audio_muted((v["on"] == true).into()),
+        "said" => { let mut l = SAYING.lock().unwrap(); if let Some(i) = l.iter().position(|a| v["n"] == a.0) { let c = l.remove(i).2; drop(l); c.cont((v["ok"] == true).into(), Some(&s(&word("text")))); } }
         "answer" => { let mut l = ASKED.lock().unwrap(); if let Some(i) = l.iter().position(|a| v["n"] == a.0) { let (_, what, c) = l.remove(i); drop(l); if v["ok"] == true { c.cont(what); } else { c.cancel(); } } }
         "cdp" => {
             let mut v = v; let m = &mut v["send"];
@@ -258,7 +259,7 @@ wrap_client! { struct PageClient { id: String } impl Client {
     fn keyboard_handler(&self) -> Option<KeyboardHandler> { direct(&self.id).then(|| Keys::new(self.id.clone())) }
     fn context_menu_handler(&self) -> Option<ContextMenuHandler> { Some(Menu::new(self.id.clone())) }
     fn request_handler(&self) -> Option<RequestHandler> { Some(Requests::new(self.id.clone())) }
-    fn jsdialog_handler(&self) -> Option<JsdialogHandler> { Some(Dialogs::new()) }
+    fn jsdialog_handler(&self) -> Option<JsdialogHandler> { Some(Dialogs::new(self.id.clone())) }
     fn download_handler(&self) -> Option<DownloadHandler> { Some(Downloads::new(self.id.clone())) }
     fn permission_handler(&self) -> Option<PermissionHandler> { Some(Allows::new(self.id.clone())) }
     fn audio_handler(&self) -> Option<AudioHandler> { Some(Sounds::new(self.id.clone())) }
@@ -459,9 +460,15 @@ wrap_keyboard_handler! { struct Keys { id: String } impl KeyboardHandler {
     }
 } }
 wrap_request_handler! { struct Requests { id: String } impl RequestHandler { fn on_render_process_terminated(&self, _b: Option<&mut Browser>, _s: TerminationStatus, _c: i32, _e: Option<&CefString>) { say(json!({ "is": "gone" }), &self.id); } } }
-wrap_jsdialog_handler! { struct Dialogs; impl JsdialogHandler {
-    // As in the original: no page dialogs, and no "leave this page?".
-    fn on_jsdialog(&self, _b: Option<&mut Browser>, _o: Option<&CefString>, _t: JsdialogType, _m: Option<&CefString>, _d: Option<&CefString>, _c: Option<&mut JsdialogCallback>, hide: Option<&mut i32>) -> i32 { if let Some(h) = hide { *h = 1; } 0 }
+wrap_jsdialog_handler! { struct Dialogs { id: String } impl JsdialogHandler {
+    // No "leave this page?".
+    fn on_jsdialog(&self, _b: Option<&mut Browser>, o: Option<&CefString>, t: JsdialogType, m: Option<&CefString>, d: Option<&CefString>, c: Option<&mut JsdialogCallback>, hide: Option<&mut i32>) -> i32 {
+        let Some(c) = c else { if let Some(h) = hide { *h = 1; } return 0 };
+        static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1); let n = N.fetch_add(1, std::sync::atomic::Ordering::SeqCst); SAYING.lock().unwrap().push((n, self.id.clone(), c.clone()));
+        let w = |t: Option<&CefString>| t.map(|t| t.to_string()).unwrap_or_default(); let kind = if t == JsdialogType::ALERT { "alert" } else if t == JsdialogType::CONFIRM { "confirm" } else { "prompt" };
+        say(json!({ "is": "dialog", "n": n, "kind": kind, "text": w(m), "value": w(d), "from": w(o) }), &self.id); 1
+    }
+    fn on_reset_dialog_state(&self, _b: Option<&mut Browser>) { let mut l = SAYING.lock().unwrap(); let n = l.len(); l.retain(|a| a.1 != self.id); if l.len() != n { drop(l); say(json!({ "is": "dialog-gone" }), &self.id); } }
     fn on_before_unload_dialog(&self, _b: Option<&mut Browser>, _m: Option<&CefString>, _r: i32, c: Option<&mut JsdialogCallback>) -> i32 { if let Some(c) = c { c.cont(1, None); } 1 }
 } }
 const MINE: i32 = 26500; const LINK_TAB: i32 = MINE; const LINK_OUT: i32 = MINE + 1; const LINK_COPY: i32 = MINE + 2; const PIC_TAB: i32 = MINE + 3; const PIC_COPY: i32 = MINE + 4; const PIC_LINK: i32 = MINE + 5; const FIND: i32 = MINE + 6; const INSPECT: i32 = MINE + 7; const SOURCE: i32 = MINE + 8; const PRINT: i32 = MINE + 9;
@@ -504,6 +511,8 @@ wrap_context_menu_handler! { struct Menu { id: String } impl ContextMenuHandler 
     }
     fn on_context_menu_dismissed(&self, _b: Option<&mut Browser>, _f: Option<&mut Frame>) { if with(&self.id, |p| p.own_at.take()).flatten().is_some() { say(json!({ "is": "own-menu", "gone": true }), &self.id); } }
 } }
+/// Who waits for what comes of its alert, confirm or prompt.
+static SAYING: std::sync::Mutex<Vec<(u64, String, JsdialogCallback)>> = std::sync::Mutex::new(vec![]);
 /// Who waits to hear whether they may listen or look.
 static ASKED: std::sync::Mutex<Vec<(u64, u32, MediaAccessCallback)>> = std::sync::Mutex::new(vec![]);
 wrap_permission_handler! { struct Allows { id: String } impl PermissionHandler {

@@ -2,7 +2,7 @@
 //! The complete app (chats, web tabs, tasks, settings) is `terminalvibe-desktop`; both use the same saved workspaces.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 #[cfg(test)] mod speed;
-mod keep; mod sound; mod snapshot; mod panes; mod alerts; mod marks; mod review;
+mod keep; mod sound; mod snapshot; mod panes; mod alerts; mod says; mod marks; mod review;
 mod app; mod field; mod ask; mod back; mod chat; mod chatmore; mod chatmenu; mod viewer; mod annotate; mod chatview; mod checks; mod schedule; mod snooze; mod speak; mod goals; mod held; mod room; mod skill; mod sources; mod login; mod cli; mod element; 
 mod dictate; mod hear; mod whisper; mod blocks; mod code; mod driver; mod hands; mod hl; mod remote; mod pointer; mod ask_page; mod secret; mod graph; mod refs; mod phone; mod qr; #[cfg(windows)] mod caption; #[cfg(windows)] mod droptarget; #[cfg(target_os = "linux")] #[path = "dropx.rs"] mod droptarget; 
 

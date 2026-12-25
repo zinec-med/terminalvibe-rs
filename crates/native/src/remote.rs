@@ -107,7 +107,7 @@ impl App {
     /// What the script wants done with a page.
     pub fn hands(&mut self, key: &str, what: &str, v: Value) {
         match what {
-            "cdp" => { if !self.web.extent(key).2 || self.web.page(key).is_some_and(|p| matches!(p.failed, Some(crate::web::Fault::Crash | crate::web::Fault::Engine(_)))) { if let Some(n) = hands::number(key) { hands::unanswered(Some(n)); } } else { self.web.say(key, "cdp", v); } }
+            "cdp" => { self.page_over(key); if !self.web.extent(key).2 || self.web.page(key).is_some_and(|p| matches!(p.failed, Some(crate::web::Fault::Crash | crate::web::Fault::Engine(_)))) { if let Some(n) = hands::number(key) { hands::unanswered(Some(n)); } } else { self.web.say(key, "cdp", v); } }
             "zoom" => self.web.zoom_to(key, v["level"].as_f64().unwrap_or(0.0)),
             "back" | "forward" | "reload" | "stop" => { if what == "reload" { if let Some(u) = self.web.page(key).filter(|p| p.failed.is_some()).map(|p| p.url.clone()) { self.web.go(key, &u); self.hold_page(key); return; } } self.web.say(key, what, json!({})); self.all = true; }
             "go" => { let u = st(&v, "url").to_owned(); if self.web.page(key).is_none() { if let Some(t) = self.tab_mut(key) { t.set("url", json!(u)); } } else { self.web.go(key, &u); } self.set_url(key, &u); self.hold_page(key); self.layout(); }

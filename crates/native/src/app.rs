@@ -55,7 +55,7 @@ pub enum Act {
     Agents(String), /** A tab, and what its menu does with it. */ More(String, &'static str), /** Changes that were taken back come again. */ Work(String), #[default] Nothing, Go(String), AskWs, MakeWs, Pin(bool, String), Into(String, Option<String>), FolderFor(String), Lock(String), Profile(String), Path(File), Unback(File), Choose(File), Away(String, String), Join(String, Option<String>), Part(String), Float(String), DockTab(String), LaneName(String, String), Lane(String, String, Lane),
     NewTab(String), NewIn(String), NewWs(Option<String>), Rename(String), RenameWs(String), RenameFolder(String), AddFolder, CloseTab(String), /** A locked tab was let go: what runs in it is still asked about. */ Unlocked(String), CloseMany(Vec<String>), CloseWs(String), DropFolder(String),
     SplitRight(String), SplitDown(String), Full(String), Copy(String), Paste(String), All(String), Clear(String), Find(String), Quit,
-    NewWeb(String, String), Web(String, &'static str), Allowed, Word(String, String), PagePick(String, i64), CopyImage(String, String), CopyText(String), Outside(String), Inspect(String, i32, i32), Dock(String, &'static str), Untool(String), History(String), Forget, Complete, Sheet(String), SnippetName, /** A colour of the app, and all of them as a theme. */ Tint(&'static str), SaveTheme, DropTheme(String), /** What a key does, by its name. */ Key(&'static str), Snippet(String), Chat(String, String), NewChat(String), Shelf(String, String), NewProject(String), Beside(String, String),
+    NewWeb(String, String), Web(String, &'static str), Allowed, Word(String, String), PagePick(String, i64), CopyImage(String, String), CopyText(String), Outside(String), Inspect(String, i32, i32), Dock(String, &'static str), Untool(String), History(String), Forget, Complete, Sheet(String), SnippetName, /** A colour of the app, and all of them as a theme. */ Tint(&'static str), SaveTheme, DropTheme(String), /** An answer to a page. */ PageSaid, /** What a key does, by its name. */ Key(&'static str), Snippet(String), Chat(String, String), NewChat(String), Shelf(String, String), NewProject(String), Beside(String, String),
 }
 /// Said when the last one would be closed.
 pub const KEEPS: &str = "A workspace keeps at least one terminal or chat";
@@ -76,6 +76,8 @@ pub struct App {
     pub panes: Vec<Pane>, pub sashes: Vec<Sash>, pub hits: Vec<(Rect, Hit)>, pub hover: Hit, pub menu: Option<Menu>, /** What was clicked to open it: another click there only closes it. */ menu_by: Hit, pub dialog: Option<Dialog>, pub find: Option<Find>, pub past: Option<Drawer>, pub sheet: Option<Box<dyn crate::sheet::Sheet>>, pub toasts: crate::toasts::Toasts, pub backs: Vec<std::rc::Rc<crate::back::Back>>, pub zooms: HashMap<String, (i32, Type)>, pub picked: Vec<String>, chosen: std::collections::BTreeSet<String>, pub pics: crate::pics::Pics, pub front: Vec<String>, pub recent: Vec<String>, pub unnoted: std::collections::HashSet<String>, pub drop_half: Option<(String, Half)>, pub lane_at: Option<(String, bool, Rect)>, pub said: Said, pub side_top: i32, pub side_tall: i32, pub side_spot: Option<crate::side::Spot>,
     /// The page that has the whole screen (a video, say).
     pub filled: Option<String>,
+    /// What pages say and ask.
+    pub says: crate::says::Says,
     /// The colour of the app that is being chosen.
     tried: Option<(&'static str, String)>,
     pub focused: bool, pub maximized: bool, pub hidden: bool, pub side: bool, pub peek: bool, pub working: HashMap<String, Instant>, pub cli: HashMap<String, crate::cli::Cli>, pub dictate: crate::dictate::Dictate, pub blocks: crate::blocks::Blocks,
@@ -103,7 +105,7 @@ impl App {
         let look = Look { scrollback: 10000, cursor: CursorShape::Block, blink: true };
         let mut a = App { keyed: false, reborn: None, numbers: None, gone: vec![], alerts: vec![], watched: HashMap::new(), watch_at: None, sought: String::new(), beside: HashMap::new(), extras: HashMap::new(), cuts: HashMap::new(), inner: None, panel_w: crate::panel::width(), unpacked: Default::default(), chats: HashMap::new(), chat_mode: String::new(), limits: Default::default(), shelf: crate::shelf::Shelf::new(), updates: Default::default(), pulls: HashMap::new(), checks: HashMap::new(), checks_at: None, switching: None, sweep: None, spins: vec![], spin_at: now, lists: HashMap::new(), agents: Default::default(), closed: vec![], fonts: Fonts::new(), theme, model: Model::default(), set: Value::Null, scale: 1.0, size: (1200, 684), ty, look, panes: vec![], sashes: vec![], hits: vec![], hover: Hit::None, menu: None, menu_by: Hit::None, dialog: None, find: None, past: None, sheet: None, toasts: Default::default(), backs: vec![], zooms: HashMap::new(), picked: vec![], chosen: Default::default(), pics: Default::default(), front: vec![], recent: vec![], unnoted: Default::default(), drop_half: None, lane_at: None, said: Said::default(), side_top: 0, side_tall: 0, side_spot: None,
             focused: true, maximized: false, hidden: false, side: true, peek: false, #[cfg(windows)] homes: HashMap::new(), working: HashMap::new(), cli: HashMap::new(), dictate: Default::default(), blocks: Default::default(), refer: None, refer_at: None, last_agent: HashMap::new(), askers: HashMap::new(), room: Default::default(), phoned: HashMap::new(), lift: None, dropped_note: None, attach_on: None, drop_on: None, voice: None, files_over: false, text_over: false, side_w: 200.0, blink_on: true, caret_at: now, typed: now, writes: vec![], motion: Default::default(), near: false, top: false, soft: false, repaint: false, hold: None, reels: vec![], areas: vec![], low: 0, scroll_at: (-1, -1), spot: None, beam: None, beams: false, pops: vec![], popped: vec![], hand: None, tugs: false, grown: false, again_at: 0, all: true, again: false, window: None, quit: false, end_all: false, drop_at: None, slid: HashMap::new(), logos: Default::default(), running: HashMap::new(), programs_at: None,
-            tip: None, tip_at: None, hint: None, tip_warm: now, drops: vec![], drop_by: None, wayland: false, covers: vec![], keys_at: now, keys_gone: false, clicked_page: false, filled: None, tried: None, web: Web::default(), over: HashMap::new(), asks: HashMap::new(), ask_at: None, secrets: vec![], under: None, ended: Default::default(), bar: None, web_at: String::new(), docks: HashMap::new(), dock: web::dock(), tick_at: now,
+            tip: None, tip_at: None, hint: None, tip_warm: now, drops: vec![], drop_by: None, wayland: false, covers: vec![], keys_at: now, keys_gone: false, clicked_page: false, filled: None, tried: None, says: Default::default(), web: Web::default(), over: HashMap::new(), asks: HashMap::new(), ask_at: None, secrets: vec![], under: None, ended: Default::default(), bar: None, web_at: String::new(), docks: HashMap::new(), dock: web::dock(), tick_at: now,
             scanned: None, mouse: (-1, -1), mods: ModifiersState::empty(), drag: None, clicks: (now, (0, 0), 0), wheel: 0.0, state_seen: seen(), save_at: None, tick: false };
         a.open_state();
         a
@@ -399,7 +401,7 @@ impl App {
                 else if self.web.pages.remove(&id).is_some() && self.model.of_tab(&id).is_some() { self.drop_tab(&id); self.changed(); }
                 return;
             }
-            "picture" => { self.web.picture(&id, v); if live { self.blocks_web("picture"); } return; } "tab" | "menu" | "state" | "went" | "url" | "title" | "icon" | "asks" if live => return, "gone" | "failed" | "paint" if live => return self.blocks_web(v["is"].as_str().unwrap_or("")),
+            "picture" => { self.web.picture(&id, v); if live { self.blocks_web("picture"); } return; } "tab" | "menu" | "state" | "went" | "url" | "title" | "icon" | "asks" if live => return, "dialog" if live => return self.page_says(&id, v), "gone" | "failed" | "paint" if live => return self.blocks_web(v["is"].as_str().unwrap_or("")),
             "image" => { if let Some((w, h, px)) = self.web.copied(v) { clip_pic(crate::pics::Pic { w: w as i32, h: h as i32, px }); } return; }
             "file" => return crate::files::choose(crate::ask::File::Page(id, crate::ask::Wish { many: v["many"] == true, folder: v["folder"] == true, kinds: v["kinds"].as_array().into_iter().flatten().filter_map(|k| k.as_str().map(str::to_owned)).collect() })),
             "pick" => return self.page_pick(&id, v),
@@ -408,7 +410,7 @@ impl App {
             "saved" => return self.say(&format!("Saved {}", word("path"))), "unsaved" => return self.say(&format!("{} could not be downloaded", word("name"))),
             _ => {}
         }
-        if v["is"] == "asks" { return self.page_asks(&id, v); }
+        if v["is"] == "asks" { return self.page_asks(&id, v); } if v["is"] == "dialog" { return self.page_says(&id, v); } if v["is"] == "dialog-gone" { return self.page_over(&id); }
         let Some(p) = self.web.pages.get_mut(&id) else { return };
         match v["is"].as_str().unwrap_or("") {
             "paint" => { for r in v["parts"].as_array().into_iter().flatten() { let n = |i: usize| r[i].as_i64().unwrap_or(0) as i32; p.news.push(Rect::new(n(0), n(1), n(2), n(3))); } if p.news.len() > 24 { let (w, h) = p.pic.as_ref().map_or((0, 0), |c| (c.w, c.h)); p.news = vec![Rect::new(0, 0, w, h)]; } }
@@ -1044,7 +1046,7 @@ impl App {
             Act::NewWeb(g, u) => self.new_web(Some(&g).filter(|g| !g.is_empty()).map(|x| x.as_str()), &u, None),
             Act::Web(t, what) => { self.web_at = t.clone(); self.web_clip(&t, what); }
             Act::CopyImage(t, src) => self.web.say(&t, "image", json!({ "src": src })),
-            Act::Allowed => self.allowed(true),
+            Act::Allowed => self.allowed(true), Act::PageSaid => {}
             Act::PagePick(t, i) => self.web.say(&t, "picked", json!({ "i": i })),
             Act::Word(t, w) => self.web.say(&t, "word", json!({ "text": w })),
             Act::CopyText(t) => set_clip(t, false), Act::Outside(u) => open_link(&u),
@@ -1065,6 +1067,7 @@ impl App {
         let Some(mut d) = self.dialog.take() else { return };
         self.all = true;
         self.said = d.said(); let said = self.said.clone();
+        if matches!(d.act, Act::PageSaid) { let text = d.field.take().map_or(String::new(), |f| f.text); return self.page_answer(true, &text, matches!(d.again, Some((_, true)))); }
         self.dialog = d.under.take().map(|d| *d);
         if let Some((key, true)) = d.again { let mut v = self.set["dontAsk"].clone(); if !v.is_object() { v = json!({}); } v[key] = json!(true); self.choose("dontAsk", v); }
         if d.field.is_none() || matches!(d.act, Act::Sheet(_)) { return self.act(d.act, true); }
@@ -1783,7 +1786,7 @@ impl App {
     pub fn resized(&mut self, s: PhysicalSize<u32>) { let s = (s.width as i32, s.height as i32); if s != self.size { self.size = s; self.grown = true; #[cfg(test)] self.reshape(); } }
     /// Take note of what changed in the visible terminals. True when there is something to paint.
     pub fn gather(&mut self) -> bool {
-        self.try_colour();
+        self.try_colour(); self.say_next();
         let tick = std::mem::take(&mut self.tick); let moves = self.motion.moves && tick; let spin = tick && !moves && (!self.spins.is_empty() || self.sweep.is_some());
         let on = if self.focused { self.web_active().filter(|i| !self.web.page(i).is_some_and(|p| p.direct && p.failed.is_some())) } else { None }; if let Some(id) = on.as_ref().filter(|i| self.web.typed(i)) { let l = self.page_keys(id); self.web.keys(id, l); } self.web.focus(on.as_deref());
         let asked = self.motion.roll || self.beams || self.all || self.near || self.top || self.again; let mut any = spin || asked || self.web_news() || self.chat_news();

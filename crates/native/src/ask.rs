@@ -18,6 +18,8 @@ pub struct Dialog {
     pub icon: Option<(Kind, Value)>, pub color: Option<String>, pub pop: Pop,
     /// What runs in what is about to close, and what follows it. `again`: the name under which it isn't asked any more, and whether that is ticked.
     pub procs: Vec<Proc>, pub tail: String, pub again: Option<(&'static str, bool)>,
+    /// There is nothing to say no to.
+    pub lone: bool,
     /// The one it came from, which is there again after it.
     pub under: Option<Box<Dialog>>,
 }
@@ -76,7 +78,9 @@ impl App {
     pub fn ask_cursor(&self, p: u32) -> u8 { match p { FIND | HEX => 1, GROUND | PROC..CELL => 2, _ => 0 } }
     pub fn ask_line(&mut self, d: Dialog) { self.menu = None; self.dialog = Some(d); self.untip(); self.all = true; }
     /// No to it.
-    pub fn ask_shut(&mut self) { if let Some(Act::Path(File::Page(t, _))) = self.dialog.as_ref().map(|d| d.act.clone()) { self.web.say(&t, "files", json!({ "files": [] })); } self.dialog = self.dialog.take().and_then(|d| d.under).map(|d| *d); self.all = true; }
+    pub fn ask_shut(&mut self) {
+        if let Some((Act::PageSaid, again)) = self.dialog.as_ref().map(|d| (d.act.clone(), matches!(d.again, Some((_, true))))) { self.page_answer(false, "", again); }
+        if let Some(Act::Path(File::Page(t, _))) = self.dialog.as_ref().map(|d| d.act.clone()) { self.web.say(&t, "files", json!({ "files": [] })); } self.dialog = self.dialog.take().and_then(|d| d.under).map(|d| *d); self.all = true; }
     pub fn ask_text(&mut self, t: &str) { if let Some(d) = &mut self.dialog { if let Some(f) = d.typing() { f.put(t); d.typed(); } } self.all = true; }
     pub fn ask_key(&mut self, e: &KeyEvent, m: ModifiersState) {
         self.all = true;
@@ -92,7 +96,7 @@ impl App {
         match &e.logical_key {
             Key::Named(NamedKey::Escape) => self.ask_shut(),
             Key::Named(NamedKey::Enter) => if d.ready { if d.can() { self.answer(); } } else { self.ask_shut() },
-            Key::Named(NamedKey::Tab | NamedKey::ArrowLeft | NamedKey::ArrowRight) if d.field.is_none() => d.ready = !d.ready,
+            Key::Named(NamedKey::Tab | NamedKey::ArrowLeft | NamedKey::ArrowRight) if d.field.is_none() => d.ready = !d.ready || d.lone,
             _ => if let Some(f) = &mut d.field { f.key(e, m); }
         }
     }
@@ -210,7 +214,9 @@ pub fn paint(a: &mut App, cv: &mut Canvas) {
     a.hits.push((Rect::new(0, 0, w, h), Hit::Outside));
     let (dw, side) = if d.title.is_some() { (z(420.0), 18.0) } else { (z(440.0), 16.0) };
     let dw = dw.min(w - z(16.0)).max(z(120.0));
-    let lines = if d.field.is_some() { vec![] } else { wrap(cv, &d.label, dw - z(2.0 * side), 13.0 * k) };
+    let line = d.title.is_some() && d.field.is_some(); // a question with a line to write on under it
+    let mut lines: Vec<_> = if d.field.is_some() && !line { vec![] } else { d.label.split('\n').flat_map(|l| wrap(cv, l, dw - z(2.0 * side), 13.0 * k)).collect() }; if line && d.label.is_empty() { lines.clear(); }
+    let most = ((h - z(260.0)) / z(20.0)).max(2) as usize; if lines.len() > most { lines.truncate(most); lines.last_mut().unwrap().push(("…".into(), false)); }
     let tail = if d.tail.is_empty() { vec![] } else { wrap(cv, &d.tail, dw - z(2.0 * side), 13.0 * k) };
     // The chips, in rows: where each lies from the first one's corner.
     let room = dw - z(2.0 * side); let mut chips: Vec<(Rect, String, String)> = vec![]; { let (mut x, mut y) = (0, 0); let more = d.procs.len().saturating_sub(MOST);
@@ -219,16 +225,16 @@ pub fn paint(a: &mut App, cv: &mut Canvas) {
             if x > 0 && x + n > room { x = 0; y += z(30.0); } chips.push((Rect::new(x, y, n, z(24.0)), name, meta)); x += n + z(6.0);
         } }
     let block = chips.last().map_or(0, |c| c.0.y + c.0.h + z(16.0));
-    let top = if d.title.is_some() { block + z(20.0 * tail.len() as f32) } else { 0 } + z(match (&d.title, &d.field) { (Some(_), _) => 18.0 + 26.0 + 16.0 + 20.0 * lines.len() as f32, (_, Some(_)) => 52.0, _ => 32.0 + 20.0 * lines.len() as f32 }) + one;
+    let top = if d.title.is_some() { block + z(20.0 * tail.len() as f32) } else { 0 } + z(match (&d.title, &d.field) { (Some(_), _) => 18.0 + 26.0 + 16.0 + 20.0 * lines.len() as f32, (_, Some(_)) => 52.0, _ => 32.0 + 20.0 * lines.len() as f32 }) + if line { z(42.0) } else { 0 } + one;
     let body = top + if d.color.is_some() { z(73.0) } else { 0 };
     let r = Rect::new((w - dw) / 2, (h - body - z(45.0) + 1) / 2, dw, body + z(45.0));
     a.hits.push((r, Hit::Inside));
      cv.round(r, 19.0 * k, t.surface, 1.0, 4.0);
     let was = cv.clip; cv.clip = Rect { h: body, ..r }.cut(&was); cv.round(r, 19.0 * k, t.bg, 1.0, 4.0); cv.clip = was;
     cv.fill(Rect::new(r.x, r.y + body, r.w, one), t.line); if body > top { cv.fill(Rect::new(r.x, r.y + top, r.w, one), t.line); } cv.frame(r, 19.0 * k, k, edge);
-    let mut x = r.x + z(side) + if d.field.is_some() { one } else { 0 };
+    let mut x = r.x + z(side) + if d.field.is_some() && !line { one } else { 0 };
     let mut under = Rect::default();
-    if let Some(f) = &d.field {
+    if let Some(f) = d.field.as_ref().filter(|_| !line) {
         if let Some((kind, v)) = &d.icon {
             let b = Rect::new(x, r.y + z(12.0), z(30.0), z(30.0)); under = b;
             let hot = matches!(a.hover, Hit::Ask(ICON | CLEAR));
@@ -268,9 +274,11 @@ pub fn paint(a: &mut App, cv: &mut Canvas) {
         }
     }
     let mut y = r.y + one + z(16.0);
-    if let Some(l) = &d.title { y += z(2.0); cv.icon(x as f32 + 8.0 * k, y as f32 + 10.0 * k, WARN, 16.0 * k, t.error, false); cv.text(x + z(24.0), y + z(15.0), l, SEMIBOLD, 14.0 * k, t.fg); y += z(26.0); }
+    if let Some(l) = &d.title { y += z(2.0); cv.icon(x as f32 + 8.0 * k, y as f32 + 10.0 * k, if d.mark != 0 { d.mark } else { WARN }, 16.0 * k, if d.mark != 0 { t.muted } else { t.error }, false); cv.text(x + z(24.0), y + z(15.0), l, SEMIBOLD, 14.0 * k, t.fg); y += z(26.0); }
     let mut rows = |cv: &mut Canvas, y: &mut i32, l: Vec<Vec<(String, bool)>>| for l in l { let mut x = x; for (word, strong) in l { x += cv.text(x, *y + z(13.9), &word, if strong { MEDIUM } else { REGULAR }, 13.0 * k, if strong || d.title.is_none() { t.fg } else { t.muted }); } *y += z(20.0); };
-    rows(cv, &mut y, lines); let from = y + z(8.0); y += block;
+    rows(cv, &mut y, lines);
+    if let Some(f) = d.field.as_ref().filter(|_| line) { let b = Rect::new(x, y + z(8.0), r.w - z(2.0 * side), z(34.0)); cv.round(b, 12.0 * k, t.surface, 1.0, 4.0); cv.frame(b, 12.0 * k, k, t.accent); field(cv, f, b.x + z(12.0), b.y + z(21.8), b.w - z(24.0), 13.0 * k, &t, k); y += z(42.0); }
+    let from = y + z(8.0); y += block;
     for (i, (c, name, meta)) in chips.iter().enumerate() {
         let b = Rect { x: x + c.x, y: from + c.y, ..*c }; cv.round(b, 10.0 * k, t.hover, 1.0, 4.0); cv.frame(b, 10.0 * k, k, t.line); let mut x = b.x + z(8.0);
         if let Some(p) = d.procs.get(i).filter(|_| i < MOST) { let c = p.agent.unwrap_or(t.muted); match a.logos.get(&p.bin, z(12.0)) { Some(l) => cv.logo(x, b.y + z(6.0), z(12.0), l, c), None => cv.icon(x as f32 + 6.0 * k, b.y as f32 + 12.0 * k, icon("terminal-window"), 12.0 * k, c, false) } x += z(17.0); }
@@ -280,6 +288,7 @@ pub fn paint(a: &mut App, cv: &mut Canvas) {
     rows(cv, &mut y, tail);
     let (mut right, y) = (r.x + r.w - z(12.0), r.y + body + one + z(10.0));
     for (l, hit) in [(d.ok, Hit::Ok), ("Cancel", Hit::Cancel)] {
+        if d.lone && hit == Hit::Cancel { continue; }
         let (hot, ok) = (a.hover == hit, hit == Hit::Ok);
         let bw = cv.width(l, MEDIUM, 13.0 * k) + z(22.0); let b = Rect::new(right - bw, y, bw, z(24.0));
         let (mut fill, mut line, mut c) = match (ok, d.danger) { (false, _) => (if hot { t.hover } else { t.surface }, t.border, t.fg), (true, false) => { let f = if hot { mix(t.accent, 0xffffff, 0.15) } else { t.accent }; (f, f, 0x0d1017) }, _ => (mix(t.surface, t.error, if hot { 0.16 } else { 0.08 }), mix(t.surface, t.error, if hot { 0.65 } else { 0.4 }), t.error) };
@@ -289,7 +298,7 @@ pub fn paint(a: &mut App, cv: &mut Canvas) {
         a.hits.push((b, hit)); right -= bw + z(8.0);
     }
     if let Some((_, on)) = d.again {
-        let l = "Don't ask again"; let b = Rect::new(r.x + z(16.0), y + z(5.0), z(14.0), z(14.0)); let all = Rect::new(b.x - z(4.0), y, z(30.0) + cv.width(l, REGULAR, 12.0 * k), z(24.0)); let hot = a.hover == Hit::Ask(AGAIN);
+        let l = if matches!(d.act, Act::PageSaid) { "No more from this page" } else { "Don't ask again" }; let b = Rect::new(r.x + z(16.0), y + z(5.0), z(14.0), z(14.0)); let all = Rect::new(b.x - z(4.0), y, z(30.0) + cv.width(l, REGULAR, 12.0 * k), z(24.0)); let hot = a.hover == Hit::Ask(AGAIN);
         tv_ui::Look::new(t.clone(), k).check(cv, b, on as u8 as f32, false, tv_ui::State { hot: hot as u8 as f32, ..Default::default() }); cv.text(b.x + z(22.0), y + z(16.2), l, REGULAR, 12.0 * k, if hot { t.fg } else { t.dim }); a.hits.push((all, Hit::Ask(AGAIN)));
     }
     if !d.hint.is_empty() { cv.fit(r.x + z(16.0), y + z(16.6), right - r.x - z(24.0), &d.hint, REGULAR, 12.0 * k, t.dim); }

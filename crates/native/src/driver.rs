@@ -178,7 +178,7 @@ fn pixels(b: &[u8]) -> Option<(i32, i32, Vec<u32>)> {
     /// Where the mouse is, and when the user last did something. What is dragged.
     /// What plays in it, and whether that was told; whether the user muted it, and the players it shows nowhere that were muted then.
     sound: crate::sound::Sound, loud: bool, mute: bool, hushed: Vec<(String, String)>,
-    at: (f64, f64), touched: Option<Instant>, /** When an agent last did something to it. */ steered: Option<Instant>, behind: bool, drag: Option<Value>,
+    at: (f64, f64), touched: Option<Instant>, /** When an agent last did something to it. */ steered: Option<Instant>, behind: bool, /** Whose dialog waits for an answer, and how many there were. */ says: Option<String>, said: u64, drag: Option<Value>,
     /// Big pictures come in a quicker, less exact way while things move; an exact one follows. When.
     /** Pictures of another size than it should have, one after another. */ wrong: u32, calm: Option<Instant>, again: Option<Instant>, exact: Option<u64>, asked: Option<Instant>, exact_at: Option<Instant>, second: Option<String>, url: String, find: u64,
     /// Whose developer tools it shows, or: the session of those that look at it, and who shows them.
@@ -400,6 +400,7 @@ impl Driver {
             "size" => self.size(&id), "mute" => self.hush(&id, v["on"] == true), "focus" => self.focus(&id), "zoom" => self.zoomed(&id), "go" => self.open(&id, st(&v, "url")), "show" => { if p.shown && !self.own { self.go(&l, "Page.bringToFront", json!({})); } self.cast(&id); }
             "close" => { p.closing = true; let (t, of, tools) = (p.frame.clone(), p.of.clone(), p.tools.take()); if let Some((_, page)) = tools { self.order(json!({ "do": "close", "page": page })); } if let Some(of) = of { if let Some((l, _)) = self.pages.get_mut(&of).and_then(|p| p.tools.take()) { self.lines.remove(&l); self.go("", "Target.detachFromTarget", json!({ "sessionId": l })); } } self.go("", "Target.closeTarget", json!({ "targetId": t })); }
             "back" | "forward" => if let Some(e) = if what == "back" { p.back } else { p.forward } { self.go(&l, "Page.navigateToHistoryEntry", json!({ "entryId": e })); },
+            "said" => if let Some(p) = self.pages.get_mut(&id) { if v["n"] == p.said { if let Some(l) = p.says.take() { self.go(&l, "Page.handleJavaScriptDialog", json!({ "accept": v["ok"], "promptText": st(&v, "text") })); } } },
             "reload" => self.go(&l, "Page.reload", json!({})), "fresh" => self.go(&l, "Page.reload", json!({ "ignoreCache": true })), "stop" => self.go(&l, "Page.stopLoading", json!({})), "unfill" => self.go(&l, "Runtime.evaluate", json!({ "expression": "document.fullscreenElement && document.exitFullscreen()" })),
             "undo" | "redo" | "all" => { let c = if what == "all" { "selectAll" } else { &what }; self.go(&l, "Input.dispatchKeyEvent", json!({ "type": "rawKeyDown", "commands": [c] })); }
             "take" | "copy" | "cut" => { let cut = what == "cut" || v["cut"] == true; let i = id.clone(); self.call(&id, "__tvPicked()", move |d, t| { if t.as_str().is_some_and(|t| !t.is_empty()) { d.say(&i, json!({ "is": "taken", "text": t })); if cut { d.go(&l, "Input.dispatchKeyEvent", json!({ "type": "rawKeyDown", "commands": ["delete"] })); } } }); }
@@ -507,8 +508,10 @@ impl Driver {
                 }
             }
             "Page.windowOpen" => self.opened = Some((id, st(&p, "url").into(), Instant::now())),
-            // No page dialogs, and no "leave this page?".
-            "Page.javascriptDialogOpening" => self.go(&line, "Page.handleJavaScriptDialog", json!({ "accept": p["type"] == "beforeunload" })),
+            // No "leave this page?".
+            "Page.javascriptDialogOpening" if p["type"] == "beforeunload" => self.go(&line, "Page.handleJavaScriptDialog", json!({ "accept": true })),
+            "Page.javascriptDialogOpening" => if let Some(g) = self.pages.get_mut(&id) { g.said += 1; let n = g.said; g.says = Some(line.clone()); self.say(&id, json!({ "is": "dialog", "n": n, "kind": p["type"], "text": p["message"], "value": p["defaultPrompt"], "from": p["url"] })); }
+            "Page.javascriptDialogClosed" => if self.pages.get_mut(&id).is_some_and(|g| g.says.take().is_some()) { self.say(&id, json!({ "is": "dialog-gone" })); },
             "Page.fileChooserOpened" => if let Some(g) = self.pages.get_mut(&id) { let node = p["backendNodeId"].clone(); g.chooser = Some((line.clone(), node.clone())); let many = p["mode"] == "selectMultiple";
                 // What it takes stands in the element.
                 self.ask(&line, "DOM.describeNode", json!({ "backendNodeId": node }), move |d, v| {
