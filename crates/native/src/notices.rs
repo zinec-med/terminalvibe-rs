@@ -76,7 +76,32 @@ pub fn show(tab: String, title: String, body: String) {
         Shell_NotifyIconW(NIM_DELETE, &n); DestroyWindow(w);
     });
 }
+/// A reply's first words, without the marks of Markdown.
+fn opening(t: &str) -> String {
+    let mut s = String::new(); for (i, p) in t.split("```").enumerate() { if i % 2 == 0 { s += p; } s.push(' '); }
+    // [text](address): the text.
+    let mut o = String::new(); let mut rest = s.as_str(); while let Some(a) = rest.find('[') { let Some((b, c)) = rest[a..].find("](").and_then(|b| rest[a + b..].find(')').map(|c| (a + b, a + b + c))).filter(|x| !rest[a + 1..x.0].contains(']')) else { o += &rest[..=a]; rest = &rest[a + 1..]; continue }; o += &rest[..a]; o += &rest[a + 1..b]; rest = &rest[c + 1..]; } o += rest;
+    let o: String = o.replace(['`', '*', '_', '#', '>', '|'], "").split_whitespace().collect::<Vec<_>>().join(" "); if o.chars().count() > 140 { format!("{}…", o.chars().take(139).collect::<String>().trim_end()) } else { o }
+}
 impl App {
+    /// An agent asks something: heard wherever the user is.
+    pub fn asked(&mut self, id: &str, what: &str) {
+        if crate::settings::value(self, "notificationSound") != false { play(Sound::Question); } if crate::settings::value(self, "notifyOnAsk") == false || self.unwanted(id) { return; }
+        let Some((title, ws)) = self.model.of_tab(id).and_then(|w| Some((w.tab(id)?.label().to_owned(), w.label().to_owned()))) else { return }; let what = opening(what); show(id.into(), title, if what.is_empty() { format!("Waits for your answer · {ws}") } else { format!("Waits for your answer · {ws}\n{what}") });
+    }
+    /// The user sees it anyway, or wants no message now.
+    fn unwanted(&self, id: &str) -> bool { match crate::settings::value(self, "notifyWhen").as_str() { Some("always") => false, Some("app") => self.focused && !self.hidden, _ => self.seen(id) } }
+    /// The same for agents that run in a terminal. `l`: the terminals that have one.
+    pub fn ask_look(&mut self, l: Vec<String>) {
+        self.askers.retain(|k, _| l.contains(k)); let mut new = vec![];
+        for t in l {
+            let Some(v) = crate::term::get(&t) else { continue }; let at = v.at.load(std::sync::atomic::Ordering::Relaxed); let old = self.askers.entry(t.clone()).or_default(); if old.0 == at { continue; } old.0 = at;
+            // Another line picked in the list is still the same question.
+            let cols = v.screen.lock().size.cols; let q = crate::tty::question(&v.rows(), cols); let what = q.as_ref().and_then(|q| q["question"].as_str()).unwrap_or("").to_owned(); let key = q.map(|q| format!("{}{:?}", q["question"], q["options"].as_array().into_iter().flatten().map(|o| o["label"].as_str().unwrap_or("").to_owned()).collect::<Vec<_>>()));
+            if key.is_some() && old.1 != key { new.push((t, what)); } old.1 = key;
+        }
+        for (t, what) in new { self.asked(&t, &what); }
+    }
     pub fn seen(&self, id: &str) -> bool { self.focused && !self.hidden && self.panes.iter().any(|p| p.tab.as_deref() == Some(id)) }
     /// A command ended, or an agent's answer did (`kind`).
     pub fn finished(&mut self, v: &Value) {
@@ -84,14 +109,21 @@ impl App {
         let Some((title, ws)) = self.model.of_tab(id).and_then(|w| Some((w.tab(id)?.label().to_owned(), w.label().to_owned()))) else { return };
         if !self.seen(id) && agent && v["completed"] == true && self.is_chat(id) { self.chat_set(id, |c| { c["unseenCompletion"] = serde_json::json!(true); c.as_object_mut().map(|c| c.remove("unseenError")); }); self.all = true; }
         let seen = self.seen(id); if !seen && !self.is_chat(id) { self.call(id, None); }
-        if seen || !crate::settings::value(self, "notifyOnCommandFinish").as_bool().unwrap_or(true) { return; }
+        if self.unwanted(id) || !crate::settings::value(self, "notifyOnCommandFinish").as_bool().unwrap_or(true) { return; }
         if crate::settings::value(self, "notificationSound") != false { play(Sound::Done); }
         let name = v["name"].as_str().filter(|n| !n.is_empty()); let low = name.unwrap_or("").to_lowercase(); let full = |n: &str| crate::agents::all(&Value::Null).into_iter().find(|g| g.id == n || g.bin == n).map(|g| g.name);
         let who = if agent { full(&low).or_else(|| ["claude", "codex"].into_iter().find(|a| low.starts_with(a)).and_then(full)).or(name.map(str::to_owned)).unwrap_or("The agent".into()) } else { name.unwrap_or("Command").to_owned() };
         let done = v["completed"].as_bool().unwrap_or(agent); let what = if agent && !done { "stopped" } else { "finished" };
         // The shell may have said how it went.
         let (code, took) = if agent { (0, 0) } else { crate::term::get(id).map_or((0, 0), |v| v.screen.lock().ran) }; let what = if code != 0 { format!("failed with code {code}") } else { what.into() };
-        show(id.into(), title, format!("{who} {what}{} · {ws}", length(since.map_or(took.max(0) as u64 / 1000, |s: Instant| s.elapsed().as_secs()))));
+        let body = format!("{who} {what}{} · {ws}", length(match v["since"].as_i64() { Some(s) if s > 0 => ((crate::chat::now() - s).max(0) as u64 + 500) / 1000, _ => since.map_or(took.max(0) as u64 / 1000, |s: Instant| s.elapsed().as_secs()) })); let id = id.to_owned();
+        // How the reply begins, as it is in the thread's history.
+        if v["completed"] == true && self.is_chat(&id) { let m = self.chat_meta(&id); std::thread::spawn(move || {
+            let h: Value = tv_core::threads::history(&m).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+            let last = h.as_array().into_iter().flatten().flat_map(|s| s["items"].as_array().into_iter().flatten()).filter(|m| m["role"] == "assistant").filter_map(|m| m["text"].as_str()).rfind(|t| !t.is_empty()).map(opening).unwrap_or_default();
+            show(id, title, if last.is_empty() { body } else { format!("{body}\n{last}") });
+        }); return; }
+        show(id, title, body);
     }
     /// To a tab, wherever it is, with the window in front.
     pub fn go_to(&mut self, id: &str) {
@@ -102,6 +134,11 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn openings() {
+        for (t, o) in [("## Done\n\n- **One** `x` [the file](src/a.rs) and [this]\n```sh\nrm\n```\nend", "Done - One x the file and [this] end"), ("[a [b](c)", "a [b"), ("", ""), ("| a | b |", "a b")] { assert_eq!(opening(t), o); }
+        let l = opening(&"wordé ".repeat(60)); assert!(l.chars().count() <= 140 && l.ends_with('…'));
+    }
     #[test]
     fn sounds() {
         for (s, n) in [(Sound::Done, 317_564), (Sound::Question, 247_000)] { let w = wav(s); assert_eq!(w.len(), n); assert_eq!(&w[..4], b"RIFF"); let sum = w[44..].chunks(2).map(|c| i16::from_le_bytes([c[0], c[1]]).unsigned_abs()).max(); assert_eq!(sum, Some(23197)); }

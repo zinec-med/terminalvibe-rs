@@ -237,10 +237,10 @@ static BEFORE: Mutex<Option<Before>> = Mutex::new(None);
 #[cfg(windows)]
 use crate::sys::processor as sys_cpu;
 #[cfg(windows)]
-fn memory() -> (u64, u64) { crate::sys::memory() }
+pub fn memory() -> (u64, u64) { crate::sys::memory() }
 #[cfg(target_os = "linux")]
 /// All memory, and what is free.
-fn memory() -> (u64, u64) {
+pub fn memory() -> (u64, u64) {
     let mem = std::fs::read_to_string("/proc/meminfo").unwrap_or_default();
     let kb = |k: &str| mem.lines().find_map(|l| l.strip_prefix(k)?.strip_prefix(':')?.split_whitespace().next()?.parse::<u64>().ok()).unwrap_or(0) * 1024;
     (kb("MemTotal"), kb("MemAvailable"))
