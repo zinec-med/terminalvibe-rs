@@ -139,7 +139,7 @@ impl App {
     pub fn ask_tip(&self, p: u32) -> Option<String> {
         let d = self.dialog.as_ref()?;
         if (PROC..CELL).contains(&p) { let i = (p - PROC) as usize; return if i < MOST { d.procs.get(i).map(|p| p.tip.clone()).filter(|t| !t.is_empty()) } else { Some(d.procs.iter().skip(MOST).map(|p| if p.tip.is_empty() { p.name.as_str() } else { &p.tip }).collect::<Vec<_>>().join(", ")) }; }
-        Some(match p { ICON if d.icon.as_ref()?.0 == Kind::Glyph => "Choose an icon".into(), ICON => "Choose a picture".into(), CLEAR => "Remove icon".into(), SWATCH => "None".into(), OWN => "Custom color…".into(),
+        Some(match p { ICON if d.icon.as_ref()?.0 == Kind::Glyph => "Choose an icon".into(), ICON => "Choose a picture".into(), CLEAR => "Remove icon".into(), SWATCH => "None".into(), SWATCH..OWN => ["", "Red", "Orange", "Yellow", "Green", "Blue", "Purple", "Pink"].get((p - SWATCH) as usize)?.to_string(), OWN => "Custom color…".into(),
             CELL.. => { let Pop::Icons { list, .. } = &d.pop else { return None }; icons::all()[*list.get((p - CELL) as usize)?].0.clone() } _ => return None })
     }
     /// The system's dialog answered; where it has none, the file's path is asked for here.

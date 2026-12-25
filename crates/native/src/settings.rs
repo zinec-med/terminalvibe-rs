@@ -78,7 +78,7 @@ pub fn put(a: &mut App, key: &str, v: Value) {
             let on = |k: &str| s["enabled"] == true && s[k] == true; let (e, u) = (on("emails"), on("usernames"));
             a.choose("streamerSettings", s); a.choose("hideEmails", json!(e)); put(a, "thread.usernames", json!(if u { "blur" } else { "show" }));
         }
-        None => { if key == "programPages" { tv_core::opens::set(v == true); } if key == "lowMem" { tv_core::config::set_low_memory(v == true); } a.choose(key, v); if key.starts_with("browser") { a.web_engine(); a.layout(); } }
+        None => { if key == "programPages" { tv_core::opens::set(v == true); } if key == "lowMem" { tv_core::config::set_low_memory(v == true); a.toast(crate::toasts::Toast::new(crate::toasts::Kind::Plain, "Low-memory mode applies after restart")); } a.choose(key, v); if key.starts_with("browser") { a.web_engine(); a.layout(); } }
     }
 }
 fn norm(t: &str) -> String { t.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ") }
@@ -346,7 +346,7 @@ impl Settings {
                 if s.host == name { cv.shade(r, t.accent, 0.08); } cv.fill(Rect { y: r.y + r.h - p.one(), h: p.one(), ..r }, t.line);
                 cv.icon(x as f32 + 24.0 * k, at as f32 + 24.0 * k, icon("server"), 16.0 * k, t.muted, false); let nw = cv.text(x + z(42.0), at + z(28.6), &name, REGULAR, 12.5 * k, t.fg);
                 let to = format!("{}{}{}", if g("user").is_empty() { String::new() } else { format!("{}@", g("user")) }, if g("hostName").is_empty() { &name } else { g("hostName") }, if g("port").is_empty() || g("port") == "22" { String::new() } else { format!(":{}", g("port")) });
-                let mut right = x + w - z(16.0); let own = h["editable"] == true;
+                let mut right = x + w - z(16.0); let own = h["editable"] == true; if !own { s.hot(a, cv, p, r, Hot::Do("ssh-own", String::new())); }
                 for (n, glyph) in [("ssh-del", "trash"), ("ssh-edit", "pencil-simple"), ("ssh-test", "arrows-clockwise")] { if !own && n != "ssh-test" { continue; } s.small(a, cv, p, Rect::new(right - z(28.0), at + z(10.0), z(28.0), z(28.0)), glyph, n == "ssh-del", Hot::Do(n, name.clone())); right -= z(38.0); }
                 if let Some(v) = s.tests.get(&name).cloned() {
                     let (g, l, c) = if v["testing"] == true { ("circle-notch", "Testing".to_owned(), t.muted) } else if v["ok"] == true { ("check-circle", format!("{} ms", v["ms"]), 0x4fc6a0) } else { ("warning-circle", v["message"].as_str().unwrap_or("").to_owned(), t.error) };
@@ -697,9 +697,9 @@ impl Sheet for Settings {
     }
     fn tick(&mut self, a: &mut App, now: Instant) -> Option<Instant> { let p = self.prov_tick(a, now); let l = self.lit.as_ref().map(|l| l.1); if l.is_some_and(|t| t <= now) { self.lit = None; a.all = true; } [p, self.lit.as_ref().map(|l| l.1)].into_iter().flatten().min() }
     fn tip(&self, _a: &App, part: u32) -> Option<String> {
-        let Hot::Do(w, v) = self.what(part)? else { return None };
+        let (w, v) = match self.what(part)? { Hot::Shut => return Some("Close settings".into()), Hot::Do(w, v) => (w, v), _ => return None };
         if let ("", Some(t)) = (w.as_ref(), self.tests.get(&v)) { let l: Vec<&str> = t["tools"].as_array().into_iter().flatten().filter_map(Value::as_str).collect(); return if l.is_empty() { t["message"].as_str().map(str::to_owned) } else { let more = l.len().saturating_sub(12); Some(l[..l.len() - more].join(", ") + &if more > 0 { format!(" and {more} more") } else { String::new() }) }; }
-        Some(match w { "mcp-test" => "Try it".into(), "mcp-edit" => "Edit".into(), "mcp-del" => "Remove".into(), "mcp-flip" => "On or off".into(), "ssh-test" => "Test connection".into(), "ssh-edit" => "Edit".into(), "ssh-del" => "Delete".into(), "unkey" => "Reset to default".into(), "unpicture" => "Remove image".into(), "skill-dir" => "Open skills folder".into(), "skill-look" => "Refresh".into(), "copyaddress" => "Copy address".into(), "copykey" => "Copy key".into(), "newkey" => "New key".into(), "wall" => "Open the port in Windows Firewall".into(), "bare" => if self.bare.contains(&v) { "Click to hide".into() } else { "Click to show".into() }, "skill-file" => format!("Open {v}"), "arg-del" | "env-del" => "Remove".into(), "env-lock" => if self.prov.vars.get(v.parse::<usize>().ok()?).copied()? { "Sensitive: hidden. Click to show" } else { "Mark as sensitive" }.into(), _ => return None })
+        Some(match w { "mcp-test" => "Try it".into(), "mcp-edit" => "Edit".into(), "mcp-del" => "Remove".into(), "mcp-flip" => "On or off".into(), "ssh-test" => "Test connection".into(), "ssh-edit" => "Edit".into(), "ssh-del" => "Delete".into(), "unkey" => "Reset to default".into(), "unpicture" => "Remove image".into(), "skill-dir" => "Open skills folder".into(), "skill-look" => "Refresh skills".into(), "prov-look" => "Refresh provider status".into(), "folder" => "Browse folder".into(), "prov-login" => "Opens the CLI's own sign-in in a new terminal tab".into(), "ssh-own" => "Shares its Host line with other names: edit it in ~/.ssh/config".into(), "copyaddress" => "Copy address".into(), "copykey" => "Copy key".into(), "newkey" => "New key".into(), "wall" => "Open the port in Windows Firewall".into(), "bare" => if self.bare.contains(&v) { "Click to hide".into() } else { "Click to show".into() }, "skill-file" => format!("Open {v}"), "arg-del" | "env-del" => "Remove".into(), "env-lock" => if self.prov.vars.get(v.parse::<usize>().ok()?).copied()? { "Sensitive: hidden. Click to show" } else { "Mark as sensitive" }.into(), _ => return None })
     }
 }
 fn b_x(r: Rect, p: &Pen) -> i32 { r.x + p.z(8.0) }
