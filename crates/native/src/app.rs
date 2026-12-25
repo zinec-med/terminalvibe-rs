@@ -1719,7 +1719,7 @@ impl App {
         let tick = std::mem::take(&mut self.tick); let moves = self.motion.moves && tick; let spin = tick && !moves && (!self.spins.is_empty() || self.sweep.is_some());
         let on = if self.focused { self.web_active().filter(|i| !self.web.page(i).is_some_and(|p| p.direct && p.failed.is_some())) } else { None }; if let Some(id) = on.as_ref().filter(|i| self.web.typed(i)) { let l = self.page_keys(id); self.web.keys(id, l); } self.web.focus(on.as_deref());
         let asked = self.motion.roll || self.beams || self.all || self.near || self.top || self.again; let mut any = spin || asked || self.web_news() || self.chat_news();
-        for p in &mut self.panes { if let Some(v) = &p.tv { if v.news.load(SeqCst) && !v.redraws() && v.news.swap(false, SeqCst) { let mut s = v.screen.lock(); s.damage(&mut p.rows); if s.late() { self.save_at.get_or_insert(Instant::now() + Duration::from_millis(150)); v.news.store(true, SeqCst); } any |= p.rows.contains(&true); } } }
+        for p in &mut self.panes { if let Some(v) = &p.tv { if v.news.load(SeqCst) && !v.redraws() && v.news.swap(false, SeqCst) { let mut s = v.screen.lock(); s.damage(&mut p.rows); if s.late() { self.save_at.get_or_insert(Instant::now() + Duration::from_millis(150)); v.news.store(true, SeqCst); } } any |= !v.redraws() && p.rows.contains(&true); } } // (a blinking cursor marks its row, too)
         // What goes on behind a sheet, dim and blurred, is not worth every frame.
         if any && !asked && self.covers() { any = false; }
         self.motion.only = !any && moves; any || moves
