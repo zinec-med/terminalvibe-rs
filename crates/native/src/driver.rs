@@ -42,8 +42,13 @@ fn look() -> Vec<(String, PathBuf)> {
         let env = tv_core::util::env();
         for (name, files) in [("Google Chrome", &["google-chrome-stable", "google-chrome", "google-chrome-beta"][..]), ("Chromium", &["chromium", "chromium-browser"]), ("Brave", &["brave-browser", "brave-browser-stable", "brave"]), ("Microsoft Edge", &["microsoft-edge-stable", "microsoft-edge"]), ("Vivaldi", &["vivaldi-stable", "vivaldi"])] { if let Some(p) = files.iter().find_map(|f| tv_core::util::which(f, &env)) { l.push((name.into(), p)); } }
     }
-    l
+    l.sort_by_key(|b| shunned(&b.1)); l
 }
+/// Brave on Windows: its window comes into ours, but the pages in it stay plain or don't answer to the mouse and the keyboard. Unless the user wants it all the same.
+pub fn shunned(exe: &Path) -> bool { (cfg!(windows) || std::env::var_os("TERMINALVIBE_SHUN").is_some()) && exe.file_stem().is_some_and(|n| n.to_string_lossy().to_lowercase().starts_with("brave")) && !profile(exe).with_extension("anyway").is_file() }
+pub fn unshun(exe: &Path) { let f = profile(exe).with_extension("anyway"); if let Some(d) = f.parent() { let _ = std::fs::create_dir_all(d); } let _ = std::fs::write(f, ""); }
+/// Another one, that works.
+pub fn better(exe: &Path) -> Option<(String, PathBuf)> { browsers().into_iter().find(|b| b.1 != exe && !shunned(&b.1)) }
 /// Where it keeps its pages' data. (A snap may not look into hidden folders.)
 fn profile(exe: &Path) -> PathBuf {
     let name: String = exe.file_stem().map(|s| s.to_string_lossy().to_lowercase()).unwrap_or_default().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
@@ -236,7 +241,7 @@ fn pixels(b: &[u8]) -> Option<(i32, i32, Vec<u32>)> {
     /** Pictures of another size than it should have, one after another. */ wrong: u32, calm: Option<Instant>, again: Option<Instant>, exact: Option<u64>, asked: Option<Instant>, exact_at: Option<Instant>, second: Option<String>, url: String, find: u64,
     /// Whose developer tools it shows, or: the session of those that look at it, and who shows them.
     /// Its window, once it is found; until when it is looked for, and when next. `direct`: it is in the app, and draws there by itself.
-    win: Option<u64>, /** When to see whether that is the right one. */ sure: Option<Instant>, /** Steps of the wheel with Ctrl held, that wait for the page to listen; until when it does. */ turns: Option<Vec<Value>>, turned: Option<Instant>, /** Nobody has seen it for a while then. */ rest: Option<Instant>, direct: bool, hunt: Option<(Instant, Instant)>, /** Where it was opened from. */ from: Option<String>,
+    win: Option<u64>, /** When to see whether that is the right one. */ sure: Option<Instant>, /** How often it didn't look so. */ doubt: u8, /** Steps of the wheel with Ctrl held, that wait for the page to listen; until when it does. */ turns: Option<Vec<Value>>, turned: Option<Instant>, /** Nobody has seen it for a while then. */ rest: Option<Instant>, direct: bool, hunt: Option<(Instant, Instant)>, /** Where it was opened from. */ from: Option<String>,
     of: Option<String>, watched: bool, tools: Option<(String, String)>, chooser: Option<(String, Value)>, pick: Option<(String, i64)>,
 }
 type Then = Box<dyn FnOnce(&mut Driver, Value) + Send>;
@@ -361,8 +366,9 @@ impl Driver {
     fn sure(&mut self, id: &str) {
         let Some((t, w)) = self.pages.get(id).filter(|p| p.win.is_some()).map(|p| (p.frame.clone(), p.w)) else { return }; let id = id.to_owned();
         self.ask("", "Browser.getWindowForTarget", json!({ "targetId": t }), move |d, v| {
-            let wide = v["result"]["bounds"]["width"].as_f64().unwrap_or(0.0) * d.k as f64; let Some(p) = d.pages.get_mut(&id).filter(|p| p.w == w) else { return }; if wide <= 0.0 || (wide - w as f64).abs() <= 2.0 * d.k as f64 + 1.0 { return; }
-            if d.twice.contains(&id) { return; } d.twice.push(id.clone()); eprintln!("[web] another window than the page's was taken: the page is {wide} wide, not {w}"); let now = Instant::now(); p.win = None; p.hunt = Some((now + Duration::from_secs(8), now)); if let Some(c) = &d.catcher { c.again(); }
+            let wide = v["result"]["bounds"]["width"].as_f64().unwrap_or(0.0) * d.k as f64; let Some(p) = d.pages.get_mut(&id).filter(|p| p.w == w) else { return }; if wide <= 0.0 { return; } if (wide - w as f64).abs() <= 2.0 * d.k as f64 + 1.0 { p.doubt = 0; return; }
+            // On its way to fill the screen it says for a moment that it is as wide as that: only what it keeps saying counts.
+            if d.twice.contains(&id) { return; } p.doubt += 1; if p.doubt < 4 { p.sure = Some(Instant::now() + Duration::from_millis(500)); return; } p.doubt = 0; d.twice.push(id.clone()); eprintln!("[web] another window than the page's was taken: the page is {wide} wide, not {w}"); let now = Instant::now(); let old = p.win.take(); p.hunt = Some((now + Duration::from_secs(8), now)); if let Some(c) = &d.catcher { c.again(old); }
         });
     }
     /// Its window shows nothing: out of the full screen and into it again, as if it had just come.

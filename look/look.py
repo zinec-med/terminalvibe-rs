@@ -30,6 +30,7 @@ def shot(name):
     print(f'IMG {name} {n}'); [print('B64 ' + t[k:k+900]) for k in range(0, len(t), 900)]; print('END')
 pf, px = os.environ['ProgramFiles'], os.environ['ProgramFiles(x86)']
 B = {'chrome': pf + r'\Google\Chrome\Application\chrome.exe', 'edge': px + r'\Microsoft\Edge\Application\msedge.exe'}
+B['brave'] = next((p for p in (pf + r'\BraveSoftware\Brave-Browser\Application\brave.exe', os.environ['LOCALAPPDATA'] + r'\BraveSoftware\Brave-Browser\Application\brave.exe') if os.path.exists(p)), pf + r'\brave.exe')
 warp = '--ignore-gpu-blocklist --use-angle=d3d11-warp --enable-gpu-rasterization'
 RUNS = json.loads((here / 'runs.json').read_text())
 home = pathlib.Path(os.environ['USERPROFILE']) / '.terminalvibe' / 'profiles'; home.mkdir(parents=True, exist_ok=True)
@@ -60,6 +61,9 @@ def touch():
 for r in RUNS:
     exe = B[r['browser']]; print(f"\n===== {r['name']}: {exe} {os.path.exists(exe)}", flush=True)
     profile(exe, r.get('url', 'http://127.0.0.1:8123/page.html'))
+    n = home.parent / 'browsers' / 'brave.anyway'; n.parent.mkdir(exist_ok=True); n.unlink(missing_ok=True)
+    if not r.get('shun'): n.write_text('')
+    if r.get('clean'): import shutil; shutil.rmtree(n.parent / 'brave', ignore_errors=True); (n.parent / 'brave.draws').unlink(missing_ok=True)
     env = dict(os.environ, TV_WEB_TRACE='1', TERMINALVIBE_WEB_LOG='1', LOOK_FLAGS=(warp if r.get('warp') else '') + ' ' + r.get('flags', ''), **r.get('env', {}))
     if 'stage' in r: env['LOOK_STAGE'] = str(r['stage'])
     log = open(here / 'log.txt', 'w+', encoding='utf8', errors='replace'); p = subprocess.Popen([str(next((here.parent / r.get('app', 'app')).rglob('terminalvibe-native.exe')))], env=env, stdout=log, stderr=log)
@@ -68,4 +72,4 @@ for r in RUNS:
     e = home.parent / 'native-error.log'; print('exit code', p.poll(), e.read_text(errors='replace')[:1500] if e.exists() else ''); [print('file', f) for f in home.parent.iterdir()]
     if p.poll() is not None: crash(); debug(p.args[0])
     for h in ours(p.pid): tree(h)
-    subprocess.run(['taskkill', '/T', '/F', '/PID', str(p.pid)], capture_output=True); time.sleep(2); log.seek(0); x = [l[:260].rstrip() for l in log if '[cdp]' not in l]; print('\n'.join(x[:60])); sys.stdout.flush()
+    subprocess.run(['taskkill', '/T', '/F', '/PID', str(p.pid)], capture_output=True); time.sleep(2); log.seek(0); x = [l[:260].rstrip() for l in log if '[cdp]' not in l]; print('\n'.join(x[:90])); sys.stdout.flush()

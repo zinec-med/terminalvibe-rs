@@ -56,7 +56,7 @@ impl Picture {
 }
 
 /// Why a page isn't there: it could not be reached (where, the engine's word for why), its own process ended, or there is no engine.
-#[derive(Clone, PartialEq, Debug)] pub enum Fault { Reach(String, String), Crash, Engine(String) }
+#[derive(Clone, PartialEq, Debug)] pub enum Fault { Reach(String, String), Crash, Engine(String), /** The browser that was chosen can't show pages in this program. */ Shunned }
 #[derive(Default)]
 pub struct Page {
     pub bar: Field, pub url: String, pub title: String, pub loading: bool, pub back: bool, pub forward: bool, pub failed: Option<Fault>, /** How often it was tried again by itself, and when it is next. */ pub tries: u8, pub again: Option<Instant>, pub pic: Option<Picture>, pub zoom: i32, pub level: f64, pub cursor: u32, pub found: Option<(i64, i64)>, /** Whether it makes sound, and whether the user muted it. */ pub sound: bool, pub mute: bool,
@@ -205,6 +205,7 @@ impl Web {
             if is_blank(&p.url) || p.failed.is_some() { return Ok(()); }
             (p.live, p.shown, p.size, p.focus, p.heard, p.drawn) = (true, true, size, false, false, false);
             let url = p.url.clone(); if id != crate::blocks::PAGE { if std::mem::replace(&mut p.was, true) { crate::hands::fresh(id, &url); } crate::hands::number_for(id, &url); }
+            if self.engine.is_none() && self.shunned() { let p = self.pages.get_mut(id).unwrap(); (p.live, p.failed) = (false, Some(Fault::Shunned)); return if id == crate::blocks::PAGE { Err(String::new()) } else { Ok(()) }; }
             if let Err(e) = self.start(k) { let p = self.pages.get_mut(id).unwrap(); (p.live, p.failed) = (false, Some(Fault::Engine(e.clone()))); return Err(e); }
             let win = self.slot(id, w, h); let mute = self.pages.get_mut(id).is_some_and(|p| { p.sound = false; p.mute }); self.say(id, "open", json!({ "url": url, "w": w, "h": h, "k": k, "win": win })); if mute { self.say(id, "mute", json!({ "on": true })); }
             return Ok(());
@@ -228,7 +229,9 @@ impl Web {
     }
     /// It draws: nothing to look after any more.
     pub fn drawn(&mut self, id: &str) { if let Some(p) = self.pages.get_mut(id) { (p.check, p.drawn) = (None, true); } if std::mem::replace(&mut self.proven, true) { return; } if self.way > 0 { eprintln!("[web] the browser draws in its window now, by way {}", self.way); if let Some(e) = self.exe() { crate::driver::drew(&e, if self.way == crate::drawn::FRESH { 0 } else { self.way }); } } }
-    fn exe(&self) -> Option<std::path::PathBuf> { if self.browser.is_empty() { crate::driver::browsers().into_iter().next().map(|b| b.1) } else { Some((&self.browser).into()) } }
+    fn shunned(&self) -> bool { (!self.browser.is_empty() || built_in().is_none()) && self.exe().is_some_and(|e| crate::driver::shunned(&e)) }
+    /// What draws the pages, if it is a browser of the user's.
+    pub fn exe(&self) -> Option<std::path::PathBuf> { if self.browser.is_empty() { crate::driver::browsers().into_iter().next().map(|b| b.1) } else { Some((&self.browser).into()) } }
     /// It doesn't: the browser starts in the next way.
     pub fn otherwise(&mut self) {
         self.way += 1; if self.way == crate::drawn::PLAIN && !cfg!(windows) { self.way += 1; } eprintln!("[web] the browser's window shows nothing: way {} now", self.way);
@@ -334,7 +337,7 @@ impl Web {
     pub fn put(&mut self, id: &str, c: Picture) { if let Some(p) = self.pages.get_mut(id) { p.news = vec![Rect::new(0, 0, c.w, c.h)]; p.pic = Some(c); } }
     /// Another engine from now on: the pages load again in it, once they are seen.
     pub fn other(&mut self, browser: String) {
-        if browser != self.browser { self.stage = 0; self.pictures = false; (self.way, self.known) = (0, false); } self.browser = browser; if self.engine.is_none() { return; } crate::driver::TURN.fetch_add(1, SeqCst); self.end(); self.slots.over(); crate::hands::unanswered(None); self.pages.retain(|id, _| !id.ends_with("#tools"));
+        if browser != self.browser { self.stage = 0; self.pictures = false; (self.way, self.known) = (0, false); } self.browser = browser; if self.engine.is_none() { for p in self.pages.values_mut().filter(|p| matches!(p.failed, Some(Fault::Engine(_) | Fault::Shunned))) { p.failed = None; } return; } crate::driver::TURN.fetch_add(1, SeqCst); self.end(); self.slots.over(); crate::hands::unanswered(None); self.pages.retain(|id, _| !id.ends_with("#tools"));
         for p in self.pages.values_mut() { (p.live, p.pic, p.loading, p.picking, p.shown, p.failed) = (false, None, false, false, false, None); p.check = None; }
     }
     pub fn picture(&mut self, id: &str, v: &Value) {
