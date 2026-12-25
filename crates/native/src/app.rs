@@ -23,7 +23,7 @@ use winit::event::{ElementState, Ime, KeyEvent, MouseButton, MouseScrollDelta};
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::window::{CursorIcon, ResizeDirection, Window};
 
-pub const TITLE: f32 = 32.0; pub const PICK: u32 = 1_000_000_001; /** The engine's own picture of a page, where the screen's can't be had. */ pub const LOOK: u32 = 1_000_000_009; /** Whether the page has something to type in. */ pub const TYPES: u32 = 1_000_000_010;
+pub const TITLE: f32 = 32.0; pub const PICK: u32 = 1_000_000_001; /** The engine's own picture of a page, where the screen's can't be had. */ pub const LOOK: u32 = 1_000_000_009; /** Whether the page has something to type in. */ pub const TYPES: u32 = 1_000_000_012;
 pub const HEAD: f32 = 32.0; pub const BAR: f32 = 40.0; pub const SASH: f32 = 4.0; pub const STRIP: f32 = 43.0;
 #[derive(Clone, PartialEq, Debug)]
 pub enum Hit {
