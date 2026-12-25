@@ -44,6 +44,8 @@ fn look() -> Vec<(String, PathBuf)> {
     }
     l
 }
+/// Another one, should this one not start.
+pub fn better(exe: &Path) -> Option<(String, PathBuf)> { browsers().into_iter().find(|b| b.1 != exe) }
 /// Where it keeps its pages' data. (A snap may not look into hidden folders.)
 fn profile(exe: &Path) -> PathBuf {
     let name: String = exe.file_stem().map(|s| s.to_string_lossy().to_lowercase()).unwrap_or_default().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
@@ -116,8 +118,8 @@ fn ready(dir: &Path) {
     for n in ["Sessions", "Sessions_Encrypted"] { let _ = std::fs::remove_dir_all(dir.join("Default").join(n)); }
 }
 /// What it takes to have this browser draw in its window (see `drawn`), as found out before: for this version of it.
-pub fn draws(exe: &Path) -> u32 { let t = std::fs::read_to_string(profile(exe).with_extension("draws")).unwrap_or_default(); t.split_once(' ').filter(|t| t.0 == build(exe)).and_then(|t| t.1.trim().parse().ok()).unwrap_or(0) }
-pub fn drew(exe: &Path, way: u32) { let f = profile(exe).with_extension("draws"); if way == 0 { let _ = std::fs::remove_file(f); } else { let _ = std::fs::write(f, format!("{} {way}", build(exe))); } }
+pub fn draws(exe: &Path) -> u32 { let t = std::fs::read_to_string(profile(exe).with_extension("drawn")).unwrap_or_default(); t.split_once(' ').filter(|t| t.0 == build(exe)).and_then(|t| t.1.trim().parse().ok()).unwrap_or(0) }
+pub fn drew(exe: &Path, way: u32) { let f = profile(exe).with_extension("drawn"); if way == 0 { let _ = std::fs::remove_file(f); } else { let _ = std::fs::write(f, format!("{} {way}", build(exe))); } }
 /// Another one is there after each update.
 fn build(exe: &Path) -> String { std::fs::metadata(real(exe)).ok().map_or(String::new(), |m| format!("{}-{}", m.len(), m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |t| t.as_secs()))) }
 /// What it keeps only to draw and load faster: it makes that anew. (Damaged, it leaves pages blank: https://github.com/brave/brave-browser/issues/62762)
@@ -139,13 +141,14 @@ pub fn start(exe: &Path, k: f32, turn: u32, own_windows: bool, stage: u32, way: 
         c.arg(format!("--remote-debugging-io-pipes={},{}", l[0] as usize, l[1] as usize));
     }
     if own_windows { c.args(["--kiosk", "--window-position=-32000,-32000", "--disable-infobars"]); if cfg!(unix) { c.arg("--ozone-platform=x11"); } } else { c.arg("--headless=new"); }
+    // (On Windows Brave hides each new window from the system until it paints that window's frame. In ours it has none: it would stay hidden, unseen and deaf to the mouse.)
     c.args(["--remote-debugging-pipe", "--no-first-run", "--no-default-browser-check", "--no-startup-window", "--disable-backgrounding-occluded-windows", "--hide-crash-restore-bubble"]);
     // On Windows some start themselves once more, and lose the line to us: as somebody else when this program is run by an administrator, or (Edge) to be rid of a compatibility mode.
     if cfg!(windows) { c.args(["--do-not-de-elevate", "--edge-skip-compat-layer-relaunch"]); }
     if way == crate::drawn::PLAIN { c.arg("--disable-direct-composition"); }
-    if stage > 0 { c.arg("--disable-features=BackForwardCache,CalculateNativeWinOcclusion,Translate"); }
+    if stage > 0 { c.arg("--disable-features=BackForwardCache,CalculateNativeWinOcclusion,Translate,BraveWorkaroundNewWindowFlash"); }
     else {
-        c.args(["--disable-component-update", "--disable-background-networking", "--disable-sync", "--disable-domain-reliability", "--no-pings", "--disable-extensions", "--disable-features=BackForwardCache,SpareRendererForSitePerProcess,AutofillServerCommunication,AimServerEligibilityEnabled,AimServerRequestOnStartupEnabled,AimEnabled,NetworkTimeServiceQuerying,PreconnectToSearch,OptimizationHints,MediaRouter,Translate,CalculateNativeWinOcclusion,PreloadTopChromeWebUI,InitialWebUI,WebUIReloadButton,WebUIOmniboxPopup",
+        c.args(["--disable-component-update", "--disable-background-networking", "--disable-sync", "--disable-domain-reliability", "--no-pings", "--disable-extensions", "--disable-features=BackForwardCache,SpareRendererForSitePerProcess,AutofillServerCommunication,AimServerEligibilityEnabled,AimServerRequestOnStartupEnabled,AimEnabled,NetworkTimeServiceQuerying,PreconnectToSearch,OptimizationHints,MediaRouter,Translate,CalculateNativeWinOcclusion,PreloadTopChromeWebUI,BraveWorkaroundNewWindowFlash,InitialWebUI,WebUIReloadButton,WebUIOmniboxPopup",
             // Parts of it nobody sees here, each a process of its own.
             "--disable-component-extensions-with-background-pages", "--disable-default-apps"]);
         if exe.file_stem().is_some_and(|n| n.to_string_lossy().to_lowercase().contains("brave")) { c.args(["--disable-brave-rewards-extension", "--disable-brave-wayback-machine-extension", "--disable-webtorrent-extension", "--disable-brave-update"]); }
@@ -235,7 +238,7 @@ fn pixels(b: &[u8]) -> Option<(i32, i32, Vec<u32>)> {
     /** Pictures of another size than it should have, one after another. */ wrong: u32, calm: Option<Instant>, again: Option<Instant>, exact: Option<u64>, asked: Option<Instant>, exact_at: Option<Instant>, second: Option<String>, url: String, find: u64,
     /// Whose developer tools it shows, or: the session of those that look at it, and who shows them.
     /// Its window, once it is found; until when it is looked for, and when next. `direct`: it is in the app, and draws there by itself.
-    win: Option<u64>, /** When to see whether that is the right one. */ sure: Option<Instant>, /** Steps of the wheel with Ctrl held, that wait for the page to listen; until when it does. */ turns: Option<Vec<Value>>, turned: Option<Instant>, /** Nobody has seen it for a while then. */ rest: Option<Instant>, direct: bool, hunt: Option<(Instant, Instant)>, /** Where it was opened from. */ from: Option<String>,
+    win: Option<u64>, /** When to see whether that is the right one. */ sure: Option<Instant>, /** How often it didn't look so. */ doubt: u8, /** Steps of the wheel with Ctrl held, that wait for the page to listen; until when it does. */ turns: Option<Vec<Value>>, turned: Option<Instant>, /** Nobody has seen it for a while then. */ rest: Option<Instant>, direct: bool, hunt: Option<(Instant, Instant)>, /** Where it was opened from. */ from: Option<String>,
     of: Option<String>, watched: bool, tools: Option<(String, String)>, chooser: Option<(String, Value)>, pick: Option<(String, i64)>,
 }
 type Then = Box<dyn FnOnce(&mut Driver, Value) + Send>;
@@ -360,8 +363,9 @@ impl Driver {
     fn sure(&mut self, id: &str) {
         let Some((t, w)) = self.pages.get(id).filter(|p| p.win.is_some()).map(|p| (p.frame.clone(), p.w)) else { return }; let id = id.to_owned();
         self.ask("", "Browser.getWindowForTarget", json!({ "targetId": t }), move |d, v| {
-            let wide = v["result"]["bounds"]["width"].as_f64().unwrap_or(0.0) * d.k as f64; let Some(p) = d.pages.get_mut(&id).filter(|p| p.w == w) else { return }; if wide <= 0.0 || (wide - w as f64).abs() <= 2.0 * d.k as f64 + 1.0 { return; }
-            if d.twice.contains(&id) { return; } d.twice.push(id.clone()); eprintln!("[web] another window than the page's was taken: the page is {wide} wide, not {w}"); let now = Instant::now(); p.win = None; p.hunt = Some((now + Duration::from_secs(8), now)); if let Some(c) = &d.catcher { c.again(); }
+            let wide = v["result"]["bounds"]["width"].as_f64().unwrap_or(0.0) * d.k as f64; let Some(p) = d.pages.get_mut(&id).filter(|p| p.w == w) else { return }; if wide <= 0.0 { return; } if (wide - w as f64).abs() <= 2.0 * d.k as f64 + 1.0 { p.doubt = 0; return; }
+            // On its way to fill the screen it says for a moment that it is as wide as that: only what it keeps saying counts.
+            if d.twice.contains(&id) { return; } p.doubt += 1; if p.doubt < 4 { p.sure = Some(Instant::now() + Duration::from_millis(500)); return; } p.doubt = 0; d.twice.push(id.clone()); eprintln!("[web] another window than the page's was taken: the page is {wide} wide, not {w}"); let now = Instant::now(); let old = p.win.take(); p.hunt = Some((now + Duration::from_secs(8), now)); if let Some(c) = &d.catcher { c.again(old); }
         });
     }
     /// Its window shows nothing: out of the full screen and into it again, as if it had just come.

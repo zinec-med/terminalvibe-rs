@@ -14,8 +14,8 @@ impl Catcher {
     pub fn waiting(&self) -> Vec<(u64, i32)> { #[cfg(windows)] self.sys.look(); let l: Vec<_> = self.l.lock().unwrap().iter().map(|w| (w.0, w.1)).collect(); for w in &l { self.sys.size(w.0, w.1, 300); } self.sys.done(); l }
     /// It is a page's from now on, this big.
     pub fn claim(&self, win: u64, w: i32, h: i32) { self.l.lock().unwrap().retain(|x| x.0 != win); self.size(win, w, h); }
-    /// What was given to the user may have been a page's.
-    pub fn again(&self) { #[cfg(windows)] sys::unfree(); }
+    /// The wrong one was claimed: it waits with the others again, and what was given to the user may have been a page's.
+    pub fn again(&self, old: Option<u64>) { #[cfg(windows)] sys::unfree(); if let Some(w) = old { self.l.lock().unwrap().push((w, wide(), std::time::Instant::now())); } }
     pub fn size(&self, win: u64, w: i32, h: i32) { self.sys.size(win, w.max(1), h.max(1)); self.sys.done(); }
     /// The browser was asked to fill the screen with it, which leaves only the page: so it does, here.
     pub fn full(&self, win: u64, w: i32, h: i32) { self.sys.full(win); self.size(win, w, h); }
