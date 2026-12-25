@@ -16,6 +16,8 @@ strip = "symbols"
 
 [profile.dev]
 opt-level = 1
+strip = false
+debug = 1
 
 # winit 0.30.13 with one change for X11: the keyboard in a window inside ours is still ours (see `TerminalVibe:` in event_processor.rs).
 [patch.crates-io]
@@ -26,3 +28,5 @@ inherits = "release"
 lto = false
 codegen-units = 16
 opt-level = 1
+strip = false
+debug = 1

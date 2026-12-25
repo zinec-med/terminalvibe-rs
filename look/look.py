@@ -39,6 +39,15 @@ def profile(exe, url):
 def crash():
     q = "Get-WinEvent -FilterHashtable @{LogName='Application';ProviderName='Application Error'} -MaxEvents 1 | Format-List Message"
     print(subprocess.run(['powershell', '-NoProfile', '-Command', q], capture_output=True, text=True).stdout[:900])
+def debug(exe):
+    import glob, re
+    d = glob.glob(r'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\cdb.exe'); print('cdb', d)
+    if not d: return
+    try: o = subprocess.run([d[0], '-g', '-G', '-c', '.echo HERE; r; kn 40; lm; q', str(exe)], capture_output=True, text=True, timeout=60, env=dict(os.environ, _NT_SYMBOL_PATH='')).stdout
+    except subprocess.TimeoutExpired as e: print('no crash in cdb', (e.stdout or b'')[-1500:]); return
+    print(o[-7000:]); a = subprocess.run(['where', 'addr2line'], capture_output=True, text=True).stdout.split('\n')[0].strip() or r'C:\mingw64\bin\addr2line.exe'
+    n = re.findall(r'terminalvibe_native\+0x([0-9a-f]+)', o); b = subprocess.run([a.replace('addr2line', 'objdump'), '-p', str(exe)], capture_output=True, text=True).stdout; m = re.search(r'ImageBase\s+([0-9a-f]+)', b); base = int(m[1], 16) if m else 0x140000000
+    for x in n: print(x, subprocess.run([a, '-Cfie', str(exe), hex(base + int(x, 16))], capture_output=True, text=True).stdout.replace('\n', ' | '))
 for r in RUNS:
     exe = B[r['browser']]; print(f"\n===== {r['name']}: {exe} {os.path.exists(exe)}", flush=True)
     profile(exe, r.get('url', 'http://127.0.0.1:8123/page.html'))
@@ -48,6 +57,6 @@ for r in RUNS:
     t = 0
     for at in r.get('shots', [8, 16]): time.sleep(at - t); t = at; shot(f"{r['name']}-{at}")
     e = home.parent / 'native-error.log'; print('exit code', p.poll(), e.read_text(errors='replace')[:1500] if e.exists() else ''); [print('file', f) for f in home.parent.iterdir()]
-    if p.poll() is not None: crash()
+    if p.poll() is not None: crash(); debug(p.args[0])
     for h in ours(p.pid): tree(h)
     subprocess.run(['taskkill', '/T', '/F', '/PID', str(p.pid)], capture_output=True); time.sleep(2); log.seek(0); x = [l[:260].rstrip() for l in log if '[cdp]' not in l]; print('\n'.join(x[:60])); sys.stdout.flush()
