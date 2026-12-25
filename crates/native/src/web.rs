@@ -69,6 +69,8 @@ pub struct Page {
     heard: bool, was: bool,
     /// By when there has to be a picture of it: it is there, but nothing shows yet.
     due: Option<Instant>,
+    /// When to see whether it is really on the screen (see `drawn`).
+    pub check: Option<Instant>, /** It was. */ pub drawn: bool,
     /// When an agent last did something in it.
     steered: Option<Instant>,
     /// The zoom a narrow pane gave it, whether the user picked one, and when the pane's size changed last.
@@ -81,6 +83,7 @@ impl Page {
     /// How wide it is shown, in points.
     fn wide(&self) -> f64 { self.size.0 as f64 / f32::from_bits(self.size.2).max(0.1) as f64 }
     pub fn focused(&self) -> bool { self.focus }
+    pub fn extent(&self) -> (i32, i32) { (self.size.0, self.size.1) }
     /// Whether the toolbar tells the zoom: not one that only fits the page into its pane.
     pub fn zoomed(&self) -> bool { self.level.abs() > 0.001 && (self.hand || (self.level - self.fit).abs() > 0.02) }
 }
@@ -89,6 +92,8 @@ struct Engine { child: Child, line: Box<dyn Write + Send> }
 pub struct Web { /** The page whose own menu is open. */ pub own_menu: Option<String>, /** This window, by the number other programs know it by (0: none), and where it is on the screen (on X11 the engine finds that out itself). */ pub host: u64, pub spot: (i32, i32), engine: Option<Engine>, /** Places for pages that have a window of their own. */ pub slots: crate::slot::Slots, given: u64, pub pages: HashMap<String, Page>, idle: Option<Instant>,
     /// The user's own browser to draw pages with, if one was chosen. Whether such a one is in use: it has a clipboard of its own.
     pub browser: String, pub alien: bool, /** Its windows can't be had here: it sends pictures. */ pictures: bool, /** It has answered since it was started, and how often it stopped before that. */ here: bool, stage: u32, since: Option<Instant>,
+    /// How it is made to draw (see `drawn`), and whether it was asked already what that takes. `proven`: a page of it was seen on the screen since it was started. `nudged`: its window was set up once more, for it wasn't.
+    way: u32, known: bool, pub proven: bool, pub nudged: bool, pub looks: u32,
     /// The pages on the screen. Whether the one with the live parts of chats draws too.
     seen: Vec<String>, pub keep: bool,
     /// Pages an agent uses, for how long yet: they go on being drawn, seen or not.
@@ -174,7 +179,7 @@ impl Web {
         if own.as_ref().is_some_and(|w| !cages(w)) && self.browser.is_empty() { if crate::driver::browsers().is_empty() { return Err("This system doesn't let the built-in browser engine use its sandbox. Install Chrome, Chromium, Edge or Brave, or the .deb package of TerminalVibe, or start it with --no-sandbox".into()); } own = None; }
         let other = if !self.browser.is_empty() { Some(std::path::PathBuf::from(&self.browser)) } else if own.is_none() { Some(crate::driver::browsers().into_iter().next().ok_or("Web pages need terminalvibe-web and its files next to this program, or a browser like Chrome, Chromium, Edge or Brave on this computer")?.1) } else { None };
         self.alien = other.is_some();
-        if let Some(exe) = other { self.here = false; self.since = Some(Instant::now()); let (child, line) = crate::driver::start(&exe, k, turn, self.takes_windows(), self.stage).map_err(|e| format!("{} could not start: {e}", exe.display()))?; self.engine = Some(Engine { child, line }); return Ok(()); }
+        if let Some(exe) = other { if !std::mem::replace(&mut self.known, true) && self.way == 0 { self.way = crate::driver::draws(&exe); if self.way == crate::drawn::PICTURES { self.pictures = true; } } (self.proven, self.nudged, self.looks) = (false, self.way > 0, 0); self.here = false; self.since = Some(Instant::now()); let (child, line) = crate::driver::start(&exe, k, turn, self.takes_windows(), self.stage, self.way).map_err(|e| format!("{} could not start: {e}", exe.display()))?; self.engine = Some(Engine { child, line }); return Ok(()); }
         let exe = own.unwrap();
         let mut c = tv_core::sys::command(exe);
         // Pages are copied from the main memory: drawing them there is lighter than fetching them from a graphics card, unless that is wanted.
@@ -203,7 +208,7 @@ impl Web {
         let p = self.pages.entry(id.into()).or_insert_with(|| Page { zoom: 100, url: url.into(), bar: Field { text: if is_blank(url) { String::new() } else { url.into() }, ..Default::default() }, ..Default::default() });
         if !p.live {
             if is_blank(&p.url) || p.failed.is_some() { return Ok(()); }
-            (p.live, p.shown, p.size, p.focus, p.heard) = (true, true, size, false, false);
+            (p.live, p.shown, p.size, p.focus, p.heard, p.drawn) = (true, true, size, false, false, false);
             let url = p.url.clone(); if id != crate::blocks::PAGE { if std::mem::replace(&mut p.was, true) { crate::hands::fresh(id, &url); } crate::hands::number_for(id, &url); }
             if let Err(e) = self.start(k) { let p = self.pages.get_mut(id).unwrap(); (p.live, p.failed) = (false, Some(Fault::Engine(e.clone()))); return Err(e); }
             let win = self.slot(id, w, h); let mute = self.pages.get_mut(id).is_some_and(|p| { p.sound = false; p.mute }); self.say(id, "open", json!({ "url": url, "w": w, "h": h, "k": k, "win": win })); if mute { self.say(id, "mute", json!({ "on": true })); }
@@ -219,6 +224,21 @@ impl Web {
     fn takes_windows(&self) -> bool { !self.pictures && self.slots.on() }
     /// One didn't: from now on it has none, and sends pictures.
     pub fn windowless(&mut self) { if self.alien && !std::mem::replace(&mut self.pictures, true) { eprintln!("[web] the browser's window was not found: it sends pictures from now on"); self.other(self.browser.clone()); } }
+    pub fn check(&mut self, id: &str, at: Option<Instant>) { if let Some(p) = self.pages.get_mut(id) { p.check = at; } }
+    /// What the screen shows where that page is: its color, if it is all one. None: that can't be told now.
+    pub fn blank(&self, id: &str) -> Option<Option<u32>> {
+        // To try this out: `TERMINALVIBE_WEB_BLANK=2` acts as if nothing showed until the second other way, `9` until the window was set up once more.
+        static ACT: std::sync::LazyLock<u32> = std::sync::LazyLock::new(|| std::env::var("TERMINALVIBE_WEB_BLANK").ok().and_then(|n| n.parse().ok()).unwrap_or(0)); if if *ACT == 9 { !self.nudged } else { self.way < *ACT } { return Some(Some(0)); }
+        self.slots.grab(id).map(|g| crate::drawn::flat(crate::drawn::upper(&g.2, g.0, g.1), 0))
+    }
+    /// It draws: nothing to look after any more.
+    pub fn drawn(&mut self, id: &str) { if let Some(p) = self.pages.get_mut(id) { (p.check, p.drawn) = (None, true); } if std::mem::replace(&mut self.proven, true) { return; } if self.way > 0 { eprintln!("[web] the browser draws in its window now, by way {}", self.way); if let Some(e) = self.exe() { crate::driver::drew(&e, if self.way == crate::drawn::FRESH { 0 } else { self.way }); } } }
+    fn exe(&self) -> Option<std::path::PathBuf> { if self.browser.is_empty() { crate::driver::browsers().into_iter().next().map(|b| b.1) } else { Some((&self.browser).into()) } }
+    /// It doesn't: the browser starts in the next way.
+    pub fn otherwise(&mut self) {
+        self.way += 1; if self.way == crate::drawn::PLAIN && !cfg!(windows) { self.way += 1; } eprintln!("[web] the browser's window shows nothing: way {} now", self.way);
+        if self.way >= crate::drawn::PICTURES { if let Some(e) = self.exe() { crate::driver::drew(&e, crate::drawn::PICTURES); } self.pictures = true; } self.other(self.browser.clone());
+    }
     /// Whether the keyboard goes to the page's own window. (A browser of the user's would take shortcuts of ours for its own: it is told of keys by us.)
     pub fn typed(&self, id: &str) -> bool { !self.alien && self.page(id).is_some_and(|p| p.direct) }
     /// Its own windows are here, and the user's browser in them.
@@ -272,7 +292,7 @@ impl Web {
         let on = l.iter().any(|id| self.pages.get(id).is_some_and(|p| !p.mute)); for id in l { if let Some(p) = self.pages.get_mut(id) { p.mute = on; if p.live { self.say(id, "mute", json!({ "on": on })); } } }
     }
     /// A page has arrived: with the graphics card there is a picture of it soon, or the card doesn't do.
-    pub fn arrived(&mut self, id: &str) { if engine_gpu() && std::env::var_os("TERMINALVIBE_WEB_GPU").is_none() { if let Some(p) = self.pages.get_mut(id).filter(|p| p.live && p.shown && !p.direct && p.pic.is_none() && p.due.is_none()) { p.due = Some(Instant::now() + Duration::from_secs(4)); } } }
+    pub fn arrived(&mut self, id: &str) { if self.guest(id) && !self.page(id).is_some_and(|p| p.drawn) { self.check(id, Some(Instant::now() + Duration::from_millis(600))); } if engine_gpu() && std::env::var_os("TERMINALVIBE_WEB_GPU").is_none() { if let Some(p) = self.pages.get_mut(id).filter(|p| p.live && p.shown && !p.direct && p.pic.is_none() && p.due.is_none()) { p.due = Some(Instant::now() + Duration::from_secs(4)); } } }
     /// None came: the engine starts again without the card. True when that was so.
     pub fn without_card(&mut self) -> bool {
         let now = Instant::now(); let mut late = false; for p in self.pages.values_mut() { if p.pic.is_some() || p.direct || !p.live || !p.shown { p.due = None; } else if p.due.is_some_and(|t| t <= now) { p.due = None; late = true; } }
@@ -298,7 +318,7 @@ impl Web {
             eprintln!("[web] the browser stopped{}. {why}", if self.here { "" } else { " before it said anything" });
             // It is tried again in other ways: with less asked of it, then with an empty profile, then without windows.
             if soon && self.stage < 3 { self.stage += 1; if self.stage == 3 { self.pictures = true; } for p in self.pages.values_mut() { (p.live, p.pic, p.loading, p.picking, p.shown, p.failed) = (false, None, false, false, false, None); } return true; }
-            if soon { self.stage = 0; self.pictures = false; }
+            if soon { self.stage = 0; self.pictures = self.way == crate::drawn::PICTURES; }
         }
         for p in self.pages.values_mut().filter(|p| p.live) { (p.live, p.pic, p.loading, p.picking) = (false, None, false, false); p.failed = Some(Fault::Engine(if !self.alien { "The browser engine stopped.".into() } else if self.here && self.since.is_some_and(|t| t.elapsed() >= Duration::from_secs(6)) { format!("The browser stopped. {why}") } else { format!("The browser stops as soon as it is started. Is it one based on Chromium? {why}") })); }
         true
@@ -319,8 +339,8 @@ impl Web {
     pub fn put(&mut self, id: &str, c: Picture) { if let Some(p) = self.pages.get_mut(id) { p.news = vec![Rect::new(0, 0, c.w, c.h)]; p.pic = Some(c); } }
     /// Another engine from now on: the pages load again in it, once they are seen.
     pub fn other(&mut self, browser: String) {
-        if browser != self.browser { self.stage = 0; self.pictures = false; } self.browser = browser; if self.engine.is_none() { return; } crate::driver::TURN.fetch_add(1, SeqCst); self.end(); self.slots.over(); crate::hands::unanswered(None); self.pages.retain(|id, _| !id.ends_with("#tools"));
-        for p in self.pages.values_mut() { (p.live, p.pic, p.loading, p.picking, p.shown, p.failed) = (false, None, false, false, false, None); }
+        if browser != self.browser { self.stage = 0; self.pictures = false; (self.way, self.known) = (0, false); } self.browser = browser; if self.engine.is_none() { return; } crate::driver::TURN.fetch_add(1, SeqCst); self.end(); self.slots.over(); crate::hands::unanswered(None); self.pages.retain(|id, _| !id.ends_with("#tools"));
+        for p in self.pages.values_mut() { (p.live, p.pic, p.loading, p.picking, p.shown, p.failed) = (false, None, false, false, false, None); p.check = None; }
     }
     pub fn picture(&mut self, id: &str, v: &Value) {
         let Some(e) = &self.engine else { return };

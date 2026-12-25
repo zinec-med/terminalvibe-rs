@@ -20,7 +20,7 @@ impl Slots {
     pub fn spare(&mut self) -> u64 { if self.spare == 0 { self.spare = self.sys.as_ref().and_then(|s| s.make(800, 600, false)).unwrap_or(0); } self.spare }
     /// The engine used the one that waited, for this page.
     pub fn took(&mut self, id: &str, win: u64) -> bool { if win == 0 || win != self.spare { return false; } self.spare = 0; self.l.insert(id.into(), Slot { win, ..Default::default() }); true }
-    pub fn child(&mut self, id: &str, child: u64) { let Some(sys) = &self.sys else { return }; if let Some(s) = self.l.get_mut(id) { s.child = Some(child); if s.guest { sys.adopt(child, s.win); } if s.size.0 > 0 { sys.size(child, s.size); } if !s.shown { sys.awake(child, false, s.guest); } } }
+    pub fn child(&mut self, id: &str, child: u64) { let Some(sys) = &self.sys else { return }; if let Some(s) = self.l.get_mut(id) { if let Some(o) = s.child.filter(|o| *o != child && s.guest) { sys.leave(o); } s.child = Some(child); if s.guest { sys.adopt(child, s.win); } if s.size.0 > 0 { sys.size(child, s.size); } if !s.shown { sys.awake(child, false, s.guest); } else if s.guest { sys.awake(child, true, true); #[cfg(windows)] sys.anew(child, None); } } }
     /// How big the page is. (Its place may be smaller for a while, as when a sidebar slides.)
     pub fn size(&mut self, id: &str, size: (i32, i32)) { let Some(sys) = &self.sys else { return }; if let Some(s) = self.l.get_mut(id).filter(|s| s.size != size) { s.size = size; if let Some(c) = s.child { sys.size(c, size); } } }
     /// Where it is now, and what of it isn't its own. `deaf`: the mouse there is ours.
@@ -45,6 +45,8 @@ impl Slots {
     pub fn whose(&self, win: u64) -> Option<String> { self.l.iter().find(|s| s.1.win == win).map(|s| s.0.clone()) }
     /// Whose window has the keyboard.
     pub fn typing(&self) -> Option<String> { let sys = self.sys.as_ref()?; let l = sys.typing(); self.l.iter().find(|(_, s)| l.contains(&s.win)).map(|s| s.0.clone()) }
+    /// Whether what the screen shows there is this window's, as far as can be told.
+    pub fn bare(&self, id: &str) -> bool { #[cfg(windows)] { self.sys.as_ref().zip(self.l.get(id)).is_some_and(|(sys, s)| s.shown && sys.bare(s.win, s.at.w, s.at.h)) } #[cfg(not(windows))] { let _ = id; self.here() } }
     /// Whether it is in this window at all.
     pub fn here(&self) -> bool { self.sys.as_ref().is_some_and(|s| s.here()) }
     /// The keyboard is this window's again.
@@ -190,6 +192,11 @@ mod sys {
         }
         pub fn typing(&self) -> Vec<u64> { let mut l = vec![]; unsafe { let mut i = GUITHREADINFO { cbSize: std::mem::size_of::<GUITHREADINFO>() as u32, ..std::mem::zeroed() }; if GetGUIThreadInfo(0, &mut i) == 0 { return l; } let mut w = i.hwndFocus; for _ in 0..12 { if w.is_null() || w as isize == self.host { break; } l.push(w as isize as u64); w = GetParent(w); } } l }
         pub fn here(&self) -> bool { unsafe { GetForegroundWindow() as isize == self.host } }
+        /// (Which window is in front says little: one of another program inside this one may count as that, or none does.)
+        pub fn bare(&self, win: u64, w: i32, y: i32) -> bool {
+            let mut at = POINT { x: 0, y: 0 }; if unsafe { ClientToScreen(h(win), &mut at) } == 0 { return false; }
+            [(1, 1), (3, 1), (2, 2), (1, 3), (3, 3)].iter().all(|p| unsafe { let o = WindowFromPoint(POINT { x: at.x + w * p.0 / 4, y: at.y + y * p.1 / 4 }); !o.is_null() && GetAncestor(o, GA_ROOT) as isize == self.host })
+        }
         pub fn take_keys(&self) { unsafe { SetFocus(self.host as HWND); } }
         pub fn done(&self) {}
     }

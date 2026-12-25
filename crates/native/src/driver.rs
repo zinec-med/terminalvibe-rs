@@ -115,11 +115,20 @@ fn ready(dir: &Path) {
     }
     for n in ["Sessions", "Sessions_Encrypted"] { let _ = std::fs::remove_dir_all(dir.join("Default").join(n)); }
 }
+/// What it takes to have this browser draw in its window (see `drawn`), as found out before: for this version of it.
+pub fn draws(exe: &Path) -> u32 { let t = std::fs::read_to_string(profile(exe).with_extension("draws")).unwrap_or_default(); t.split_once(' ').filter(|t| t.0 == build(exe)).and_then(|t| t.1.trim().parse().ok()).unwrap_or(0) }
+pub fn drew(exe: &Path, way: u32) { let f = profile(exe).with_extension("draws"); if way == 0 { let _ = std::fs::remove_file(f); } else { let _ = std::fs::write(f, format!("{} {way}", build(exe))); } }
+/// Another one is there after each update.
+fn build(exe: &Path) -> String { std::fs::metadata(real(exe)).ok().map_or(String::new(), |m| format!("{}-{}", m.len(), m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |t| t.as_secs()))) }
+/// What it keeps only to draw and load faster: it makes that anew. (Damaged, it leaves pages blank: https://github.com/brave/brave-browser/issues/62762)
+fn undraw(dir: &Path) {
+    for n in ["Cache", "Code Cache", "GPUCache", "DawnGraphiteCache", "DawnWebGPUCache"] { let _ = std::fs::remove_dir_all(dir.join("Default").join(n)); } for n in ["GPUPersistentCache", "GraphiteDawnCache", "GrShaderCache", "ShaderCache"] { let _ = std::fs::remove_dir_all(dir.join(n)); }
+}
 /// Start it. `k`: the window's scale.
 /// `own`: its windows are to be in ours. `stage`: how often it has stopped before it said anything. The second time it gets only what it can't do without, from the third on an empty profile too.
-pub fn start(exe: &Path, k: f32, turn: u32, own_windows: bool, stage: u32) -> std::io::Result<(Child, Box<dyn Write + Send>)> {
+pub fn start(exe: &Path, k: f32, turn: u32, own_windows: bool, stage: u32, way: u32) -> std::io::Result<(Child, Box<dyn Write + Send>)> {
     let (theirs, to) = std::io::pipe()?; let (mut from, out) = std::io::pipe()?;
-    let mut c = tv_core::sys::command(real(exe)); let (dir, fresh) = anew(&profile(exe), stage); let (dir, lock) = own(dir)?; ready(&dir); WORDS.lock().unwrap().clear();
+    let mut c = tv_core::sys::command(real(exe)); let (dir, fresh) = anew(&profile(exe), stage); let (dir, lock) = own(dir)?; ready(&dir); if way == crate::drawn::FRESH { undraw(&dir); } WORDS.lock().unwrap().clear();
     #[cfg(unix)] unsafe {
         use std::os::{fd::AsRawFd, unix::process::CommandExt}; let (a, b) = (theirs.as_raw_fd(), out.as_raw_fd());
         c.pre_exec(move || { let (a, b) = (libc::fcntl(a, libc::F_DUPFD_CLOEXEC, 10), libc::fcntl(b, libc::F_DUPFD_CLOEXEC, 10)); if a < 0 || b < 0 || libc::dup2(a, 3) < 0 || libc::dup2(b, 4) < 0 { return Err(std::io::Error::last_os_error()); } Ok(()) });
@@ -133,6 +142,7 @@ pub fn start(exe: &Path, k: f32, turn: u32, own_windows: bool, stage: u32) -> st
     c.args(["--remote-debugging-pipe", "--no-first-run", "--no-default-browser-check", "--no-startup-window", "--disable-backgrounding-occluded-windows", "--hide-crash-restore-bubble"]);
     // On Windows some start themselves once more, and lose the line to us: as somebody else when this program is run by an administrator, or (Edge) to be rid of a compatibility mode.
     if cfg!(windows) { c.args(["--do-not-de-elevate", "--edge-skip-compat-layer-relaunch"]); }
+    if way == crate::drawn::PLAIN { c.arg("--disable-direct-composition"); }
     if stage > 0 { c.arg("--disable-features=BackForwardCache,CalculateNativeWinOcclusion,Translate"); }
     else {
         c.args(["--disable-component-update", "--disable-background-networking", "--disable-sync", "--disable-domain-reliability", "--no-pings", "--disable-extensions", "--disable-features=BackForwardCache,SpareRendererForSitePerProcess,AutofillServerCommunication,AimServerEligibilityEnabled,AimServerRequestOnStartupEnabled,AimEnabled,NetworkTimeServiceQuerying,PreconnectToSearch,OptimizationHints,MediaRouter,Translate,CalculateNativeWinOcclusion,PreloadTopChromeWebUI,InitialWebUI,WebUIReloadButton,WebUIOmniboxPopup",
@@ -163,7 +173,7 @@ pub fn start(exe: &Path, k: f32, turn: u32, own_windows: bool, stage: u32) -> st
         let _ = got.send(In::Over); if TURN.load(SeqCst) == turn { tell(Ev::WebOver(pid)); }
     });
     let (pics, frames) = channel(); { let back = tx.clone(); std::thread::spawn(move || draw(frames, back, turn)); }
-    let mut d = Driver { catcher, own: own_windows, taken: HashMap::new(), to: Box::new(to), n: OWN, wait: HashMap::new(), pages: HashMap::new(), lines: HashMap::new(), worlds: HashMap::new(), marks: HashMap::new(), frames: HashMap::new(), k, turn, zooms: HashMap::new(), pics, held: vec![], dir, agent, downloads: HashMap::new(), opened: None, over: false, late: Some(Instant::now() + Duration::from_secs(20)), look: None, fresh };
+    let mut d = Driver { catcher, own: own_windows, taken: HashMap::new(), twice: vec![], to: Box::new(to), n: OWN, wait: HashMap::new(), pages: HashMap::new(), lines: HashMap::new(), worlds: HashMap::new(), marks: HashMap::new(), frames: HashMap::new(), k, turn, zooms: HashMap::new(), pics, held: vec![], dir, agent, downloads: HashMap::new(), opened: None, over: false, late: Some(Instant::now() + Duration::from_secs(20)), look: None, fresh };
     std::thread::spawn(move || { d.run(rx); drop(lock); }); Ok((child, Box::new(Line(tx, vec![]))))
 }
 
@@ -225,11 +235,11 @@ fn pixels(b: &[u8]) -> Option<(i32, i32, Vec<u32>)> {
     /** Pictures of another size than it should have, one after another. */ wrong: u32, calm: Option<Instant>, again: Option<Instant>, exact: Option<u64>, asked: Option<Instant>, exact_at: Option<Instant>, second: Option<String>, url: String, find: u64,
     /// Whose developer tools it shows, or: the session of those that look at it, and who shows them.
     /// Its window, once it is found; until when it is looked for, and when next. `direct`: it is in the app, and draws there by itself.
-    win: Option<u64>, /** Steps of the wheel with Ctrl held, that wait for the page to listen; until when it does. */ turns: Option<Vec<Value>>, turned: Option<Instant>, /** Nobody has seen it for a while then. */ rest: Option<Instant>, direct: bool, hunt: Option<(Instant, Instant)>, /** Where it was opened from. */ from: Option<String>,
+    win: Option<u64>, /** When to see whether that is the right one. */ sure: Option<Instant>, /** Steps of the wheel with Ctrl held, that wait for the page to listen; until when it does. */ turns: Option<Vec<Value>>, turned: Option<Instant>, /** Nobody has seen it for a while then. */ rest: Option<Instant>, direct: bool, hunt: Option<(Instant, Instant)>, /** Where it was opened from. */ from: Option<String>,
     of: Option<String>, watched: bool, tools: Option<(String, String)>, chooser: Option<(String, Value)>, pick: Option<(String, i64)>,
 }
 type Then = Box<dyn FnOnce(&mut Driver, Value) + Send>;
-struct Driver { /** Takes the browser's windows, when they go into ours, and which page each is of, by the browser's numbers for them. */ catcher: Option<crate::embed::Catcher>, own: bool, taken: HashMap<i64, String>, to: Box<dyn Write + Send>, n: u64, wait: HashMap<u64, Then>, pages: HashMap<String, Page>,
+struct Driver { /** Takes the browser's windows, when they go into ours, and which page each is of, by the browser's numbers for them. */ catcher: Option<crate::embed::Catcher>, own: bool, taken: HashMap<i64, String>, /** Pages whose window was looked for a second time. */ twice: Vec<String>, to: Box<dyn Write + Send>, n: u64, wait: HashMap<u64, Then>, pages: HashMap<String, Page>,
     /// Sessions: the page each belongs to, and what it is for.
     lines: HashMap<String, (String, Kind)>, /** Where our script runs: in every frame of each session. */ worlds: HashMap<String, Vec<i64>>, /** The scripts that tell pages an agent is at work. */ marks: HashMap<String, String>, frames: HashMap<String, String>, k: f32, turn: u32, zooms: HashMap<String, f64>, pics: Sender<Frame>, /** What waits until we know who the browser is. */ held: Vec<Value>, dir: PathBuf, agent: Value, downloads: HashMap<String, (String, PathBuf)>, opened: Option<(String, String, Instant)>, over: bool,
     /// When it should have said something.
@@ -265,7 +275,7 @@ impl Driver {
         let dir = Some(tv_core::util::home().join("Downloads")).filter(|d| d.is_dir()).unwrap_or(tv_core::util::home());
         self.go("", "Browser.setDownloadBehavior", json!({ "behavior": "allowAndName", "downloadPath": dir, "eventsEnabled": true }));
         loop {
-            let next = self.pages.values().flat_map(|p| [p.calm, p.again, p.hunt.map(|h| h.1), p.rest]).flatten().chain(self.late).chain(self.look).min();
+            let next = self.pages.values().flat_map(|p| [p.calm, p.sure, p.again, p.hunt.map(|h| h.1), p.rest]).flatten().chain(self.late).chain(self.look).min();
             let m = match next { Some(t) => rx.recv_timeout(t.saturating_duration_since(Instant::now())), None => rx.recv().map_err(|_| RecvTimeoutError::Disconnected) };
             match m {
                 Ok(In::Order(v)) => if self.agent.is_null() && v["do"] != "end" { self.held.push(v); } else { self.order(v); } Ok(In::Got(b)) => if let Ok(v) = serde_json::from_slice::<Value>(&b) { self.got(v); }, Ok(In::Ack(l, n)) => self.go(&l, "Page.screencastFrameAck", json!({ "sessionId": n })),
@@ -275,7 +285,9 @@ impl Driver {
             let now = Instant::now(); let l: Vec<String> = self.pages.iter_mut().filter(|p| p.1.hunt.is_some_and(|h| h.1 <= now)).map(|(id, p)| { if let Some(h) = &mut p.hunt { h.1 = now + Duration::from_millis(400); } id.clone() }).collect(); for id in l { self.hunt(&id); }
             // It keeps all it is and does, but not what it only has to be quick on the screen.
             let l: Vec<String> = self.pages.iter_mut().filter_map(|(_, p)| p.rest.take_if(|t| *t <= now).and(p.line.clone())).collect(); for l in l { self.go(&l, "Memory.simulatePressureNotification", json!({ "level": "critical" })); self.go(&l, "HeapProfiler.collectGarbage", json!({})); }
+            /* (Not while a page has no window yet, or maybe the wrong one.) */ if self.look.is_some_and(|t| t <= now) && self.pages.values().any(|p| p.hunt.is_some() || p.sure.is_some()) { self.look = Some(now + Duration::from_millis(200)); }
             if self.look.take_if(|t| *t <= now).is_some() && self.catcher.as_ref().is_some_and(|c| c.others()) { self.look = Some(now + Duration::from_millis(300)); }
+            let l: Vec<String> = self.pages.iter_mut().filter_map(|(id, p)| p.sure.take_if(|t| *t <= now).map(|_| id.clone())).collect(); for id in l { self.sure(&id); }
             let l: Vec<String> = self.pages.iter().filter(|p| p.1.calm.is_some_and(|t| t <= now)).map(|p| p.0.clone()).collect(); for id in l { self.exact(&id); }
             let l: Vec<String> = self.pages.iter_mut().filter_map(|(id, p)| p.again.take_if(|t| *t <= now).map(|_| id.clone())).collect(); for id in l { self.cast(&id); }
         }
@@ -333,14 +345,30 @@ impl Driver {
             if d.taken.get(&n).is_some_and(|o| *o != id && d.pages.contains_key(o)) { let Some(p) = d.pages.get_mut(&id) else { return }; (p.hunt, p.line) = (None, None); let t = std::mem::take(&mut p.frame); let u = p.url.clone(); d.lines.retain(|_, l| l.0 != id); d.go("", "Target.closeTarget", json!({ "targetId": t })); return d.make(&id, &u); }
             if std::env::var_os("TV_WEB_TRACE").is_some() { eprintln!("[hunt] {id} browser window {n} is {wide} wide, {}; waiting: {l:?}", st(&v["result"]["bounds"], "windowState")); }
             let (w, h) = match d.pages.get(&id) { Some(p) => (p.w, p.h), None => return }; let now = Instant::now();
-            let Some(win) = l.iter().find(|w| (w.1 as f64 - wide).abs() <= d.k as f64 + 0.5).map(|w| w.0) .or_else(|| {
+            // To try out what happens then: `TERMINALVIBE_WEB_WRONG=1` takes a window of another page at first.
+            let wrong = std::env::var_os("TERMINALVIBE_WEB_WRONG").is_some() && !d.twice.contains(&id);
+            let Some(win) = l.first().filter(|_| wrong && l.len() > 1).map(|w| w.0).or_else(|| l.iter().find(|w| (w.1 as f64 - wide).abs() <= d.k as f64 + 0.5).map(|w| w.0)).or_else(|| {
                 // It may go on telling a size it once had. If there is only one, and only one page without, those two belong together.
-                let since = d.pages[&id].hunt.map_or(0, |h| 8000u128.saturating_sub(h.0.saturating_duration_since(now).as_millis())); (since > 150 && l.len() == 1 && d.pages.values().filter(|p| p.hunt.is_some()).count() == 1).then(|| l[0].0)
+                let since = d.pages[&id].hunt.map_or(0, |h| 8000u128.saturating_sub(h.0.saturating_duration_since(now).as_millis())); /* On Windows there is an empty window before the one with the page, which may take its time. */ (since > if cfg!(windows) { 5000 } else { 150 } && l.len() == 1 && d.pages.values().filter(|p| p.hunt.is_some()).count() == 1).then(|| l[0].0)
             }) else { if v["result"]["bounds"]["windowState"].as_str().is_some_and(|s| s != "normal") { d.go("", "Browser.setWindowBounds", json!({ "windowId": n, "bounds": { "windowState": "normal" } })); } if let Some(h) = d.pages.get_mut(&id).and_then(|p| p.hunt.as_mut()) { h.1 = now + Duration::from_millis(8); } return };
             d.taken.insert(n, id.clone()); if let Some(c) = &d.catcher { c.claim(win, w, h); } if let Some(p) = d.pages.get_mut(&id) { (p.win, p.hunt) = (Some(win), None); }
-            d.look = Some(now + Duration::from_secs(1));
+            d.look = Some(now + Duration::from_secs(1)); if cfg!(windows) { if let Some(p) = d.pages.get_mut(&id) { p.sure = Some(now + Duration::from_millis(700)); } }
             d.ask("", "Browser.setWindowBounds", json!({ "windowId": n, "bounds": { "windowState": "fullscreen" } }), move |d, _| { let Some((w, h, direct)) = d.pages.get(&id).map(|p| (p.w, p.h, p.direct)) else { return }; if let Some(c) = &d.catcher { c.full(win, w, h); } d.say(&id, json!({ "is": "ready", "win": if direct { json!(win) } else { Value::Null } })); if !direct { d.cast(&id); } });
         });
+    }
+    /// Is the window that was taken for it the right one? Then the browser says it is as big as we made it. If not, it is looked for once more.
+    fn sure(&mut self, id: &str) {
+        let Some((t, w)) = self.pages.get(id).filter(|p| p.win.is_some()).map(|p| (p.frame.clone(), p.w)) else { return }; let id = id.to_owned();
+        self.ask("", "Browser.getWindowForTarget", json!({ "targetId": t }), move |d, v| {
+            let wide = v["result"]["bounds"]["width"].as_f64().unwrap_or(0.0) * d.k as f64; let Some(p) = d.pages.get_mut(&id).filter(|p| p.w == w) else { return }; if wide <= 0.0 || (wide - w as f64).abs() <= 2.0 * d.k as f64 + 1.0 { return; }
+            if d.twice.contains(&id) { return; } d.twice.push(id.clone()); eprintln!("[web] another window than the page's was taken: the page is {wide} wide, not {w}"); let now = Instant::now(); p.win = None; p.hunt = Some((now + Duration::from_secs(8), now)); if let Some(c) = &d.catcher { c.again(); }
+        });
+    }
+    /// Its window shows nothing: out of the full screen and into it again, as if it had just come.
+    fn nudge(&mut self, id: &str) {
+        let (Some(n), Some(win)) = (self.taken.iter().find(|t| t.1 == id).map(|t| *t.0), self.pages.get(id).and_then(|p| p.win)) else { return }; let id = id.to_owned(); let size = move |d: &Driver, id: &str| if let (Some(c), Some((w, h))) = (&d.catcher, d.pages.get(id).map(|p| (p.w, p.h))) { c.size(win, w - 1, h); c.full(win, w, h); };
+        // (On Windows it would come to the front with that, as a program of its own.)
+        if cfg!(windows) { return size(self, &id); } let to = move |s: &str| json!({ "windowId": n, "bounds": { "windowState": s } }); self.ask("", "Browser.setWindowBounds", to("normal"), move |d, _| d.ask("", "Browser.setWindowBounds", to("fullscreen"), move |d, _| size(d, &id)));
     }
     /// What every page, and every frame that has a process of its own, is told at first.
     fn settle(&mut self, l: &str) {
@@ -439,7 +467,7 @@ impl Driver {
         if what == "press" && p.popup && !std::mem::replace(&mut p.here, true) { self.focus(&id); } let Some(p) = self.pages.get_mut(&id) else { return };
         let (r, zoom) = (p.k / self.k, p.zoom.max(0.01)); let (x, y) = (n("x") * r as f64, n("y") * r as f64); let m = v["m"].as_i64().unwrap_or(0); let mods = held(m);
         match &*what {
-            "size" => self.size(&id), "mute" => self.hush(&id, v["on"] == true), "focus" => self.focus(&id), "zoom" => self.zoomed(&id), "go" => self.open(&id, st(&v, "url")), "show" => { if p.shown && !self.own { self.go(&l, "Page.bringToFront", json!({})); } self.cast(&id); }
+            "size" => self.size(&id), "mute" => self.hush(&id, v["on"] == true), "nudge" => self.nudge(&id), "focus" => self.focus(&id), "zoom" => self.zoomed(&id), "go" => self.open(&id, st(&v, "url")), "show" => { if p.shown && !self.own { self.go(&l, "Page.bringToFront", json!({})); } self.cast(&id); }
             "close" => { p.closing = true; let (t, of, tools) = (p.frame.clone(), p.of.clone(), p.tools.take()); if let Some((_, page)) = tools { self.order(json!({ "do": "close", "page": page })); } if let Some(of) = of { if let Some((l, _)) = self.pages.get_mut(&of).and_then(|p| p.tools.take()) { self.lines.remove(&l); self.go("", "Target.detachFromTarget", json!({ "sessionId": l })); } } self.go("", "Target.closeTarget", json!({ "targetId": t })); }
             "back" | "forward" => if let Some(e) = if what == "back" { p.back } else { p.forward } { self.go(&l, "Page.navigateToHistoryEntry", json!({ "entryId": e })); },
             "said" => if let Some(p) = self.pages.get_mut(&id) { if v["n"] == p.said { if let Some(l) = p.says.take() { self.go(&l, "Page.handleJavaScriptDialog", json!({ "accept": v["ok"], "promptText": st(&v, "text") })); } } },
