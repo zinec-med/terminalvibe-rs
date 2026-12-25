@@ -1,0 +1,32 @@
+# GitHub drops a job when it has no free machine for it within 15 minutes, which happens with its Macs. Nothing was tried then, so it is
+# asked for again. What really failed stays failed.
+name: Try again without a machine
+on:
+  workflow_run:
+    workflows: ["Build and release"]
+    types: [completed]
+permissions:
+  actions: write
+  checks: read
+jobs:
+  again:
+    if: github.event.workflow_run.conclusion != 'success' && github.event.workflow_run.run_attempt < 8 && github.event.workflow_run.head_repository.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      RUN: ${{ github.event.workflow_run.id }}
+      FLOW: ${{ github.event.workflow_run.workflow_id }}
+      BRANCH: ${{ github.event.workflow_run.head_branch }}
+    steps:
+      - run: |
+          # A newer run of the branch replaces this one; starting this again would stop that.
+          newest=$(gh api --method GET "repos/$GH_REPO/actions/workflows/$FLOW/runs" -f branch="$BRANCH" -f per_page=1 --jq '.workflow_runs[0].id')
+          [ "$newest" = "$RUN" ] || { echo "There is a newer run"; exit 0; }
+          none=0
+          for job in $(gh api "repos/$GH_REPO/actions/runs/$RUN/jobs" --paginate --jq '.jobs[] | select(.conclusion == "failure" or .conclusion == "cancelled") | .id'); do
+            if gh api "repos/$GH_REPO/check-runs/$job/annotations" --jq '.[].message' | grep -q "was not acquired by Runner"; then none=1; else echo "Job $job failed by itself"; exit 0; fi
+          done
+          [ "$none" = 1 ] || exit 0
+          gh api -X POST "repos/$GH_REPO/actions/runs/$RUN/rerun-failed-jobs" && echo "Asked again"
