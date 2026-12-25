@@ -392,7 +392,8 @@ impl App {
             "tab" if !live => { let (new, url) = (word("new"), word("url")); self.web.adopt(&new, &url, v["win"].as_u64().unwrap_or(0), v["own"] == true); if self.extras.contains_key(&id) { return self.web_page(&id, &url, Some(&new), v["behind"] == true); } let g = self.model.now().and_then(|w| w.groups().into_iter().find(|g| g.tabs.iter().any(|t| t.id == id)).map(|g| g.id.clone())); return self.new_web(g.as_deref(), &url, Some((&new, v["behind"] == true))); }
             "ready" => { if let Some(w) = v["win"].as_u64() { self.web.slots.child(&id, w); self.all = true; } return; }
             // (On X11 it says so before it has the keyboard: there a click is heard of in another way, see `slot`.)
-            "windowless" => { self.web.windowless(); self.docks.clear(); self.all = true; return; }
+            "here" => return self.web.answered(),
+            "windowless" => { self.web.windowless(); return self.engine_over(); }
             "focused" => return if cfg!(windows) { self.page_takes(&id) }, "hotkey" => return self.page_hot(v),
             "closed" => {
                 self.web.slots.close(&id);
@@ -457,10 +458,12 @@ impl App {
         }
         self.open_items(Menu::new((at.x + n("x"), at.y + n("y") + self.z(2.0)), l));
     }
+    /// The engine stopped by itself: its pages say so, or are opened again.
+    pub fn engine_over(&mut self) { self.docks.clear(); self.all = true; self.layout(); }
     /// Which browser draws the pages, as the settings have it.
     pub fn web_engine(&mut self) {
         let v = crate::settings::value(self, "browserEngine"); let v = v.as_str().unwrap_or("").to_owned(); let to = if v == "custom" { crate::settings::value(self, "browserPath").as_str().unwrap_or("").trim().to_owned() } else { v }; let to = if to.is_empty() || std::path::Path::new(&to).is_file() { to } else { String::new() };
-        if to != self.web.browser { self.docks.clear(); self.web.other(to); self.all = true; }
+        if to != self.web.browser { self.web.other(to); self.engine_over(); }
     }
     /// Copying and pasting in pages is this window's own business: on Wayland, and with a browser that has a clipboard of its own.
     fn clips(&self) -> bool { self.wayland || self.web.alien && self.web.pictures() }

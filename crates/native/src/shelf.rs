@@ -196,7 +196,17 @@ impl App {
     fn rename_thread(&mut self, id: &str) { let t = self.thread_title(id); if rows(self).iter().any(|r| r.id == id && r.draft) { return; } let n = t.len(); self.shelf.name = Some((id.into(), Field { text: t, cur: n, all: true, ..Default::default() })); self.shelf.typing = 2; self.caret(); self.all = true; }
     /// Let go over the panes: into the message being written there, as a link with all of its history.
     pub fn thread_dropped(&mut self, id: &str) {
-        let (x, y) = self.pointer(); let Hit::Chat(to, _) = self.at(x, y) else { return }; let key = |a: &App, id: &str| every(a).find(|e| e.0 == id).map(|e| e.2["storeId"].as_str().unwrap_or(id).to_owned()).unwrap_or_default(); let (k, name) = (key(self, id), self.thread_title(id));
+        let (x, y) = self.pointer(); let Hit::Chat(to, _) = self.at(x, y) else { return }; self.cite_thread(id, to);
+    }
+    /// Other threads that were used, the latest first: their ids, titles and folders.
+    pub fn other_threads(&self, id: &str) -> Vec<(String, String, String)> {
+        let own = every(self).find(|e| e.0 == id).map(|e| e.2["storeId"].as_str().unwrap_or(id).to_owned()).unwrap_or_default();
+        let mut l: Vec<(i64, (String, String, String))> = every(self).filter(|(i, _, c, _, _)| *i != id && c["storeId"].as_str().unwrap_or(i) != own && said(c) && c["subagent"].is_null()).map(|(i, n, c, d, _)| (c["updatedAt"].as_i64().or(c["createdAt"].as_i64()).unwrap_or(0), (i.to_owned(), c["title"].as_str().filter(|t| !t.is_empty()).unwrap_or(n).to_owned(), folder(&d)))).collect();
+        l.sort_by_key(|x| std::cmp::Reverse(x.0)); l.into_iter().map(|x| x.1).collect()
+    }
+    /// A thread goes into the message being written in `to`.
+    pub fn cite_thread(&mut self, id: &str, to: String) {
+        let key = |a: &App, id: &str| every(a).find(|e| e.0 == id).map(|e| e.2["storeId"].as_str().unwrap_or(id).to_owned()).unwrap_or_default(); let (k, name) = (key(self, id), self.thread_title(id));
         if k == key(self, &to) { return self.say("That is this thread"); } if self.chats.get(&to).is_some_and(|c| c.files.iter().any(|f| f["thread"] == k.as_str())) { return; } let mut meta = self.thread_meta(id); meta["names"] = crate::models::AGENTS.iter().map(|a| (a.0.to_owned(), json!(a.1))).collect::<serde_json::Map<_, _>>().into();
         std::thread::spawn(move || { let p = tv_core::threads::handoff(&meta).ok().map(|p| p.to_string_lossy().into_owned()); crate::tell(crate::Ev::Chat(to, "thread-ref", json!({ "thread": k, "name": name, "path": p }))); });
     }
