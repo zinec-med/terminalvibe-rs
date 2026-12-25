@@ -156,7 +156,7 @@ pub fn call(ch: &str, raw: &[Box<RawValue>]) -> Res<String> {
         "git:write" => dir(a(0)).map_or_else(nothing, |d| crate::words::write(&d, s(1), s(2), a(3), &env())),
         "git:review" => dir(a(0)).map_or_else(nothing, |d| crate::words::review(&d, s(1), s(2), a(3), s(4), &env())),
         "git:review-stop" => { crate::words::stop(s(0)); null }
-        "git:worktree-add" => dir(a(0)).map_or_else(nothing, |d| git::worktree_add(&d)),
+        "git:worktree-add" => dir(a(0)).map_or_else(nothing, |d| git::worktree_add(&d, "tv/")),
         "git:pull" => dir(a(0)).map_or(null, |d| crate::checks::pull(&d)),
         "git:pull-logs" => dir(a(0)).map_or(null, |d| crate::checks::logs(&d, a(1))),
         "git:pull-merge" => dir(a(0)).map_or(null, |d| crate::checks::merge(&d, a(1))),

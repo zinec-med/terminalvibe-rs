@@ -149,6 +149,8 @@ impl App {
         }
         let mut new = vec![]; let mut add = build(&p["layout"], &mut new); let gid = match (&by, &to) { (Some(b), _) => self.model.of_tab(b).and_then(|w| w.holder(b)).map(|g| g.id.clone()), (None, Some(w)) if as_tab => self.model.ws.iter().find(|x| x.id == *w).and_then(|w| w.focused()).map(|g| g.id.clone()), _ => None };
         if as_tab && gid.is_none() { return no("No target tab group; specify anchorPaneId"); }
+        // A page that a program in a terminal opened: like one that the user opens.
+        if as_tab && q["own"] == true { let u = st(&p["layout"], "url").to_owned(); if let Some(w) = &to { let w = w.clone(); self.go(&w); } self.new_web(gid.as_deref(), &u, None); self.all = true; std::thread::spawn(move || control::result(&json!({ "id": ask, "result": { "ok": true } }))); return Ok(()); }
         // Their screens are there before the window lays them out, so that no shell of its own starts in them.
         for (t, _) in new.iter().filter(|x| !x.0.web()) { term::open(&t.id, term::Size { cols: 80, rows: 24 }, &self.look); }
         let row = q["split"] != "column"; if old && !as_tab && q["compact"].as_bool().unwrap_or(q["sizes"].is_null()) { add.raw_mut().insert("size".into(), json!({ if row { "width" } else { "height" }: "min" })); }

@@ -38,7 +38,7 @@ const TYPE: [Row; 5] = [row("fontFamily", "Font family", "Preset, imported, or c
     row("fontSize", "Font size", "", "", Slide(8.0, 32.0, 1.0)), row("lineHeight", "Line height", "", "", Slide(1.0, 2.0, 0.05))];
 const BITS: [&[Bit]; 9] = [
         &[Bit::Head("Privacy", ""), Bit::Streamer, Bit::Head("Notifications", ""), Bit::Card(&[row("notifyOnCommandFinish", "Notify when a command or agent finishes", "When a command ends or Claude Code / Codex finishes a response in an inactive tab", "", Switch), row("notificationSound", "Notification sound", "Play a chime for agent questions and finish notifications", "", Switch), row("keepAwake", "Keep the computer awake while agents work", "It doesn't go to sleep by itself until they are done. The screen may still turn off", "sleep suspend awake caffeine", Switch)]),
-            Bit::Head("Browser & links", ""), Bit::Card(&[row("terminalLinkTarget", "Open terminal links in", "Where web links from a terminal open on Ctrl+click. Ctrl+Shift+click uses the other option", "", Pick), row("searchEngine", "Search engine", "Used when typing search queries in browser tabs", "", Pick), row("customSearchUrl", "Custom search URL", "Use %s as the search query placeholder", "custom search engine", Line("https://example.com/search?q=%s")),
+            Bit::Head("Browser & links", ""), Bit::Card(&[row("terminalLinkTarget", "Open terminal links in", "Where web links from a terminal open on Ctrl+click. Ctrl+Shift+click uses the other option", "", Pick), row("programPages", "Programs open pages in a tab", "A page that a program in a terminal opens, such as npm start or a login, comes in a tab here instead of your browser. For terminals opened from now on", "BROWSER xdg-open links dev server", Switch), row("searchEngine", "Search engine", "Used when typing search queries in browser tabs", "", Pick), row("customSearchUrl", "Custom search URL", "Use %s as the search query placeholder", "custom search engine", Line("https://example.com/search?q=%s")),
             row("browserEngine", "Browser engine", "What draws web pages in tabs: the built-in engine, or a Chromium browser you have, hidden and with its own profile", "external browser driver chrome chromium edge brave vivaldi web pages", Pick), row("browserPath", "Browser program", "The program file of a browser based on Chromium", "external browser path", Line(if cfg!(windows) { r"C:\\Program Files\\…\\chrome.exe" } else { "/usr/bin/chromium" }))])],
         &[Bit::Head("Color scheme", "dark mode light mode system theme"), Bit::Schemes, Bit::Themes, Bit::Head("Interface", ""), Bit::Card(&[row("animationsEnabled", "Animations", "Fade and scale modals, fade menus, and slide drawers. Respects reduced motion; off automatically on low-power machines", "", Switch),
             row("lowMem", "Low-memory mode", "Web pages share processes and keep less in memory. Lowest RAM on weak machines, but one busy page can slow the others. Restart to apply", "", Switch), row("gpu", "GPU acceleration", if cfg!(windows) { "Use the graphics card for the window and for web pages. Can be smoother, but takes more memory. Web pages follow after a restart" } else { "Use the graphics card for web pages. Sites with blurs, animations and video stay smooth; without it they take less memory. Restart to apply" }, "hardware acceleration graphics card gpu smooth scroll performance", Switch),
@@ -48,7 +48,7 @@ const BITS: [&[Bit]; 9] = [
             Bit::Head("Cursor", ""), Bit::Card(&[row("cursorStyle", "Cursor style", "", "", Pick), row("cursorBlink", "Cursor blink", "", "", Switch)]), Bit::Head("SSH hosts", "ssh hosts remote server phone tmux"), Bit::Ssh],
         &[Bit::Head("Keyboard shortcuts", ""), Bit::Keys],
         &[Bit::Head("Sidebar", ""), Bit::Card(&[row("thread.place", "Threads position", "Show threads in their own sidebar (right or left) or under the workspaces", "", Pick), row("thread.layout", "Thread arrangement", "Choose how threads are grouped in the sidebar", "", Pick)]),
-            Bit::Head("New threads", ""), Bit::Card(&[row("thread.harness", "Default agent", "The agent a new thread starts with. It can still be changed in the thread's model picker", "", Pick), row("thread.folder", "Default folder", "Where a new thread's agent works. No project gives each thread its own scratch folder", "", Pick), row("thread.titles", "Title generator", "Writes a short title from a thread's first message. Off keeps the first line", "", Pick)]),
+            Bit::Head("New threads", ""), Bit::Card(&[row("thread.harness", "Default agent", "The agent a new thread starts with. It can still be changed in the thread's model picker", "", Pick), row("thread.folder", "Default folder", "Where a new thread's agent works. No project gives each thread its own scratch folder", "", Pick), row("thread.titles", "Title generator", "Writes a short title from a thread's first message. Off keeps the first line", "", Pick), row("thread.branchPrefix", "Branches of worktrees", "What the name of a new worktree's branch begins with", "worktree branch prefix git", Line("tv/"))]),
             Bit::Head("Side chats", ""), Bit::Card(&[row("thread.sideModel", "Side chat model", "The model a new side chat (/btw) starts with. Another agent than the thread's gets its history to read", "", Pick), row("thread.sideEffort", "Side chat effort", "Reasoning effort for a new side chat. A model without that level uses its default", "", Pick)]),
             Bit::Head("Composer & usage", ""), Bit::Card(&[row("thread.markdown", "Composer markdown", "Renders markdown in the message box as you type. The text sent is unchanged", "", Pick), row("thread.suggest", "Suggest the next prompt", "Claude offers what you may say next in the empty message box; Tab takes it. Each one costs a small request of your plan", "prediction", Switch), row("thread.detail", "Shown of the work", "What stands open above an answer by itself. A click still opens or folds any part", "verbose thinking view mode steps", Pick), row("thread.maxMessages", "Max visible messages", "Initial messages shown per thread. Older messages can be loaded with one click", "", Pick), row("thread.usageDisplay", "Usage display", "Show remaining or consumed quota in usage limits", "", Pick), row("speech", "Dictation language", "Speech-to-text for the composer's mic. Downloaded models run offline, on this device", "voice microphone vosk whisper speech model", Button("Manage models", ""))])],
         &[Bit::Providers],
@@ -61,10 +61,10 @@ pub fn value(a: &App, key: &str) -> Value {
     let v = match key.split_once('.') { Some(("thread", k @ ("place" | "layout"))) => return tv_core::store::get(if k == "place" { "tv-threads-place" } else { "tv-threads-layout" }).map_or(json!(if k == "place" { "right" } else { "status" }), Value::from), Some(("thread", k)) => &a.set["threadSettings"][k], Some((_, k)) => &a.set["streamerSettings"][k], None => &a.set[key] };
     if !v.is_null() { return v.clone(); }
     match key {
-        "thread.detail" => json!("answers"), "thread.suggest" => json!(true),
+        "thread.detail" => json!("answers"), "thread.branchPrefix" => json!("tv/"), "thread.suggest" => json!(true),
         "streamer.emails" | "streamer.usernames" | "notifyOnCommandFinish" | "notificationSound" | "animationsEnabled" | "showWsProcs" | "cursorBlink" => json!(true), "terminalLinkTarget" => json!("tab"), "searchEngine" => json!("google"), "sidebarMode" => json!("normal"), "backgroundMode" => json!("none"),
         "fontFamily" => json!(FONTS[0].1), "fontSize" => json!(14), "lineHeight" => json!(1.2), "scrollback" => json!(10000), "cursorStyle" => json!("block"), "backgroundOpacity" | "chatBackgroundOpacity" => json!(0.85), "theme" => json!("graphite"), "colorScheme" => json!("dark"),
-        "thread.folder" => json!("scratch"), "thread.titles" => json!("agent"), "thread.markdown" => json!("on"), "thread.maxMessages" => json!("20"), "thread.usageDisplay" => json!("consumed"), "gpu" => json!(crate::web::CARD), "streamer.enabled" | "lowMem" | "keepAwake" | "keepTerminals" => json!(false), _ => json!(""),
+        "thread.folder" => json!("scratch"), "thread.titles" => json!("agent"), "thread.markdown" => json!("on"), "thread.maxMessages" => json!("20"), "thread.usageDisplay" => json!("consumed"), "gpu" => json!(crate::web::CARD), "streamer.enabled" | "lowMem" | "keepAwake" | "keepTerminals" | "programPages" => json!(false), _ => json!(""),
     }
 }
 pub fn put(a: &mut App, key: &str, v: Value) {
@@ -78,7 +78,7 @@ pub fn put(a: &mut App, key: &str, v: Value) {
             let on = |k: &str| s["enabled"] == true && s[k] == true; let (e, u) = (on("emails"), on("usernames"));
             a.choose("streamerSettings", s); a.choose("hideEmails", json!(e)); put(a, "thread.usernames", json!(if u { "blur" } else { "show" }));
         }
-        None => { if key == "lowMem" { tv_core::config::set_low_memory(v == true); } a.choose(key, v); if key.starts_with("browser") { a.web_engine(); a.layout(); } }
+        None => { if key == "programPages" { tv_core::opens::set(v == true); } if key == "lowMem" { tv_core::config::set_low_memory(v == true); } a.choose(key, v); if key.starts_with("browser") { a.web_engine(); a.layout(); } }
     }
 }
 fn norm(t: &str) -> String { t.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ") }
@@ -131,7 +131,7 @@ impl Settings {
         l.iter().position(|o| o.0 == v).unwrap_or(if key == "fontFamily" { l.len() - 1 } else { 0 })
     }
     /// Whether a row is there now.
-    fn there(&self, a: &App, key: &str) -> bool { match key { "customSearchUrl" => value(a, "searchEngine") == "custom", "browserPath" => value(a, "browserEngine") == "custom", "ownFont" => { let l = self.options(a, "fontFamily"); self.fields.contains_key("ownFont") || self.chosen(a, "fontFamily") == l.len() - 1 } _ => true } }
+    fn there(&self, a: &App, key: &str) -> bool { match key { "programPages" => cfg!(unix), "customSearchUrl" => value(a, "searchEngine") == "custom", "browserPath" => value(a, "browserEngine") == "custom", "ownFont" => { let l = self.options(a, "fontFamily"); self.fields.contains_key("ownFont") || self.chosen(a, "fontFamily") == l.len() - 1 } _ => true } }
 
     // ── Looking for a setting ──
     fn search(&mut self, a: &App) {
@@ -545,7 +545,7 @@ impl Settings {
     fn agents(&self) -> Vec<(String, String)> { self.prov.on().into_iter().map(|g| (g.id, g.name)).collect() }
     fn typed(&mut self, a: &mut App) {
         let t = self.field(&self.on).to_owned();
-        match self.on.as_str() { "find" => self.search(a), k @ ("defaultTerminalPath" | "customSearchUrl") => put(a, k, json!(t.trim())), "ownFont" if !t.trim().is_empty() => put(a, "fontFamily", json!(t.trim())), _ => self.prov_typed() }
+        match self.on.as_str() { "find" => self.search(a), k @ ("defaultTerminalPath" | "customSearchUrl" | "thread.branchPrefix") => put(a, k, json!(t.trim())), "ownFont" if !t.trim().is_empty() => put(a, "fontFamily", json!(t.trim())), _ => self.prov_typed() }
     }
     /// A key was recorded. Another shortcut that had it gets the old one.
     fn bound(&mut self, a: &mut App, id: &'static str, v: Value) {

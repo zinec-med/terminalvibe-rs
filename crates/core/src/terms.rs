@@ -150,7 +150,7 @@ pub fn start(mut s: Spec, early: bool) -> Res<()> {
 
     if plain { let st = shells::startup(&file, &e); args.extend(st.args); e.extend(st.env); }
     e.extend(secret.into_iter().flatten());
-    e.extend(pane_env(&id));
+    e.extend(pane_env(&id)); if ssh.is_none() { crate::opens::into(&mut e); }
     // WSL hands a variable on to Linux only when this names it.
     if cfg!(windows) { let w = e.get("WSLENV").filter(|w| !w.is_empty()).map_or("TERMINALVIBE_PANE_ID".into(), |w| format!("{w}:TERMINALVIBE_PANE_ID")); e.insert("WSLENV".into(), w); }
     let exe = s.executable.as_ref().map(PathBuf::from).unwrap_or(file);

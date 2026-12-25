@@ -135,7 +135,7 @@ impl App {
         };
         terms::set_scrollback(self.look.scrollback);
         self.fonts.own_fonts(&set["customFonts"]); self.fonts.set_terminal_font(set["fontFamily"].as_str().unwrap_or(""));
-        if let Some(s) = set["defaultShell"].as_str() { terms::set_default_shell(s); }
+        if let Some(s) = set["defaultShell"].as_str() { terms::set_default_shell(s); } tv_core::opens::set(set["programPages"] == true);
         terms::set_notify(set["notifyOnCommandFinish"] != false);
         if set["sidebarMode"] != self.set["sidebarMode"] { self.peek = false; if set["sidebarMode"] == "hidden" { self.side = false; } }
         if set["fontSize"] != self.set["fontSize"] { self.zooms.clear(); }
@@ -1037,7 +1037,7 @@ impl App {
             }
             Act::Beside(h, what) => return self.beside_does(&h, &what, Some(&t)),
             Act::LaneName(b, id) => self.lane_named(&b, &id, &t, colour),
-            Act::Shelf(w, id) if w == "goal" => self.goal_set(&id, &t, vec![]),
+            Act::Shelf(w, id) if w == "goal" => self.goal_set(&id, &t, vec![]), Act::Shelf(w, id) if w == "treesetup" => self.setup_set(&id, &t),
             Act::Shelf(w, id) if w == "snooze-for" => self.snoozed_for(&id, &t), Act::Shelf(_, id) => self.shelf_renamed(&id, &t), Act::NewProject(d) => if !t.is_empty() { std::thread::spawn(move || { let r = crate::chat::api("project:create", &[json!(d), json!(t)]).unwrap_or_default(); crate::tell(Ev::Chat(String::new(), "project", r)); }); },
             Act::SnippetName => return if !t.is_empty() { self.prompt("Command to insert", "", Act::Snippet(t)) },
             Act::Snippet(n) => { if !t.is_empty() { crate::palette::add_snippet(&n, &t); self.palette(crate::palette::Mode::Snippets); } return; }
@@ -1121,7 +1121,7 @@ impl App {
             Hit::Folder(id) | Hit::FolderAdd(id) | Hit::FolderMore(id) => { let pinned = self.model.folder(id).is_some_and(|f| f["pinned"] == true); vec![i(PLUS, "New workspace here", String::new(), Act::NewWs(Some(id.clone()))), sep(i(icon(if pinned { "push-pin-slash" } else { "push-pin" }), if pinned { "Unpin from top" } else { "Pin to top" }, String::new(), Act::Pin(true, id.clone()))), i(PENCIL, "Edit folder", String::new(), Act::RenameFolder(id.clone())), bad(CLOSE, "Delete folder", String::new(), Act::DropFolder(id.clone()))] }
             Hit::Lane(b, l) => self.lane_menu(b, l),
             Hit::Bar(g) | Hit::Plus(g) => vec![i(PLUS, "New terminal", k("newTerminal"), Act::NewTab(g.clone())), i(GLOBE, "New browser tab", k("browserTab"), Act::NewWeb(g.clone(), String::new())), Item { sub: self.agent_items(g), ..Item::new(icon("chats-circle"), "Chat", Act::Agents(g.clone())) }].into_iter().chain(self.shell_items(|s| Act::NewTab(format!("{g}|{s}")))).collect(),
-            Hit::More(g) => vec![i(GLOBE, "New browser tab", k("browserTab"), Act::NewWeb(g.clone(), String::new())), i(icon("chats-circle"), "New chat", String::new(), Act::NewChat(g.clone())), i(SPLIT_H, "Split horizontal", k("splitH"), Act::SplitRight(g.clone())), i(SPLIT_V, "Split vertical", k("splitV"), Act::SplitDown(g.clone())), i(FULL, "Maximize", k("maximizeTab"), Act::Full(g.clone()))],
+            Hit::More(g) => vec![i(GLOBE, "New browser tab", k("browserTab"), Act::NewWeb(g.clone(), String::new())), i(icon("chats-circle"), "New chat", k("newChat"), Act::NewChat(g.clone())), i(SPLIT_H, "Split horizontal", k("splitH"), Act::SplitRight(g.clone())), i(SPLIT_V, "Split vertical", k("splitV"), Act::SplitDown(g.clone())), i(FULL, "Maximize", k("maximizeTab"), Act::Full(g.clone()))],
             Hit::Tab(t) | Hit::TabClose(t) | Hit::Sound(t) | Hit::Term(t) | Hit::Grip(t, _) | Hit::Float(t) | Hit::Dock(t) => {
                 let Some(g) = self.model.now().and_then(|w| w.groups().into_iter().find(|g| g.tabs.iter().any(|x| x.id == *t))) else { return };
                 let ids: Vec<String> = g.tabs.iter().map(|t| t.id.clone()).collect();
