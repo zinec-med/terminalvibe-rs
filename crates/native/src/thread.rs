@@ -226,7 +226,7 @@ impl<'a> Page<'a> {
         if !b.is_empty() || !replies.is_empty() {
             let y = l.y; let room = self.w * 0.85 - 28.0 * k; let cards = replies.iter().map(|q| flow::replied_wide(l.f, q, k)).fold(0f32, f32::max); let mut look = self.look(l, l.t.fg); look.sent = true; let mut n = Lay::new(l.f, l.t, k, l.pics); n.blocks(&b, 0.0, room, look, &format!("m{at}"), &|_| false); let p = n.done();
             // As wide as what it says.
-            let mut wide = 0f32; for o in &p.ops { let e = match o { Op::Text { x, t, weight, size, .. } => x + l.f.line(t.trim_end(), *weight, *size).1, Op::Mono { x, t, size, .. } => x + t.chars().map(flow::cells).sum::<usize>() as f32 * 0.6 * size + 5.0 * k, Op::Round(_, _, c) if *c == crate::blocks::answer(l.t) => 0.0, Op::Round(r, ..) | Op::Pic(r, ..) => (r.x + r.w) as f32, Op::Box(b) => (b.r.x + b.r.w) as f32, _ => 0.0 }; wide = wide.max(e); }
+            let mut wide = wide_of(l.f, l.t, k, &p);
             let mut p = p; let answer = crate::blocks::answer(l.t); if p.ops.iter().any(|o| matches!(o, Op::Round(_, _, c) if *c == answer)) { wide += 9.0 * k; } let wide = wide.max(cards).min(room).ceil(); for o in &mut p.ops { match o { Op::Fill(r, _) if r.h <= 2 => r.w = r.w.min(wide as i32 - r.x), Op::Round(r, _, c) if *c == answer => r.w = wide as i32 - r.x, _ => {} } } let x = self.w - wide - 14.0 * k; let r = Rect::new((x - 14.0 * k) as i32, y as i32, (wide + 28.0 * k).ceil() as i32, p.h + l.z(20.0)); l.p.ops.push(Op::Round(r, 26.0 * k, paper)); l.y = y + 10.0 * k; let at = l.p.ops.len(); for q in &replies { l.replied(q, x, wide); } let high = l.y - y - 10.0 * k; if let Op::Round(b, ..) = &mut l.p.ops[at - 1] { b.h += high as i32; } let r = Rect { h: r.h + high as i32, ..r }; if mark { l.p.ops.push(Op::Frame(r, 26.0 * k, mix(paper, l.t.accent, 0.55))); } let from = (l.p.ops.len(), l.p.text.len()); l.take(p, x as i32); l.p.said.push(flow::Said { ops: (from.0, l.p.ops.len()), text: (from.1, l.p.text.len()), mine: true }); l.y = (r.y + r.h) as f32;
         }
         l.p.asked = (y0 as i32, l.y as i32); let _ = from; let zone = Rect::new(0, y0 as i32, self.w as i32, (l.y - y0 + 28.0 * k) as i32); self.actions(l, zone, false, at, said(text).trim(), None, "");
@@ -396,6 +396,10 @@ impl<'a> Page<'a> {
         let k = l.k; let most = 360.0f32.min(self.v.high as f32 / k * 0.45); let w = self.w - 6.0 * k; let pad = 8.0 * k;
         l.boxed(&format!("{key}|steps"), -pad, self.w + 2.0 * pad, Some(most), false, |l| { let mut n = Lay::new(l.f, l.t, k, l.pics); n.y = 4.0 * k; f(&mut n, w); n.y += 6.0 * k; let p = n.done(); l.take(p, pad as i32); 0.0 }); if let Some(b) = l.last_box() { b.fade = true; b.end = live; }
     }
+}
+/// How wide the words of a message are, and what stands between them.
+pub fn wide_of(f: &mut Fonts, t_: &Theme, k: f32, p: &Part) -> f32 {
+    let mut wide = 0f32; for o in &p.ops { let e = match o { Op::Text { x, t, weight, size, .. } => x + f.line(t.trim_end(), *weight, *size).1, Op::Mono { x, t, size, .. } => x + t.chars().map(flow::cells).sum::<usize>() as f32 * 0.6 * size + 5.0 * k, Op::Round(_, _, c) if *c == crate::blocks::answer(t_) => 0.0, Op::Round(r, ..) | Op::Pic(r, ..) => (r.x + r.w) as f32, Op::Box(b) => (b.r.x + b.r.w) as f32, _ => 0.0 }; wide = wide.max(e); } wide
 }
 /// A file's changes, line by line.
 pub fn diff(l: &mut Lay, patches: &[&str], path: &str, x: f32, w: f32, most: Option<f32>, key: &str) {

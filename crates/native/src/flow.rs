@@ -45,7 +45,7 @@ impl Shown {
         Some(if n < 1024 { format!("{n}B") } else if n < 1 << 20 { format!("{}KB", (n as f64 / 1024.0).round()) } else { format!("{:.1}MB", n as f64 / 1048576.0) })
     }
 }
-#[derive(Default)] pub struct Shown { /** A picture's file, and the copy that the message carries. */ pub same: HashMap<Rc<str>, Rc<str>>, pub heavy: HashMap<Rc<str>, Option<u64>>, pub small: std::cell::RefCell<HashMap<(Rc<str>, i32, i32, bool), Rc<Pic>>>, pub all: HashMap<Rc<str>, Option<Pic>>, pub want: Vec<Rc<str>>, pub sizes: HashMap<Rc<str>, (f32, f32, f32)>, pub live: HashMap<u64, Live>, pub no_live: bool, pub views: HashMap<String, (f32, f32, f32)> }
+#[derive(Default)] pub struct Shown { /** A picture's file, and the copy that the message carries. */ pub same: HashMap<Rc<str>, Rc<str>>, pub heavy: HashMap<Rc<str>, Option<u64>>, pub small: std::cell::RefCell<HashMap<(Rc<str>, i32, i32, bool), Rc<Pic>>>, pub all: HashMap<Rc<str>, Option<Pic>>, pub want: Vec<Rc<str>>, pub sizes: HashMap<Rc<str>, (f32, f32, f32)>, pub live: HashMap<u64, Live>, pub no_live: bool, /** There is no terminal at hand to run code in. */ pub no_run: bool, pub views: HashMap<String, (f32, f32, f32)> }
 /// `w`, `h`: in points; less than nothing: it can't be drawn, and shows as text.
 pub struct Live { pub kind: Kind, pub src: Rc<str>, pub w: i32, pub h: Option<f32> }
 #[derive(Clone, Copy, PartialEq)] pub enum Kind { Ui, Html, Big }
@@ -319,7 +319,7 @@ impl<'a> Lay<'a> {
         self.boxed(key, x + 12.0 * k, w - 24.0 * k, None, false, |l| l.lines(&tones, 0.0, 0.0, 12.0, 20.8, c, false)); self.y += 10.0 * k;
         let r = Rect::new(x as i32, y as i32, w as i32, (self.y - y) as i32); self.p.ops.insert(at, Op::Round(r, 13.0 * k, mix(self.t.bg, self.t.fg, 0.05)));
         let b = Rect::new(r.x + r.w - self.z(30.0), r.y + self.z(6.0), self.z(24.0), self.z(24.0)); self.tool(r, b, "copy", 13.0, "Copy code", Do::Copy(text.into()));
-        if matches!(label, "sh" | "bash" | "zsh" | "shell" | "console" | "shellsession" | "fish" | "powershell" | "ps1" | "pwsh" | "cmd" | "bat") && !text.trim().is_empty() { self.tool(r, Rect { x: b.x - self.z(28.0), ..b }, "play", 13.0, "Run in terminal", Do::Run(text.into())); }
+        if matches!(label, "sh" | "bash" | "zsh" | "shell" | "console" | "shellsession" | "fish" | "powershell" | "ps1" | "pwsh" | "cmd" | "bat") && !text.trim().is_empty() && !self.pics.no_run { self.tool(r, Rect { x: b.x - self.z(28.0), ..b }, "play", 13.0, "Run in terminal", Do::Run(text.into())); }
     }
     /// How wide each column of a table would like to be, and has to be.
     fn columns(&mut self, n: usize, rows: &[Vec<Line>], size: f32) -> (Vec<f32>, Vec<f32>) {
