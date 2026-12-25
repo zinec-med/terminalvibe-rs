@@ -56,7 +56,9 @@ impl Kept {
 }
 /// Servers slow each connection down: where they allow it, the file comes in parts, six at a time. A part that fails is asked for again.
 /// `keep`: what came of a big file stays when the rest doesn't, and the next try goes on from there.
-pub(crate) fn fetch(url: &str, part: &Path, keep: bool, right: &dyn Fn(&Path) -> bool, tell: &(dyn Fn(u64, u64) + Sync)) -> Res<()> {
+pub(crate) fn fetch(url: &str, part: &Path, keep: bool, right: &dyn Fn(&Path) -> bool, tell: &(dyn Fn(u64, u64) + Sync)) -> Res<()> { fetch_until(&STOP, url, part, keep, right, tell) }
+/// The same, for what isn't a speech model: `stop` ends it.
+pub(crate) fn fetch_until(stop: &AtomicBool, url: &str, part: &Path, keep: bool, right: &dyn Fn(&Path) -> bool, tell: &(dyn Fn(u64, u64) + Sync)) -> Res<()> {
     let bad = |r: &Got| format!("Download failed (HTTP {})", r.status().as_u16());
     let io = |e: std::io::Error| e.to_string();
     let probe = get(url, Some((0, 0)))?;
@@ -73,7 +75,7 @@ pub(crate) fn fetch(url: &str, part: &Path, keep: bool, right: &dyn Fn(&Path) ->
     let copy = |r: Got, mut at: u64, total: u64| -> (u64, Option<String>) {
         let (mut b, from, mut r) = (vec![0; 128 << 10], at, r.into_body().into_reader());
         loop {
-            if STOP.load(SeqCst) { return (at - from, Some(STOPPED.into())); }
+            if stop.load(SeqCst) { return (at - from, Some(STOPPED.into())); }
             let n = match r.read(&mut b) { Ok(0) => return (at - from, None), Ok(n) => n, Err(e) => return (at - from, Some(e.to_string())) };
             if let Err(e) = crate::sys::write_all_at(&out, &b[..n], at) { return (at - from, Some(e.to_string())); }
             at += n as u64; tell(got.fetch_add(n as u64, SeqCst) + n as u64, total);
@@ -98,11 +100,11 @@ pub(crate) fn fetch(url: &str, part: &Path, keep: bool, right: &dyn Fn(&Path) ->
                     Err(e.unwrap_or(BROKE.into()))
                 };
                 let mut r = once();
-                for wait in [500, 1500, 4000] { if r.is_ok() || STOP.load(SeqCst) || failed.lock().unwrap().is_some() { break; } std::thread::sleep(Duration::from_millis(wait)); r = once(); }
+                for wait in [500, 1500, 4000] { if r.is_ok() || stop.load(SeqCst) || failed.lock().unwrap().is_some() { break; } std::thread::sleep(Duration::from_millis(wait)); r = once(); }
                 match r { Ok(()) => if let Some(k) = &kept { let _ = k.to.lock().unwrap().write_all(&(i as u32).to_le_bytes()); }, Err(e) => { failed.lock().unwrap().get_or_insert(e); return; } }
             });
         });
-        if let Some(e) = failed.into_inner().unwrap() { return Err(if STOP.load(SeqCst) { STOPPED.into() } else { e }); }
+        if let Some(e) = failed.into_inner().unwrap() { return Err(if stop.load(SeqCst) { STOPPED.into() } else { e }); }
     } else {
         // Parts are refused, so this is all of it; or the file is small: all of it at once.
         let r = if probe.status() == 206 { get(url, None)? } else { probe };

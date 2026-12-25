@@ -23,10 +23,13 @@ const OPEN: &str = "(() => { const open = window.open; window.open = function (u
 const LINK: &str = "(() => { let open; class Line extends EventTarget { constructor() { super(); this.readyState = 0; open = this; setTimeout(() => { this.readyState = 1; this.tell(new Event('open')); }); } tell(e) { this['on' + e.type]?.(e); this.dispatchEvent(e); } send(t) { __tvSend(t); } close() { this.readyState = 3; this.tell(new CloseEvent('close')); } } Object.assign(Line, { CONNECTING: 0, OPEN: 1, CLOSING: 2, CLOSED: 3 }); window.WebSocket = Line; window.__tvGot = t => open?.tell(new MessageEvent('message', { data: t })); })()";
 
 // ── Which browsers there are ──
+static LAST: std::sync::Mutex<Option<(Instant, Vec<(String, PathBuf)>)>> = std::sync::Mutex::new(None);
+/// Another one is there now, or one less.
+pub fn forget() { *LAST.lock().unwrap() = None; }
 /// Their names and programs.
 pub fn browsers() -> Vec<(String, PathBuf)> {
     // The settings ask for each picture they draw: the disk is asked every few seconds.
-    static LAST: std::sync::Mutex<Option<(Instant, Vec<(String, PathBuf)>)>> = std::sync::Mutex::new(None); let mut l = LAST.lock().unwrap(); if let Some((at, l)) = &*l { if at.elapsed() < Duration::from_secs(20) { return l.clone(); } } let new = look(); *l = Some((Instant::now(), new.clone())); new
+    let mut l = LAST.lock().unwrap(); if let Some((at, l)) = &*l { if at.elapsed() < Duration::from_secs(20) { return l.clone(); } } let new = look(); *l = Some((Instant::now(), new.clone())); new
 }
 fn look() -> Vec<(String, PathBuf)> {
     let mut l: Vec<(String, PathBuf)> = vec![];
@@ -42,12 +45,13 @@ fn look() -> Vec<(String, PathBuf)> {
         let env = tv_core::util::env();
         for (name, files) in [("Google Chrome", &["google-chrome-stable", "google-chrome", "google-chrome-beta"][..]), ("Chromium", &["chromium", "chromium-browser"]), ("Brave", &["brave-browser", "brave-browser-stable", "brave"]), ("Microsoft Edge", &["microsoft-edge-stable", "microsoft-edge"]), ("Vivaldi", &["vivaldi-stable", "vivaldi"])] { if let Some(p) = files.iter().find_map(|f| tv_core::util::which(f, &env)) { l.push((name.into(), p)); } }
     }
-    l
+    if let Some(p) = tv_core::engine::exe() { l.insert(0, ("Chromium (downloaded)".into(), p)); } l
 }
 /// Another one, should this one not start.
 pub fn better(exe: &Path) -> Option<(String, PathBuf)> { browsers().into_iter().find(|b| b.1 != exe) }
 /// Where it keeps its pages' data. (A snap may not look into hidden folders.)
 fn profile(exe: &Path) -> PathBuf {
+    if tv_core::engine::is_own(exe) { return tv_core::util::config_dir().join("browsers/downloaded"); }
     let name: String = exe.file_stem().map(|s| s.to_string_lossy().to_lowercase()).unwrap_or_default().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
     let real = std::fs::canonicalize(exe).unwrap_or(exe.into()); let snap = real.starts_with("/snap") || real.ends_with("bin/snap") || std::fs::read(&real).is_ok_and(|b| b.len() < 20_000 && b.windows(9).any(|w| w == b"/snap/bin"));
     if snap { tv_core::util::home().join("snap/chromium/common/terminalvibe") } else { tv_core::util::config_dir().join("browsers").join(name) }
@@ -73,6 +77,7 @@ fn own(dir: PathBuf) -> std::io::Result<(PathBuf, std::fs::File)> {
 /// The number of its version, before it starts.
 fn version(exe: &Path) -> Option<u32> {
     let major = |t: &str| { let (n, rest) = t.split_once('.')?; (rest.split('.').count() == 3 && rest.bytes().all(|b| b.is_ascii_digit() || b == b'.')).then(|| n.parse::<u32>().ok())? };
+    if tv_core::engine::is_own(exe) { return tv_core::engine::version().as_deref().and_then(major); }
     // On Windows it doesn't say: the files of each version are in a folder with its name.
     if cfg!(windows) { return std::fs::read_dir(exe.parent()?).ok()?.flatten().filter(|e| e.path().is_dir()).filter_map(|e| major(&e.file_name().to_string_lossy())).max(); }
     let mut c = tv_core::sys::command(exe).arg("--version").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?; let end = Instant::now() + Duration::from_secs(3);

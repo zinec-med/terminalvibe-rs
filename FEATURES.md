@@ -5,6 +5,7 @@ Agents were tried with stand-ins that speak their protocols, not with real accou
 
 ## Terminals
 
+- **A Chromium of its own for tabs**: a button downloads it (Google's Chrome for Testing, about 200 MB) from a tab that has no browser to show its page, or in Settings > General > Chromium for tabs, where it can be updated and removed too.
 - Type in several terminals at once; layouts (even, main left or top, tiled), spread evenly, swap and rotate panes, resize them with keys
 - Numbers over the panes: press one to go there. Last pane, last tab, reopen the closed tab
 - Alerts when a terminal speaks, falls silent or a command ends

@@ -56,7 +56,7 @@ impl Picture {
 }
 
 /// Why a page isn't there: it could not be reached (where, the engine's word for why), its own process ended, or there is no engine.
-#[derive(Clone, PartialEq, Debug)] pub enum Fault { Reach(String, String), Crash, Engine(String) }
+#[derive(Clone, PartialEq, Debug)] pub enum Fault { Reach(String, String), Crash, Engine(String), /** There is no browser to show pages. */ Absent }
 #[derive(Default)]
 pub struct Page {
     pub bar: Field, pub url: String, pub title: String, pub loading: bool, pub back: bool, pub forward: bool, pub failed: Option<Fault>, /** How often it was tried again by itself, and when it is next. */ pub tries: u8, pub again: Option<Instant>, pub pic: Option<Picture>, pub zoom: i32, pub level: f64, pub cursor: u32, pub found: Option<(i64, i64)>, /** Whether it makes sound, and whether the user muted it. */ pub sound: bool, pub mute: bool,
@@ -111,6 +111,8 @@ pub fn engine_gpu() -> bool { match std::env::var("TERMINALVIBE_WEB_GPU").as_der
 /// The engine that comes with this program, if it is there.
 pub fn built_in() -> Option<std::path::PathBuf> { static LAST: std::sync::Mutex<Option<(Instant, Option<std::path::PathBuf>)>> = std::sync::Mutex::new(None); let mut l = LAST.lock().unwrap(); if let Some((at, p)) = &*l { if at.elapsed() < Duration::from_secs(5) { return p.clone(); } } let new = beside(); *l = Some((Instant::now(), new.clone())); new }
 fn beside() -> Option<std::path::PathBuf> { std::env::current_exe().ok().and_then(|p| Some(p.parent()?.join(concat!("terminalvibe-web", env!("TV_EXE"))))).filter(|p| p.is_file() && (cfg!(target_os = "macos") || p.with_file_name(if cfg!(windows) { "libcef.dll" } else { "libcef.so" }).exists())) }
+/// Whether this system lets a browser that nobody installed lock its pages in.
+pub fn lets_cage() -> bool { cages(std::path::Path::new("/nowhere/at/all")) }
 /// Whether Chromium could lock its pages in: with its helper, or by the kernel's own means where the system lets every program have them (Ubuntu since 23.10 doesn't).
 fn cages(web: &std::path::Path) -> bool {
     #[cfg(not(target_os = "linux"))] { let _ = web; true }
@@ -210,6 +212,7 @@ impl Web {
             if is_blank(&p.url) || p.failed.is_some() { return Ok(()); }
             (p.live, p.shown, p.size, p.focus, p.heard, p.drawn) = (true, true, size, false, false, false);
             let url = p.url.clone(); if id != crate::blocks::PAGE { if std::mem::replace(&mut p.was, true) { crate::hands::fresh(id, &url); } crate::hands::number_for(id, &url); }
+            if self.engine.is_none() && self.browser.is_empty() && self.exe().is_none() && crate::getweb::can() && built_in().is_none_or(|b| !cages(&b)) { let p = self.pages.get_mut(id).unwrap(); (p.live, p.failed) = (false, Some(Fault::Absent)); return if id == crate::blocks::PAGE { Err(String::new()) } else { Ok(()) }; }
             if let Err(e) = self.start(k) { let p = self.pages.get_mut(id).unwrap(); (p.live, p.failed) = (false, Some(Fault::Engine(e.clone()))); return Err(e); }
             let win = self.slot(id, w, h); let mute = self.pages.get_mut(id).is_some_and(|p| { p.sound = false; p.mute }); self.say(id, "open", json!({ "url": url, "w": w, "h": h, "k": k, "win": win })); if mute { self.say(id, "mute", json!({ "on": true })); }
             return Ok(());
@@ -340,7 +343,7 @@ impl Web {
     pub fn put(&mut self, id: &str, c: Picture) { if let Some(p) = self.pages.get_mut(id) { p.news = vec![Rect::new(0, 0, c.w, c.h)]; p.pic = Some(c); } }
     /// Another engine from now on: the pages load again in it, once they are seen.
     pub fn other(&mut self, browser: String) {
-        if browser != self.browser { self.stage = 0; self.pictures = false; (self.way, self.known) = (0, false); } self.browser = browser; if self.engine.is_none() { for p in self.pages.values_mut().filter(|p| matches!(p.failed, Some(Fault::Engine(_)))) { p.failed = None; } return; } crate::driver::TURN.fetch_add(1, SeqCst); self.end(); self.slots.over(); crate::hands::unanswered(None); self.pages.retain(|id, _| !id.ends_with("#tools"));
+        if browser != self.browser { self.stage = 0; self.pictures = false; (self.way, self.known) = (0, false); } self.browser = browser; if self.engine.is_none() { for p in self.pages.values_mut().filter(|p| matches!(p.failed, Some(Fault::Engine(_) | Fault::Absent))) { p.failed = None; } return; } crate::driver::TURN.fetch_add(1, SeqCst); self.end(); self.slots.over(); crate::hands::unanswered(None); self.pages.retain(|id, _| !id.ends_with("#tools"));
         for p in self.pages.values_mut() { (p.live, p.pic, p.loading, p.picking, p.shown, p.failed) = (false, None, false, false, false, None); p.check = None; }
     }
     pub fn picture(&mut self, id: &str, v: &Value) {
