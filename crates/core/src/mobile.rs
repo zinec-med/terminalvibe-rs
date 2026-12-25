@@ -181,6 +181,29 @@ fn route(q: &Request) -> Result<Answer, Fail> {
     let int = |v: &Value| v.as_f64().is_some_and(|n| n.fract() == 0.0);
     match (what, get, post) {
         ("ping", ..) => return Ok(Json(json!({ "ok": true, "name": hostname() }))),
+        // What newer phone apps look for before they offer more than chats and terminals. (Older ones never ask.)
+        ("can", true, _) => return Ok(Json(json!({ "do": REACH, "window": call("w:can", json!([])).unwrap_or(Value::Null) }))),
+        // What the window's own page asks of the backend, for the phone: Git, files, tasks, usage, providers...
+        ("do", _, true) => {
+            let b = body()?; let ch = b["what"].as_str().filter(|c| REACH.contains(c)).ok_or_else(missing)?;
+            let args = b["args"].as_array().into_iter().flatten().map(|a| serde_json::value::to_raw_value(a).map_err(|_| bad("Bad JSON"))).collect::<Result<Vec<_>, _>>()?;
+            let v: Value = crate::api::call(ch, &args).map_err(|e| (500, e)).and_then(|s| serde_json::from_str(&s).map_err(|e| (500, e.to_string())))?;
+            // The window shows some of this, too: it looks again.
+            if CHANGES.contains(&ch) { let _ = host::mobile("w:refresh", json!([ch])); }
+            return Ok(Json(v));
+        }
+        // The window itself: its workspaces, tabs, menus and settings.
+        ("window", _, true) if !id.is_empty() => { let b = body()?; return ok(&format!("w:{id}"), if b["args"].is_array() { b["args"].clone() } else { json!([]) }); }
+        // What the window shows, as pictures of what changed.
+        ("screen", true, _) => {
+            let v = call("w:look", json!([query("viewer"), query("since").parse::<u64>().unwrap_or(0), query("width").parse::<u64>().unwrap_or(0)]))?;
+            return Ok(Answer::File(Reply::new(200, "application/octet-stream", packed(v)).with("Cache-Control", "no-store")));
+        }
+        // A file of this computer, to look at or keep on the phone.
+        ("file", true, _) => {
+            let f = resolve(&query("path")); let m = std::fs::metadata(&f).map_err(|_| missing())?; if !m.is_file() { return Err(bad("Not a file")); } if m.len() > MOST { return Err((413, "This file is too large to send".into())); }
+            return std::fs::read(&f).map(|b| Answer::File(Reply::new(200, f.to_str().and_then(mime).unwrap_or("application/octet-stream"), b).with("Cache-Control", "no-store"))).map_err(|e| (500, e.to_string()));
+        }
         ("project-icon", true, _) => return as_("src", "projectIcon", json!([query("cwd")])),
         ("threads", true, _) if id.is_empty() => return ok("threads", json!([])),
         ("threads", _, true) if id.is_empty() => return as_("id", "create", json!([or_null(&body()?["cwd"])])),
@@ -217,7 +240,7 @@ fn route(q: &Request) -> Result<Answer, Fail> {
                 "respond" => return ok("respond", json!([id, b["answer"]])),
                 "opts" => {
                     let mut o: Map<String, Value> = ["harness", "model", "effort", "access"].iter().filter(|k| b[**k].is_string()).map(|k| ((*k).into(), b[*k].clone())).collect();
-                    if b["fast"].is_boolean() { o.insert("fast".into(), b["fast"].clone()); }
+                    for k in ["fast", "ultra"] { if b[k].is_boolean() { o.insert(k.into(), b[k].clone()); } }
                     return ok("setOpts", json!([id, o]));
                 }
                 "settle" => return ok("settle", json!([id, truthy(&b["on"])])),
@@ -268,6 +291,24 @@ fn route(q: &Request) -> Result<Answer, Fail> {
     }
     Err(missing())
 }
+/// How much of a file goes to the phone at once.
+const MOST: u64 = 100 << 20;
+/// A head as JSON with its length before it, and the pictures it tells of, one after the other.
+fn packed(mut v: Value) -> Vec<u8> {
+    let l: Vec<Vec<u8>> = v["parts"].as_array_mut().into_iter().flatten().map(|p| { let b = p["data"].take().as_str().and_then(unb64).unwrap_or_default(); p.as_object_mut().map(|p| p.remove("data")); p["size"] = json!(b.len()); b }).collect();
+    let head = v.to_string().into_bytes(); let mut out = (head.len() as u32).to_le_bytes().to_vec(); out.extend(head); for b in l { out.extend(b); } out
+}
+/// What a phone may ask of the backend. It has terminals, so it could do all of this anyway; what isn't here is the page's own business.
+const REACH: &[&str] = &[
+    "profiles:list", "profiles:create", "profiles:update", "profiles:delete", "profiles:setDefault", "shell:list", "ssh:hosts", "ssh:save-host", "ssh:remove-host", "ssh:test-host",
+    "fs:path-kind", "fs:list-dir", "fs:rename", "fs:create", "fs:trash", "fs:attachment-preview", "fs:office-preview", "fs:attachment-info", "fs:read-image", "file:save-temp", "file:resolve", "shell:open-external", "shell:show-in-folder", "shell:open-in-vscode", "shell:open-document",
+    "git:branch", "git:status", "git:branches", "git:checkout", "git:snapshot", "git:turn-diff", "git:undo-turn", "git:worktree-add", "git:pull-requests", "github:all-pull-requests", "github:login-start", "github:login-wait", "github:login-cancel", "github:login-open", "project:create", "project:icon", "favicon:get",
+    "servers:list", "servers:kill", "tasks:list", "tasks:end", "skills:list", "skills:set-enabled", "providers:status", "providers:save", "providers:check-updates", "providers:update-agent", "acp-registry:search", "acp-registry:prepare", "acp-registry:login", "acp-registry:icon",
+    "agent-login:start", "agent-login:wait", "agent-login:code", "agent-login:cancel", "agent-login:open", "threads:search", "threads:handoff", "chat:models", "chat:commands", "chat:bg-procs", "chat:bg-stop", "chat:runs", "chat:run-stop", "usage:limits", "usage:stats",
+    "stt:list", "stt:model", "mobile:pairing", "mobile:firewall",
+];
+/// Those after which the window has to look again.
+const CHANGES: &[&str] = &["profiles:create", "profiles:update", "profiles:delete", "profiles:setDefault", "ssh:save-host", "ssh:remove-host", "git:checkout", "git:undo-turn", "git:worktree-add", "skills:set-enabled", "providers:save", "providers:update-agent", "acp-registry:prepare", "github:login-wait", "agent-login:wait"];
 /// %-escapes undone. None: not valid.
 pub fn percent(s: &str) -> Option<String> {
     let (b, mut out, mut i) = (s.as_bytes(), vec![], 0);

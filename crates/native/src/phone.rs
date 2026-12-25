@@ -29,6 +29,7 @@ pub type Back = SyncSender<Res<Then>>;
 fn later(f: impl FnOnce() -> Res<Value> + Send + 'static) -> Res<Then> { Ok(Then::Later(Box::new(f))) }
 /// On the server's thread.
 pub fn call(method: &str, args: Value) -> Res<Value> {
+    if method == "w:look" { return crate::glass::look(&args); }
     if method == "termStream" { return Ok(stream(args[0].as_str().unwrap_or(""), args[1].as_f64().unwrap_or(0.0) as u64)); }
     let mut args = args; if method == "send" { args[2] = pictures(args[0].as_str().unwrap_or(""), &args[2])?; }
     let end = Instant::now() + Duration::from_secs(12);
@@ -231,6 +232,7 @@ impl App {
                 let v = |k: &str| crate::settings::value(self, k); let f = v("fontFamily"); let f = f.as_str().unwrap_or(""); let f = if f.trim().starts_with("'Courier New'") { f.to_owned() } else { f.replace("'Courier New', monospace", "'Cascadia Mono', 'Menlo', 'DejaVu Sans Mono', 'Liberation Mono', monospace") };
                 ok(json!({ "theme": m, "fontFamily": f, "lineHeight": v("lineHeight"), "cursorStyle": match self.look.cursor { CursorShape::Underline => "underline", CursorShape::Beam => "bar", _ => "block" }, "cursorBlink": self.look.blink, "scrollback": self.look.scrollback }))
             }
+            _ if method.starts_with("w:") => self.reach(&method[2..], a),
             _ => Err(format!("window.__tvMobile.{method} is not a function"))
         }
     }

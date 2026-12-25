@@ -47,7 +47,7 @@ pub fn glyph(v: &Value) -> Option<u32> { if v["lucide"].is_string() { v["cp"].as
 
 impl Dialog {
     pub fn line(label: &str, text: &str, act: Act) -> Dialog { Dialog { ready: true, label: label.into(), field: Some(Field { text: text.into(), cur: text.len(), all: !text.is_empty(), ..Default::default() }), ok: "OK", act, ..Default::default() } }
-    fn can(&self) -> bool { !self.need || self.field.as_ref().is_none_or(|f| !f.text.trim().is_empty()) }
+    pub fn can(&self) -> bool { !self.need || self.field.as_ref().is_none_or(|f| !f.text.trim().is_empty()) }
     pub fn said(&self) -> Said { Said { text: self.field.as_ref().map_or(String::new(), |f| f.text.trim().into()), color: self.color.clone(), icon: self.icon.as_ref().map(|i| i.1.clone()) } }
     fn find(&mut self) {
         let Pop::Icons { field, top, list, .. } = &mut self.pop else { return };
@@ -152,7 +152,7 @@ impl App {
         }
     }
     /// A theme of the user's: checked, and kept with the app's settings under a name that is free.
-    fn import_theme(&mut self, p: &std::path::Path) -> Result<String, String> {
+    pub fn import_theme(&mut self, p: &std::path::Path) -> Result<String, String> {
         let v: Value = std::fs::read(p).ok().and_then(|b| serde_json::from_slice(&b).ok()).ok_or("This file isn't a theme: it has to be JSON")?;
         let colour = |v: &Value| v.as_str().is_some_and(|s| s.strip_prefix('#').is_some_and(|h| matches!(h.len(), 6 | 8) && h.bytes().all(|c| c.is_ascii_hexdigit())));
         if !colour(&v["bg"]) || !colour(&v["fg"]) || !v["palette"].as_array().is_some_and(|l| l.len() == 16 && l.iter().all(colour)) { return Err("Use a theme JSON with bg, fg, and 16 palette colors in hex format (#RRGGBB).".into()); }
@@ -170,7 +170,7 @@ impl App {
         self.choose("theme", json!(name)); Ok(format!("“{name}” imported and selected."))
     }
     /// A font of the user's: it stays in the saved state, as the original keeps it.
-    fn import_font(&mut self, p: &std::path::Path) -> Result<(), String> {
+    pub fn import_font(&mut self, p: &std::path::Path) -> Result<(), String> {
         let ext = p.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default(); let format = match ext.as_str() { "ttf" => "truetype", "otf" => "opentype", "woff" => "woff", "woff2" => "woff2", _ => return Err("Fonts are TTF, OTF, WOFF or WOFF2 files".into()) };
         let b = std::fs::read(p).map_err(|e| e.to_string())?; if crate::font::plain(b.clone()).is_none() { return Err("This font can't be read".into()); }
         let name = p.file_stem().map_or(String::new(), |s| s.to_string_lossy().into_owned()); let mut f = self.set["customFonts"].clone(); if !f.is_object() { f = json!({}); }

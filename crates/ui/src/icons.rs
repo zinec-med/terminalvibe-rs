@@ -48,3 +48,5 @@ pub fn all() -> &'static [(String, u32)] {
 }
 /// The font with all of them, unpacked when one is needed that isn't in the small one.
 pub fn font() -> &'static [u8] { static ALL: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new(); ALL.get_or_init(|| miniz_oxide::inflate::decompress_to_vec(include_bytes!("../assets/lucide.z")).unwrap_or_default()) }
+/// The name of one of these by its code, for who draws it with pictures of its own (the phone app).
+pub fn name_of(code: u32) -> Option<&'static str> { if code == 0 { return None; } NAMES.iter().find(|n| n.1 == code).map(|n| n.0).or_else(|| all().iter().find(|n| n.1 == code).map(|n| n.0.as_str())) }

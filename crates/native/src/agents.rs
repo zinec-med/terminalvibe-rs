@@ -34,6 +34,30 @@ fn names() -> Vec<String> { OWN.iter().map(|o| o.2.into()).collect() }
 fn words(t: &str) -> Vec<String> { t.split_whitespace().map(str::to_owned).collect() }
 fn slug(t: &str) -> String { t.to_lowercase().split(|c: char| !c.is_ascii_alphanumeric()).filter(|w| !w.is_empty()).collect::<Vec<_>>().join("-") }
 
+/// Every agent as the phone lists them. What a variable that is marked secret holds stays here.
+pub fn told() -> Value {
+    let v = providers::status(&names(), &util::env()); let config = if v["config"].is_object() { v["config"].clone() } else { json!({}) };
+    all(&config).into_iter().map(|g| {
+        let (f, c) = (&v["agents"][&g.bin], &config[&g.id]); let there = f["path"].is_string(); let hid = |k: &str| c["secret"].as_array().is_some_and(|s| s.iter().any(|s| s == k));
+        let env: Vec<Value> = c["env"].as_object().into_iter().flatten().map(|(k, v)| json!({ "name": k, "secret": hid(k), "value": if hid(k) { Value::Null } else { v.clone() } })).collect();
+        json!({ "id": g.id, "name": g.name, "bin": g.bin, "source": g.source, "agentId": g.agent, "color": g.color.map(|c| format!("#{c:06x}")), "installed": there, "path": f["path"], "version": f["version"], "state": f["state"], "enabled": c["enabled"].as_bool().unwrap_or(there), "customBin": c["bin"], "configDir": c["configDir"], "folder": FOLDER.iter().find(|x| x.0 == g.id).map(|x| x.2), "args": if c["args"].is_array() { c["args"].clone() } else { json!([]) }, "env": env, "login": LOGIN.iter().any(|l| l.0 == g.id) || !g.source.is_empty() })
+    }).collect()
+}
+/// One agent's settings changed on the phone: what isn't mentioned stays. `remove`: one that was added.
+pub fn change(id: &str, v: &Value) -> Result<Value, String> {
+    let mut config = providers::load(); if !config.is_object() { config = json!({}); } let own = OWN.iter().any(|o| o.0 == id);
+    if v["remove"] == true { if own { return Err("This agent comes with the app".into()); } config.as_object_mut().unwrap().remove(id); providers::save(&config)?; return Ok(told()); }
+    if v["new"].is_object() { let mut n = v["new"].clone(); n["enabled"] = json!(true); config[id] = n; }
+    if !own && !config[id].is_object() { return Err("No such agent".into()); } let mut c = config[id].clone(); if !c.is_object() { c = json!({}); }
+    if v["enabled"].is_boolean() { c["enabled"] = v["enabled"].clone(); } for k in ["bin", "configDir"] { if let Some(t) = v[k].as_str() { c[k] = if t.trim().is_empty() { Value::Null } else { json!(t.trim()) }; } } if v["args"].is_array() { c["args"] = v["args"].clone(); }
+    if let Some(l) = v["env"].as_array() { let was = c["env"].clone(); let (mut env, mut secret) = (json!({}), vec![]); for e in l { let Some(k) = e["name"].as_str().map(str::trim).filter(|k| !k.is_empty()) else { continue }; env[k] = if e["value"].is_string() { e["value"].clone() } else if was[k].is_string() { was[k].clone() } else { json!("") }; if e["secret"] == true { secret.push(k.to_owned()); } } c["env"] = env; c["secret"] = json!(secret); }
+    config[id] = c; providers::save(&config)?; Ok(told())
+}
+/// How one signs in to an agent: the program and what follows its name.
+pub fn login_of(id: &str) -> Result<Value, String> {
+    let config = providers::load(); let g = all(&config).into_iter().find(|g| g.id == id).ok_or("No such agent")?; if !g.source.is_empty() { return Ok(acp::login(&config[id], &util::env())); }
+    let args = LOGIN.iter().find(|l| l.0 == id).ok_or("This agent has no sign-in command")?.1; Ok(json!({ "file": config[id]["bin"].as_str().unwrap_or(&g.bin), "args": args }))
+}
 #[derive(Clone, PartialEq, Debug)] enum Row { Own(String), Listed(String), Local }
 #[derive(Default)] pub struct Add { list: Option<Vec<Value>>, busy: bool, error: String, local: String, sel: Option<Row>, due: Option<Instant>, asked: String, top: i32, tall: i32, rows: Vec<Row>, moved: bool }
 #[derive(Default)] pub struct Prov { agents: Value, pub config: Value, at: Option<Instant>, busy: bool, pub known: bool, sel: String, usage: Value, usage_busy: bool, seen: HashSet<String>, error: String, args: usize, pub vars: Vec<bool>, due: Option<(Instant, bool)>, preparing: String, stage: &'static str, login: bool, pub add: Option<Add> }

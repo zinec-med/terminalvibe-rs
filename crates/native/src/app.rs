@@ -85,7 +85,7 @@ pub struct App {
     pub reels: Vec<crate::roll::Reel>, pub areas: Vec<crate::paint::Area>, pub low: usize, pub scroll_at: (i32, i32), /// The field that is typed in, and the mouse that marks in it.
     pub spot: Option<crate::field::Spot>, /** What came with the mouse in the last picture, and in this one. */ pub pops: Vec<Rect>, pub popped: Vec<Rect>, pub beam: Option<(Rect, Vec<u32>, crate::theme::Rgb)>, pub beams: bool, pub hand: Option<crate::field::Hand>, /// A side or an edge was pulled since the last frame.
     pub tugs: bool, pub grown: bool, pub again_at: u8, pub all: bool, pub again: bool, pub window: Option<Arc<Window>>, pub quit: bool, pub drop_at: Option<(String, usize)>, pub slid: HashMap<String, (i32, String, i32, i32)>, pub logos: crate::logos::Logos, /** The folder a tab is named after. */ #[cfg(windows)] pub homes: HashMap<String, String>, pub running: HashMap<String, String>, pub programs_at: Option<Instant>,
-    pub tip: Option<(Rect, bool, Tip)>, /** What the mouse is over within a chat: its place and its hint. */ hint: Option<(Rect, String)>, tip_at: Option<Instant>, tip_warm: Instant, drops: Vec<std::path::PathBuf>, drop_by: Option<Instant>, pub wayland: bool, /** Where pages with a window of their own were painted last, and what lies over them. */ pub covers: Vec<crate::paint::Under>, keys_at: Instant, keys_gone: bool, clicked_page: bool, pub web: Web, pub over: HashMap<String, crate::pointer::Over>, pub asks: HashMap<String, crate::ask_page::Bar>, pub ask_at: Option<String>, pub secrets: Vec<Value>, pub under: Option<Box<dyn crate::sheet::Sheet>>, pub ended: std::collections::HashSet<String>, pub bar: Option<String>, pub web_at: String, pub docks: HashMap<String, (&'static str, f32)>, dock: &'static str, tick_at: Instant,
+    pub tip: Option<(Rect, bool, Tip)>, /** What the mouse is over within a chat: its place and its hint. */ hint: Option<(Rect, String)>, tip_at: Option<Instant>, tip_warm: Instant, drops: Vec<std::path::PathBuf>, drop_by: Option<Instant>, pub wayland: bool, /** Where pages with a window of their own were painted last, and what lies over them. */ pub covers: Vec<crate::paint::Under>, keys_at: Instant, keys_gone: bool, clicked_page: bool, pub web: Web, pub over: HashMap<String, crate::pointer::Over>, pub asks: HashMap<String, crate::ask_page::Bar>, pub ask_at: Option<String>, /** What a phone sees of this window, and the menu it has open. */ pub glass: crate::glass::Glass, pub far_menu: Option<Menu>, pub secrets: Vec<Value>, pub under: Option<Box<dyn crate::sheet::Sheet>>, pub ended: std::collections::HashSet<String>, pub bar: Option<String>, pub web_at: String, pub docks: HashMap<String, (&'static str, f32)>, dock: &'static str, tick_at: Instant,
     mouse: (i32, i32), pub mods: ModifiersState, pub drag: Option<Drag>, clicks: (Instant, (i32, i32), u8), wheel: f32, state_seen: Option<SystemTime>, pub save_at: Option<Instant>, pub tick: bool,
 }
 fn bold(t: &str) -> String { format!("\u{1}{}\u{2}", t.replace(['\u{1}', '\u{2}'], "")) }
@@ -99,7 +99,7 @@ impl App {
         let look = Look { scrollback: 10000, cursor: CursorShape::Block, blink: true };
         let mut a = App { keyed: false, reborn: None, beside: HashMap::new(), extras: HashMap::new(), cuts: HashMap::new(), inner: None, panel_w: crate::panel::width(), unpacked: Default::default(), chats: HashMap::new(), chat_mode: String::new(), limits: Default::default(), shelf: crate::shelf::Shelf::new(), updates: Default::default(), pulls: HashMap::new(), switching: None, sweep: None, spins: vec![], spin_at: now, lists: HashMap::new(), agents: Default::default(), closed: vec![], fonts: Fonts::new(), theme, model: Model::default(), set: Value::Null, scale: 1.0, size: (1200, 684), ty, look, panes: vec![], sashes: vec![], hits: vec![], hover: Hit::None, menu: None, menu_by: Hit::None, dialog: None, find: None, past: None, sheet: None, toasts: Default::default(), backs: vec![], zooms: HashMap::new(), picked: vec![], chosen: Default::default(), pics: Default::default(), front: vec![], recent: vec![], unnoted: Default::default(), drop_half: None, lane_at: None, said: Said::default(), side_top: 0, side_tall: 0, side_spot: None,
             focused: true, maximized: false, hidden: false, side: true, peek: false, #[cfg(windows)] homes: HashMap::new(), working: HashMap::new(), cli: HashMap::new(), dictate: Default::default(), blocks: Default::default(), refer: None, refer_at: None, last_agent: HashMap::new(), askers: HashMap::new(), phoned: HashMap::new(), lift: None, dropped_note: None, attach_on: None, drop_on: None, files_over: false, text_over: false, side_w: 200.0, blink_on: true, caret_at: now, typed: now, writes: vec![], motion: Default::default(), near: false, top: false, soft: false, repaint: false, hold: None, reels: vec![], areas: vec![], low: 0, scroll_at: (-1, -1), spot: None, beam: None, beams: false, pops: vec![], popped: vec![], hand: None, tugs: false, grown: false, again_at: 0, all: true, again: false, window: None, quit: false, drop_at: None, slid: HashMap::new(), logos: Default::default(), running: HashMap::new(), programs_at: None,
-            tip: None, tip_at: None, hint: None, tip_warm: now, drops: vec![], drop_by: None, wayland: false, covers: vec![], keys_at: now, keys_gone: false, clicked_page: false, filled: None, web: Web::default(), over: HashMap::new(), asks: HashMap::new(), ask_at: None, secrets: vec![], under: None, ended: Default::default(), bar: None, web_at: String::new(), docks: HashMap::new(), dock: web::dock(), tick_at: now,
+            tip: None, tip_at: None, hint: None, tip_warm: now, drops: vec![], drop_by: None, wayland: false, covers: vec![], keys_at: now, keys_gone: false, clicked_page: false, filled: None, web: Web::default(), over: HashMap::new(), asks: HashMap::new(), ask_at: None, glass: Default::default(), far_menu: None, secrets: vec![], under: None, ended: Default::default(), bar: None, web_at: String::new(), docks: HashMap::new(), dock: web::dock(), tick_at: now,
             scanned: None, mouse: (-1, -1), mods: ModifiersState::empty(), drag: None, clicks: (now, (0, 0), 0), wheel: 0.0, state_seen: seen(), save_at: None, tick: false };
         a.open_state();
         a
@@ -413,6 +413,7 @@ impl App {
             // Something of the engine's own menu that is this window's to do.
             "chose" => { let of = word("of"); let n = |k: &str| v[k].as_i64().unwrap_or(0) as i32; let a = match v["what"].as_str().unwrap_or("") { "tab" => Act::NewWeb(String::new(), of), "out" => Act::Outside(of), "copy" => Act::CopyText(of), "image" => Act::CopyImage(id.clone(), of), "find" => Act::Find(id.clone()), "inspect" => Act::Inspect(id.clone(), n("x"), n("y")), "print" => { tv_core::files::open(&of); return; }, _ => return }; self.act(a, true); self.all = true; }
             "cdp" if v["got"]["id"] == crate::drawn::SHOWS => if let Some(c) = v["got"]["result"]["data"].as_str().map(str::to_owned) { std::thread::spawn(move || if let Some(c) = tv_core::util::unb64(&c).and_then(|b| image::load_from_memory(&b).ok()) { let c = c.to_rgb8(); let l: Vec<u32> = c.pixels().map(|p| u32::from_be_bytes([0, p[0], p[1], p[2]])).collect(); crate::tell(crate::Ev::Shows(id, crate::drawn::flat(crate::drawn::upper(&l, c.width() as i32, c.height() as i32), 6).is_some())); }); },
+            "cdp" if v["got"]["id"] == crate::glass::SEEN => if let Some(c) = v["got"]["result"]["data"].as_str() { crate::glass::seen(id, c.to_owned()); },
             "cdp" if v["got"]["id"] == LOOK => { if let Some(o) = self.over.get_mut(&id) { o.looked = Some(Instant::now()); o.looking = None; self.tick = true; } if let Some(c) = v["got"]["result"]["data"].as_str().filter(|_| p.direct && p.taken != 0).map(str::to_owned) { std::thread::spawn(move || if let Some(c) = tv_core::util::unb64(&c).and_then(|b| image::load_from_memory(&b).ok()) { let c = c.to_rgb8(); crate::tell(crate::Ev::Look(id, c.width() as i32, c.height() as i32, c.pixels().map(|p| u32::from_be_bytes([0, p[0], p[1], p[2]])).collect())); }); } }
             "cdp" if v["got"]["id"] == PICK => { p.picking = false; self.all = true; let x = v["got"]["result"]["result"]["value"].clone(); if x.is_object() {
                 // The frame around it goes away first: the page's own picture is taken when the window over it opens.
@@ -515,7 +516,7 @@ impl App {
         self.layout();
     }
     fn untool(&mut self, tab: &str) { if self.docks.remove(tab).is_some() { self.web.close_tools(tab); self.layout(); } }
-    fn on_bar(&mut self, tab: &str, on: On) {
+    pub fn on_bar(&mut self, tab: &str, on: On) {
         // While an agent has the page its controls rest.
         if self.page_blocked(tab) && !matches!(on, On::Ask | On::Out | On::Float | On::More) { return; } let Some(p) = self.web.pages.get_mut(tab) else { return };
         match on {
@@ -535,7 +536,7 @@ impl App {
         self.all = true;
     }
     /// The page that has the keyboard.
-    fn web_active(&self) -> Option<String> {
+    pub fn web_active(&self) -> Option<String> {
         let a = self.active()?; if self.blocks.typing && self.web_at == crate::blocks::PAGE && self.is_chat(&a) && self.blocks.at.as_ref().is_some_and(|b| self.chat_active().as_ref() == Some(&b.0)) && self.dialog.is_none() && self.menu.is_none() { return Some(crate::blocks::PAGE.into()); }
         if self.sheet.is_some() || self.bar.is_some() || self.past.is_some() || self.find.is_some() || self.asking().is_some() || self.dialog.is_some() || self.menu.is_some() || !self.tab(&a)?.web() { return None; }
         Some(if self.web_at == web::tools(&a) && self.docks.contains_key(&a) { self.web_at.clone() } else { a })
@@ -768,7 +769,7 @@ impl App {
         if moved { self.changed(); } else if !same { self.all = true; self.note(); self.touch(); self.caret(); }
         if floats { self.to_front(tab); }
     }
-    fn split(&mut self, group: &str, row: bool) {
+    pub fn split(&mut self, group: &str, row: bool) {
         let min = 2 * self.z(200.0) + self.z(SASH);
         let Some(p) = self.panes.iter().find(|p| p.group == group) else { return };
         if self.model.now().is_some_and(|w| w.max.is_some()) { return self.say("Cannot split while maximized"); }
@@ -780,7 +781,7 @@ impl App {
         w.layout = w.layout.take().map(|l| l.divide(group, Group::of(t), row, false));
         self.changed();
     }
-    fn full(&mut self, group: &str) {
+    pub fn full(&mut self, group: &str) {
         let Some(w) = self.model.now_mut() else { return };
         if w.max.take().is_none() && w.groups().len() > 1 { w.max = Some(group.into()); if let Some(a) = w.groups().into_iter().find(|g| g.id == group).map(|g| g.active.clone()) { w.active = a; } }
         self.changed();
@@ -1114,7 +1115,7 @@ impl App {
         let Some(at) = self.menu.as_ref().and_then(|m| m.items.iter().position(|i| matches!(i.act, Act::Agents(_)))) else { return }; let Act::Agents(g) = &self.menu.as_ref().unwrap().items[at].act else { return }; let l = self.agent_items(&g.clone());
         self.menu.as_mut().unwrap().other(at, l); self.all = true;
     }
-    fn open_menu(&mut self, hit: &Hit) { if let Hit::Term(t) = hit { if self.extras.contains_key(t) { return self.low_menu(&t.clone()); } } if matches!(hit, Hit::Bar(_) | Hit::Plus(_)) { self.look_agents(); }
+    pub fn open_menu(&mut self, hit: &Hit) { if let Hit::Term(t) = hit { if self.extras.contains_key(t) { return self.low_menu(&t.clone()); } } if matches!(hit, Hit::Bar(_) | Hit::Plus(_)) { self.look_agents(); }
         let i = |icon, label: &'static str, keys: String, act| Item { icon, label: label.into(), keys, act, ..Default::default() };
         let bad = |icon, label: &'static str, keys: String, act| Item { icon, label: label.into(), keys, act, danger: true, sep: true, ..Default::default() };
         let sep = |x: Item| Item { sep: true, ..x };
@@ -1303,7 +1304,7 @@ impl App {
     fn cursor(&self) {
         let Some(w) = &self.window else { return }; w.set_cursor(self.pointed());
     }
-    fn pointed(&self) -> CursorIcon {
+    pub fn pointed(&self) -> CursorIcon {
         let modal = self.menu.is_some() || self.dialog.is_some();
         match (&self.drag, &self.hover) {
             (Some(Drag::Rail(..)), _) => CursorIcon::Default, (Some(Drag::Field), _) => CursorIcon::Text,
@@ -1386,7 +1387,7 @@ impl App {
         else if b == MouseButton::Middle && cfg!(target_os = "linux") && self.spot.is_some_and(|s| s.r.has(x, y)) && self.typing().is_some() { paste(String::new(), true); }
     }
     fn press_(&mut self, b: MouseButton) {
-        if b == MouseButton::Left && self.menu.is_none() && self.dialog.is_none() { if let (Some(d), Some(w)) = (self.edge(), &self.window) { let _ = w.drag_resize_window(d); return; } }
+        if b == MouseButton::Left && self.menu.is_none() && self.dialog.is_none() && !self.glass.hand { if let (Some(d), Some(w)) = (self.edge(), &self.window) { let _ = w.drag_resize_window(d); return; } }
         let h = self.at(self.mouse.0, self.mouse.1);
         self.hover = h.clone();
         self.untip();
@@ -1432,6 +1433,7 @@ impl App {
             (MouseButton::Left, Hit::Chat(t, on)) => self.chat_press(&t, on, n),
             (MouseButton::Middle, Hit::Chat(t, crate::chat::On::Input)) => { self.focus(&t); paste(format!("chat:{t}"), true); }
             (b, Hit::Beside(h, p)) => self.beside_press(&h, p, b, n),
+            (MouseButton::Right, h) if self.far(&h) => {}
             (MouseButton::Right, Hit::Title) => if let Some(w) = &self.window { w.show_window_menu(winit::dpi::PhysicalPosition::new(self.mouse.0, self.mouse.1)); },
             (MouseButton::Right, Hit::Chat(t, on)) => self.chat_right(&t, &on),
             (MouseButton::Right, Hit::Shelf(on)) => self.shelf_menu(&on), (MouseButton::Middle, Hit::Shelf(crate::shelf::On::Card(t) | crate::shelf::On::Kid(t))) => self.open_thread(&t), (MouseButton::Left, Hit::Shelf(on)) => self.shelf_click(on, n),
@@ -1444,6 +1446,7 @@ impl App {
     }
     pub fn click(&mut self, h: Hit, n: u8) {
         match h {
+            h if self.far(&h) && n != 2 => {}
             Hit::Title => if let Some(w) = self.window.clone() { if n == 2 { w.set_maximized(!w.is_maximized()); } else { self.drag = Some(Drag::Window(self.mouse)); } },
             h @ (Hit::Min | Hit::Max | Hit::Close) => { self.drag = Some(Drag::Cap(h)); self.all = true; }
             Hit::Toggle => { self.slides(0, |a| { a.side = a.peek || !a.side; a.peek = false; }); self.layout(); self.touch(); }
@@ -1824,13 +1827,13 @@ pub fn clip<R: Send + 'static>(f: impl FnOnce(&mut arboard::Clipboard) -> R + Se
 #[cfg(target_os = "linux")]
 fn kind(primary: bool) -> arboard::LinuxClipboardKind { if primary { arboard::LinuxClipboardKind::Primary } else { arboard::LinuxClipboardKind::Clipboard } }
 #[cfg(target_os = "linux")]
-pub fn set_clip(t: String, primary: bool) { use arboard::SetExtLinux; let t = crate::veil::clean(&t, false); clip(move |c| c.set().clipboard(kind(primary)).text(t)); }
+pub fn set_clip(t: String, primary: bool) { use arboard::SetExtLinux; let t = crate::veil::clean(&t, false); if !primary { crate::glass::copied(&t); } clip(move |c| c.set().clipboard(kind(primary)).text(t)); }
 pub fn clip_pic(p: crate::pics::Pic) { clip(move |c| c.set_image(arboard::ImageData { width: p.w as usize, height: p.h as usize, bytes: p.px.into() })); }
 #[cfg(target_os = "linux")]
 pub fn paste(to: String, primary: bool) { if let Some(id) = to.strip_prefix("chat:").filter(|_| !primary) { return crate::chatmenu::paste_chat(id.into()); } if !primary && term::get(&to).is_some() { return crate::chatmenu::paste_term(to); } use arboard::GetExtLinux; clip(move |c| if let Ok(t) = c.get().clipboard(kind(primary)).text() { PROXY.get().map(|p| p.send_event(Ev::Pasted(to, t))); }); }
 // Only Linux has a second clipboard, for what is selected.
 #[cfg(not(target_os = "linux"))]
-pub fn set_clip(t: String, primary: bool) { let t = crate::veil::clean(&t, false); if !primary { clip(move |c| c.set_text(t)); } }
+pub fn set_clip(t: String, primary: bool) { let t = crate::veil::clean(&t, false); if !primary { crate::glass::copied(&t); clip(move |c| c.set_text(t)); } }
 #[cfg(not(target_os = "linux"))]
 pub fn paste(to: String, primary: bool) { if let Some(id) = to.strip_prefix("chat:").filter(|_| !primary) { return crate::chatmenu::paste_chat(id.into()); } if !primary && term::get(&to).is_some() { return crate::chatmenu::paste_term(to); } if !primary { clip(move |c| if let Ok(t) = c.get_text() { PROXY.get().map(|p| p.send_event(Ev::Pasted(to, t))); }); } }
 /// A path the way a terminal's shell takes it.

@@ -3,7 +3,7 @@ use crate::ask::File;
 use crate::{tell, Ev};
 use std::path::PathBuf;
 
-pub fn choose(what: File) { std::thread::spawn(move || { let r = match what { File::Theme => ask("Choose a theme", &["json"], false), File::Font => ask("Choose a font", &["ttf", "otf", "woff", "woff2"], true), File::Folder => folder("Choose the default folder"), File::Project => folder("Choose the project folder"), File::ChatDir(_) => folder("Choose the folder to work in"), File::Attach(_) => ask("Attach files", &[], true), File::Page(_, ref w) if w.folder => folder("Choose a folder"), File::Page(_, ref w) => ask(if w.many { "Choose files" } else { "Choose a file" }, &w.kinds.iter().map(|k| &**k).collect::<Vec<_>>(), w.many), _ => ask("Choose a picture", &["png", "jpg", "jpeg", "gif", "webp", "bmp"], false) }; tell(Ev::File(what, r)); }); }
+pub fn choose(what: File) { if crate::glass::wish(&what) { return; } std::thread::spawn(move || { let r = match what { File::Theme => ask("Choose a theme", &["json"], false), File::Font => ask("Choose a font", &["ttf", "otf", "woff", "woff2"], true), File::Folder => folder("Choose the default folder"), File::Project => folder("Choose the project folder"), File::ChatDir(_) => folder("Choose the folder to work in"), File::Attach(_) => ask("Attach files", &[], true), File::Page(_, ref w) if w.folder => folder("Choose a folder"), File::Page(_, ref w) => ask(if w.many { "Choose files" } else { "Choose a file" }, &w.kinds.iter().map(|k| &**k).collect::<Vec<_>>(), w.many), _ => ask("Choose a picture", &["png", "jpg", "jpeg", "gif", "webp", "bmp"], false) }; tell(Ev::File(what, r)); }); }
 /// macOS: its own dialogs, asked for with AppleScript.
 #[cfg(target_os = "macos")]
 fn script(s: &str) -> Result<Vec<PathBuf>, ()> {

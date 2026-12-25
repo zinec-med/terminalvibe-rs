@@ -496,13 +496,14 @@ impl Settings {
         let t = self.field(&self.on).to_owned();
         match self.on.as_str() { "find" => self.search(a), k @ ("defaultTerminalPath" | "customSearchUrl") => put(a, k, json!(t.trim())), "ownFont" if !t.trim().is_empty() => put(a, "fontFamily", json!(t.trim())), _ => self.prov_typed() }
     }
-    /// A key was recorded. Another shortcut that had it gets the old one.
-    fn bound(&mut self, a: &mut App, id: &'static str, v: Value) {
-        self.rec = None; let mut s = a.set["shortcuts"].clone(); if !s.is_object() { s = json!({}); }
+    fn bound(&mut self, a: &mut App, id: &'static str, v: Value) { self.rec = None; bind(a, id, v); }
+}
+/// A key was recorded. Another shortcut that had it gets the old one.
+pub fn bind(a: &mut App, id: &'static str, v: Value) {
+        let mut s = a.set["shortcuts"].clone(); if !s.is_object() { s = json!({}); }
         let is = |s: &Value, id: &str| if s[id].is_object() { s[id].clone() } else { crate::keys::standard(id).unwrap_or_default() };
         if v["key"].is_string() { if let Some(o) = crate::SHORTCUTS.iter().find(|o| o.0 != id && crate::keys::same(&is(&s, o.0), &v)) { s[o.0] = is(&s, id); } }
         s[id] = v; a.choose("shortcuts", s);
-    }
 }
 /// As `mono`; how wide it is.
 fn said(cv: &mut Canvas, x: i32, base: i32, w: i32, text: &str, sz: f32, c: u32) -> i32 { mono(cv, x, base, w, text, sz, c); (text.chars().count() as f32 * 0.6 * sz).round() as i32 }
@@ -647,4 +648,26 @@ impl Sheet for Settings {
         Some(match w { "ssh-test" => "Test connection".into(), "ssh-edit" => "Edit".into(), "ssh-del" => "Delete".into(), "unkey" => "Reset to default".into(), "unpicture" => "Remove image".into(), "skill-dir" => "Open skills folder".into(), "skill-look" => "Refresh skills".into(), "prov-look" => "Refresh provider status".into(), "folder" => "Browse folder".into(), "prov-login" => "Opens the CLI's own sign-in in a new terminal tab".into(), "ssh-own" => "Shares its Host line with other names: edit it in ~/.ssh/config".into(), "copyaddress" => "Copy address".into(), "copykey" => "Copy key".into(), "newkey" => "New key".into(), "wall" => "Open the port in Windows Firewall".into(), "bare" => if self.bare.contains(&v) { "Click to hide".into() } else { "Click to show".into() }, "skill-file" => format!("Open {v}"), "arg-del" | "env-del" => "Remove".into(), "env-lock" => if self.prov.vars.get(v.parse::<usize>().ok()?).copied()? { "Sensitive: hidden. Click to show" } else { "Mark as sensitive" }.into(), _ => return None })
     }
 }
+/// All settings as the phone shows them: the same rows with the same words and choices as on the page here. What needs more than a
+/// row (themes, SSH hosts, shortcuts, skills, providers, pairing) is only named; the phone has a page for each.
+pub fn told(a: &App) -> Value {
+    let mut s = Settings::new(a, None); s.shells = shells_now().as_array().into_iter().flatten().filter_map(|s| Some((s["id"].as_str()?.to_owned(), s["label"].as_str()?.to_owned()))).collect();
+    let one = |r: &Row| -> Value {
+        let mut v = json!({ "key": r.key, "name": r.name, "note": r.note, "find": r.find, "value": value(a, r.key), "there": s.there(a, r.key) || r.key == "ownFont" && s.chosen(a, "fontFamily") + 1 == s.options(a, "fontFamily").len() });
+        let l = if r.key == "thread.harness" { [(String::new(), "Last used".to_owned())].into_iter().chain(a.agents.offered().into_iter().map(|h| { let n = a.agents.name(&h).to_owned(); (h, n) })).collect() } else { s.options(a, if let Ctl::Back = r.ctl { "backgroundMode" } else { r.key }) };
+        v["kind"] = json!(match r.ctl { Ctl::Switch => "switch", Ctl::Pick => "pick", Ctl::Slide(..) => "slide", Ctl::Folder => "folder", Ctl::Button(..) => "button", Ctl::Back => "back", Ctl::ChatBack => "chat-back", Ctl::Line(_) => "line" });
+        match r.ctl { Ctl::Slide(lo, hi, by) => { v["min"] = json!(lo); v["max"] = json!(hi); v["step"] = json!(by); } Ctl::Line(h) => v["hint"] = json!(h), Ctl::Button(l, _) => v["label"] = json!(l), Ctl::Back => { v["picture"] = json!(value(a, "globalBackgroundImage") != ""); v["opacity"] = value(a, "backgroundOpacity"); } Ctl::ChatBack => { v["picture"] = json!(value(a, "chatBackgroundImage") != ""); v["opacity"] = value(a, "chatBackgroundOpacity"); } _ => {} }
+        if !l.is_empty() { v["options"] = l.into_iter().filter(|o| o.0 != "__custom__").map(|o| json!({ "id": o.0, "name": o.1 })).collect(); } v
+    };
+    CATS.iter().zip(BITS).map(|(c, l)| {
+        let mut heads: Vec<Value> = vec![]; let mut add = |head: Option<&str>, rows: Vec<Value>, page: &str| { if let Some(h) = head { heads.push(json!({ "head": h, "rows": [], "pages": [] })); } if heads.is_empty() { heads.push(json!({ "head": c.1, "rows": [], "pages": [] })); } let h = heads.last_mut().unwrap(); h["rows"].as_array_mut().unwrap().extend(rows); if !page.is_empty() { h["pages"].as_array_mut().unwrap().push(json!(page)); } };
+        for b in l { match b { Bit::Head(h, _) => add(Some(h), vec![], ""), Bit::Card(r) => add(None, r.iter().map(one).collect(), ""), Bit::Streamer => add(None, STREAMER.iter().map(one).collect(), ""), Bit::Type => add(None, TYPE.iter().map(one).collect(), ""), Bit::Schemes => add(None, vec![json!({ "key": "colorScheme", "name": "Color scheme", "note": "", "find": "dark light system", "kind": "pick", "there": true, "value": value(a, "colorScheme"), "options": [{ "id": "system", "name": "System" }, { "id": "light", "name": "Light" }, { "id": "dark", "name": "Dark" }] })], ""), Bit::Themes => add(None, vec![], "themes"), Bit::Ssh => add(None, vec![], "ssh"), Bit::Keys => add(None, vec![], "shortcuts"), Bit::Skills => add(None, vec![], "skills"), Bit::Providers => add(None, vec![], "providers"), Bit::Phone => add(None, vec![], "phone"), Bit::Usage => add(None, vec![], "cli") } }
+        json!({ "id": c.0, "name": c.1, "icon": c.2, "groups": heads })
+    }).collect()
+}
+/// Every theme with its colours.
+pub fn looks(a: &mut App) -> Value { let mut s = Settings::new(a, None); s.gallery(a); let now = value(a, "theme"); let h = |c: u32| format!("#{c:06x}"); s.themes.iter().map(|(id, l, t)| json!({ "id": id, "name": l, "on": now == *id, "own": !THEMES.iter().any(|t| t.0 == id), "bg": h(t.bg), "fg": h(t.fg), "accent": h(t.accent), "palette": t.palette[..16.min(t.palette.len())].iter().map(|c| h(*c)).collect::<Vec<_>>() })).collect() }
+/// Whether a setting may be changed from the phone: only what has a row here.
+pub fn known(key: &str) -> bool { ["theme", "colorScheme", "backgroundOpacity", "chatBackgroundOpacity"].contains(&key) || STREAMER.iter().chain(&TYPE).any(|r| r.key == key) || BITS.iter().flat_map(|l| l.iter()).any(|b| matches!(b, Bit::Card(r) if r.iter().any(|r| r.key == key))) }
+pub fn usage() -> &'static str { USAGE }
 fn b_x(r: Rect, p: &Pen) -> i32 { r.x + p.z(8.0) }

@@ -4,7 +4,7 @@
 #[cfg(test)] mod speed;
 mod keep; mod sound; mod snapshot;
 mod app; mod field; mod ask; mod back; mod chat; mod chatmore; mod chatmenu; mod viewer; mod annotate; mod chatview; mod schedule; mod skill; mod sources; mod login; mod cli; mod element; 
-mod dictate; mod hear; mod whisper; mod blocks; mod code; mod driver; mod hands; mod hl; mod remote; mod pointer; mod ask_page; mod secret; mod graph; mod refs; mod phone; mod qr; #[cfg(windows)] mod caption; #[cfg(windows)] mod droptarget; #[cfg(target_os = "linux")] #[path = "dropx.rs"] mod droptarget; 
+mod dictate; mod hear; mod whisper; mod blocks; mod code; mod driver; mod hands; mod hl; mod remote; mod pointer; mod ask_page; mod secret; mod graph; mod refs; mod phone; mod glass; mod reach; mod qr; #[cfg(windows)] mod caption; #[cfg(windows)] mod droptarget; #[cfg(target_os = "linux")] #[path = "dropx.rs"] mod droptarget; 
 
 mod tty; mod veil; mod diffs; mod explorer; mod panel; mod edit; mod files; mod flow; mod groups; mod hints; mod keys; mod logos; mod md; mod mdin; mod menu; mod model; mod models; mod motion; mod roll; mod palette; mod pics; mod picker; mod profiles; mod sheet;
 mod page; mod shelf; mod pulls; mod foot; mod updates; mod agents; mod notices; mod settings; mod side; mod toasts; mod usage; mod tasks; mod trays; mod term; mod theme; mod thread; mod view; mod web; mod slot; mod drawn; mod embed;
@@ -22,7 +22,7 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy,
 use winit::window::{Window, WindowId};
 
 #[derive(Debug)]
-pub enum Ev { News, /** Whether a page is all one color, by the browser's own picture of it. */ Shows(String, bool), /** A workspace went to the Claude in a terminal, or why it did not. */ Attached(String, Option<String>), /** What runs in each terminal, or else the folder it is in. */ Programs(Vec<(String, Option<String>, Option<String>)>), Phone(String, serde_json::Value, phone::Back), Refer(u64, refs::Found), Exit(String, String), Pasted(String, String), #[cfg(any(windows, target_os = "linux"))] Drag(droptarget::Drag), Freed, Attention, Quit, Finished(serde_json::Value), Go(String), Said(String, String, String), Web(serde_json::Value), WebOver(u32), /** One clicked in a page's own window. */ PageClick(u64), WebPic(String, i32, i32, Vec<u32>), WebCopy(pics::Pic), Look(String, i32, i32, Vec<u32>), Sheet(&'static str, serde_json::Value), File(ask::File, Result<Vec<std::path::PathBuf>, ()>), Chat(String, &'static str, serde_json::Value), ChatPic(String, String, Option<pics::Pic>), Site(String, Option<pics::Pic>), Agent(serde_json::Value), Hands(String, String, serde_json::Value), Pointer(serde_json::Value), Pilot(serde_json::Value), Secret(serde_json::Value), Dead(String) }
+pub enum Ev { News, /** A phone looks at the window; true: it has no picture yet. */ Glass(bool), /** Whether a page is all one color, by the browser's own picture of it. */ Shows(String, bool), /** A workspace went to the Claude in a terminal, or why it did not. */ Attached(String, Option<String>), /** What runs in each terminal, or else the folder it is in. */ Programs(Vec<(String, Option<String>, Option<String>)>), Phone(String, serde_json::Value, phone::Back), Refer(u64, refs::Found), Exit(String, String), Pasted(String, String), #[cfg(any(windows, target_os = "linux"))] Drag(droptarget::Drag), Freed, Attention, Quit, Finished(serde_json::Value), Go(String), Said(String, String, String), Web(serde_json::Value), WebOver(u32), /** One clicked in a page's own window. */ PageClick(u64), WebPic(String, i32, i32, Vec<u32>), WebCopy(pics::Pic), Look(String, i32, i32, Vec<u32>), Sheet(&'static str, serde_json::Value), File(ask::File, Result<Vec<std::path::PathBuf>, ()>), Chat(String, &'static str, serde_json::Value), ChatPic(String, String, Option<pics::Pic>), Site(String, Option<pics::Pic>), Agent(serde_json::Value), Hands(String, String, serde_json::Value), Pointer(serde_json::Value), Pilot(serde_json::Value), Secret(serde_json::Value), Dead(String) }
 pub static PROXY: OnceLock<EventLoopProxy<Ev>> = OnceLock::new();
 pub fn tell(e: Ev) { if let Some(p) = PROXY.get() { let _ = p.send_event(e); } }
 /// The app's shortcuts: name, keys, and what they do. The user's own come from the saved settings.
@@ -78,7 +78,7 @@ impl Main {
         let w = w.clone(); let (began, before) = (Instant::now(), self.painted);
         let Ok(mut b) = s.buffer_mut() else { return };
         // Two buffers in turn (Wayland) don't both have what was painted last: then it is painted aside, and copied.
-        let d = if self.app.wayland { let n = b.len(); let age = (self.aside.len() == n) as u8; self.aside.resize(n, 0); let d = self.app.present(&mut self.aside, age); b.copy_from_slice(&self.aside); d } else { let age = b.age(); self.app.present(&mut b, age.min(1)) };
+        let d = if self.app.wayland { let n = b.len(); let age = (self.aside.len() == n) as u8; self.aside.resize(n, 0); let d = self.app.present(&mut self.aside, age); b.copy_from_slice(&self.aside); d } else { let age = b.age(); self.app.present(&mut b, age.min(1)) }; self.app.glass_painted(&b);
         self.app.rehover(); let made = Instant::now();
         w.pre_present_notify();
         let l: Vec<softbuffer::Rect> = d.iter().filter(|r| r.w > 0 && r.h > 0).map(|r| softbuffer::Rect { x: r.x as u32, y: r.y as u32, width: NonZeroU32::new(r.w as u32).unwrap(), height: NonZeroU32::new(r.h as u32).unwrap() }).collect();
@@ -114,9 +114,9 @@ impl Main {
         let done = if f.card {
             // It draws by itself: there is only a list of what.
             self.aside = vec![]; let deck = self.app.fonts.deck.get_or_insert_with(|| Box::new(deck::Deck::new(size))); deck.resize(size); let age = !deck.fresh as u8;
-            d = self.app.present(&mut [], age); made = Instant::now(); let mut deck = self.app.fonts.deck.take().unwrap(); if *FRAMES { note(format!("[deck] {} quads in {} ops, {} new", deck.quads.len(), deck.ops.len(), deck.first.len())); } let r = f.draw(&mut deck, &d); self.app.fonts.deck = Some(deck); self.app.rehover(); r
+            d = self.app.present(&mut [], age); self.app.glass_painted(&[]); made = Instant::now(); let mut deck = self.app.fonts.deck.take().unwrap(); if *FRAMES { note(format!("[deck] {} quads in {} ops, {} new", deck.quads.len(), deck.ops.len(), deck.first.len())); } let r = f.draw(&mut deck, &d); self.app.fonts.deck = Some(deck); self.app.rehover(); r
         } else {
-            self.app.fonts.deck = None; let age = (self.aside.len() == n) as u8; if age == 0 { self.aside = vec![0; n]; } d = self.app.present(&mut self.aside, age); self.app.rehover(); made = Instant::now(); f.show(&self.aside, size, &d)
+            self.app.fonts.deck = None; let age = (self.aside.len() == n) as u8; if age == 0 { self.aside = vec![0; n]; } d = self.app.present(&mut self.aside, age); self.app.glass_painted(&self.aside); self.app.rehover(); made = Instant::now(); f.show(&self.aside, size, &d)
         }; flow = self.app.flowing();
         if let Err(e) = done { note(format!("[screen] {e}")); if f.card { self.gave_up += 1; } self.flip = None; self.app.fonts.deck = None; self.app.all = true; }
         #[cfg(windows)] if f_check() { self.check(); }
@@ -173,6 +173,7 @@ impl ApplicationHandler<Ev> for Main {
             Ev::File(what, r) => self.app.file_came(what, r),
             Ev::Agent(v) => self.app.agent_asked(v), Ev::Hands(k, what, v) => self.app.hands(&k, &what, v), Ev::Pointer(v) => self.app.pointer_event(&v), Ev::Pilot(v) => self.app.pilot_said(&v), Ev::Secret(v) => self.app.secret_asked(v), Ev::Phone(m, v, b) => self.app.phone_asked(&m, v, b), Ev::Refer(n, f) => self.app.refer_found(n, f), Ev::Dead(id) => { self.app.ended.insert(id); },
             Ev::Programs(l) => self.app.programs_came(l),
+            Ev::Glass(whole) => self.app.glass_asked(whole),
             Ev::Site(o, p) => self.app.site_came(o, p),
             Ev::Chat(id, what, v) => self.app.chat_said(&id, what, v), Ev::ChatPic(id, src, p) => self.app.chat_pic(&id, &src, p),
             Ev::Attached(id, bad) => self.app.attached(&id, bad),
