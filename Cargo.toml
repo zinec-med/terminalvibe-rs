@@ -17,6 +17,6 @@ strip = "symbols"
 [profile.dev]
 opt-level = 1
 
-# winit 0.30.13 with one change for X11: the keyboard in a window inside ours is still ours (see `TerminalVibe:` in event_processor.rs).
+# winit 0.30.13 with two changes (see `TerminalVibe:` in them): the keyboard in a window inside ours is still ours on X11 (event_processor.rs), and a phone's keys can be made (event.rs).
 [patch.crates-io]
 winit = { path = "vendor/winit" }

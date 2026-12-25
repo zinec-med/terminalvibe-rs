@@ -14,11 +14,17 @@ use std::time::{Duration, Instant};
 use winit::event::KeyEvent;
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 
-const FAVS: &str = "tv-model-favs";
+pub const FAVS: &str = "tv-model-favs";
 const RAIL: u32 = 10; const LEVEL: u32 = 200; const ROW: u32 = 1000; const STAR: u32 = 100_000;
 /// `from`: "" for the favorites, or an agent.
 pub struct Picker { chat: String, from: String, field: Field, favs: Vec<String>, rows: Vec<(String, Model)>, top: i32, at: Option<usize>, list: Rect }
 fn key(h: &str, m: &str) -> String { format!("{h}:{m}") }
+/// A model's name, and whose it is: "Model · Provider", or "Vendor: Model".
+pub fn parts(a: &App, h: &str, m: &Model) -> (String, String) {
+    if let Some((n, p)) = m.name.rsplit_once(" · ").filter(|x| !x.0.is_empty()) { return (n.into(), p.into()); }
+    if a.agents.is_acp(h) || m.name.contains('/') { let s = models::clean(&m.name, false); return s.split_once(": ").filter(|x| (2..=24).contains(&x.0.len())).map(|x| (x.1.trim().to_owned(), x.0.to_owned())).unwrap_or((s, String::new())); }
+    (m.name.clone(), String::new())
+}
 impl Picker {
     pub fn new(a: &mut App, chat: &str) -> Picker {
         let favs: Vec<String> = tv_core::store::json(FAVS).and_then(|v| Some(v.as_array()?.iter().filter_map(|x| x.as_str().map(Into::into)).collect())).unwrap_or_default(); let now = a.pick_of(chat);
@@ -36,12 +42,6 @@ impl Picker {
     fn set(&mut self, a: &mut App, f: impl FnOnce(&mut models::Pick)) { let mut p = a.pick_of(&self.chat); f(&mut p); a.set_pick(&self.chat, p); }
     fn choose(&mut self, a: &mut App, i: usize) { let Some((h, m)) = self.rows.get(i).cloned() else { return }; self.take(a, &h, &m.id); }
     fn take(&mut self, a: &mut App, h: &str, m: &str) { self.set(a, |p| { p.harness = h.into(); p.model = m.into(); }); a.model_levels(h, m); }
-    /// A model's name, and whose it is: "Model · Provider", or "Vendor: Model".
-    fn parts(&self, a: &App, h: &str, m: &Model) -> (String, String) {
-        if let Some((n, p)) = m.name.rsplit_once(" · ").filter(|x| !x.0.is_empty()) { return (n.into(), p.into()); }
-        if a.agents.is_acp(h) || m.name.contains('/') { let s = models::clean(&m.name, false); return s.split_once(": ").filter(|x| (2..=24).contains(&x.0.len())).map(|x| (x.1.trim().to_owned(), x.0.to_owned())).unwrap_or((s, String::new())); }
-        (m.name.clone(), String::new())
-    }
     fn show(&mut self, k: f32) { if let Some(i) = self.at { let (y, h) = ((i as f32 * 36.0 * k) as i32, (36.0 * k) as i32); self.top = self.top.min(y).max(y + h - self.list.h); } }
 }
 impl Sheet for Picker {
@@ -71,7 +71,7 @@ impl Sheet for Picker {
         for (i, (h, md)) in self.rows.iter().enumerate() {
             let b = Rect::new(l.x, l.y + i as i32 * step - self.top, wide, z(34.0)); if b.y + b.h < l.y || b.y > l.y + l.h { continue; } let (part, star) = (ROW + i as u32, STAR + i as u32); let over = p.on(part) || p.on(star) || self.at == Some(i); let on = now.harness == *h && now.model == md.id; if on || over { cv.round(b, 10.0 * k, hot, 1.0, 4.0); }
             let ink = a.agents.ink(h, t.fg); if let Some(g) = a.logos.get(a.agents.bin(h), z(16.0)) { cv.logo(b.x + z(10.0), b.y + z(9.0), z(16.0), g, ink); } else { cv.icon(b.x as f32 + 18.0 * k, b.y as f32 + 17.0 * k, icon("robot"), 16.0 * k, ink, false); }
-            a.hits.push((b.cut(&cv.clip), Hit::Sheet(part))); let (name, whose) = self.parts(a, h, md); let kk = key(h, &md.id); let fav = self.favs.contains(&kk); let mut e = b.x + b.w - z(10.0);
+            a.hits.push((b.cut(&cv.clip), Hit::Sheet(part))); let (name, whose) = parts(a, h, md); let kk = key(h, &md.id); let fav = self.favs.contains(&kk); let mut e = b.x + b.w - z(10.0);
             if let Some(n) = quick.iter().position(|q| *q == kk) { let s = format!("Ctrl+{}", n + 1); let sw = (s.len() as f32 * 6.3 * k) as i32 + z(14.0); let q = Rect::new(e - sw, b.y + z(8.0), sw, z(18.0)); cv.round(q, 6.0 * k, hot, 1.0, 4.0); cv.frame(q, 6.0 * k, k, t.border); mono(cv, q.x + z(7.0), q.y + z(12.6), sw, &s, 10.5 * k, t.dim); e = q.x - z(10.0); }
             let s = Rect::new(e - z(20.0), b.y + z(7.0), z(20.0), z(20.0)); if fav || over { if p.on(star) { cv.round(s, 6.0 * k, mix(hot, t.fg, 0.08), 1.0, 4.0); } if fav { if let Some(g) = a.logos.get("*star", z(13.0)) { cv.logo(s.x + z(3.5), s.y + z(3.5), z(13.0), g, crate::flow::warning(&t)); } } else { cv.icon(s.x as f32 + 10.0 * k, s.y as f32 + 10.0 * k, icon("star"), 13.0 * k, if p.on(star) { t.fg } else { t.dim }, false); } } a.hits.push((s.cut(&cv.clip), Hit::Sheet(star))); e = s.x - z(6.0);
             let hint = if a.agents.found.as_ref().is_some_and(|f| !f.get(a.agents.bin(h)).is_some_and(Option::is_some)) { "not installed" } else { &whose }; if !hint.is_empty() { let n = cv.width(hint, REGULAR, 11.0 * k).min(l.w / 3); cv.fit(e - n, b.y + z(21.0), n, hint, REGULAR, 11.0 * k, t.dim); e -= n + z(10.0); }

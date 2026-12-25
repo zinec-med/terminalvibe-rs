@@ -58,6 +58,9 @@ jobs:
       - name: Does it start?
         shell: pwsh
         run: scripts/release/windows-look.ps1
+      - name: Can a phone control it?
+        shell: pwsh
+        run: python scripts/release/phone-look.py (Join-Path (Get-Location) "look-installed/terminalvibe-native.exe")
 
   mac:
     runs-on: macos-latest
@@ -74,6 +77,9 @@ jobs:
       - name: Does it start?
         if: ${{ !cancelled() }}
         run: scripts/release/mac-look.sh
+      - name: Can a phone control it?
+        if: ${{ !cancelled() }}
+        run: python3 scripts/release/phone-look.py "$PWD/target/pack-mac/image/TerminalVibe.app/Contents/MacOS/terminalvibe-native"
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: mac, path: "release/*", compression-level: 0, if-no-files-found: error }

@@ -63,6 +63,9 @@ impl App {
         b.field = Field::default(); b.asked = t.clone(); let was = b.busy; b.say(if was { "Changing course" } else { "Looking at the page" }, Kind::Live); b.busy = true; b.calls += 1; self.all = true;
         self.hand_back(key); self.hold_page(key); self.pilot(key, "say", t);
     }
+    /// The phone asks, or stops it (nothing to say). What it answers is told by `pilot_told`.
+    pub fn pilot_ask(&mut self, key: &str, t: &str) -> bool { if !self.asks_open(key) && !self.ask_page(key) { return false; } if let Some(b) = self.asks.get_mut(key) { b.field = Field { text: t.into(), cur: t.len(), ..Default::default() }; } self.ask_run(key); true }
+    pub fn pilot_told(&self, key: &str) -> Value { self.asks.get(key).map_or(Value::Null, |b| json!({ "open": b.open, "busy": b.busy, "asked": b.asked, "says": b.says, "bad": b.kind == Kind::Bad })) }
     /// Its answer, or what it does meanwhile.
     pub fn pilot_said(&mut self, v: &Value) {
         let (to, e) = (&v[0], &v[1]); if to.is_null() {

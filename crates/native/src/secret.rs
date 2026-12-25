@@ -26,10 +26,12 @@ fn wrong(name: &str) -> String {
 }
 fn whole(t: &str) -> Field { Field { text: t.into(), cur: t.len(), all: false, ..Default::default() } }
 impl Secret {
+    /// Who asks: the workspace, and the chat or terminal.
+    fn from(a: &App, v: &Value) -> String { let pane = v["paneId"].as_str().unwrap_or("").to_owned(); let found = a.model.ws.iter().find_map(|w| w.tab(&pane).map(|t| { let chat = a.chats.get(&pane).and_then(|_| a.chat_of(&pane)["title"].as_str().map(str::to_owned)).filter(|t| !t.is_empty()); let l = w.label(); format!("{}{}", if l.is_empty() { String::new() } else { format!("{l} \u{b7} ") }, chat.unwrap_or(t.label().into())) })); found.unwrap_or(if pane.is_empty() { "External process" } else { "Agent" }.into()) }
     fn new(a: &App, v: &Value) -> Secret {
-        let s = |k: &str| v[k].as_str().unwrap_or("").to_owned(); let pane = s("paneId"); let found = a.model.ws.iter().find_map(|w| w.tab(&pane).map(|t| { let chat = a.chats.get(&pane).and_then(|_| a.chat_of(&pane)["title"].as_str().map(str::to_owned)).filter(|t| !t.is_empty()); let l = w.label(); format!("{}{}", if l.is_empty() { String::new() } else { format!("{l} \u{b7} ") }, chat.unwrap_or(t.label().into())) }));
+        let s = |k: &str| v[k].as_str().unwrap_or("").to_owned();
         SHOWN.store(true, SeqCst); let mut value = Field { once: true, ..Field::default() }; value.text.reserve(8192);
-        Secret { id: s("id"), from: found.unwrap_or(if pane.is_empty() { "External process" } else { "Agent" }.into()), reason: s("reason"), name: whole(&s("name")), value, show: false, on: VALUE, keys: false, fields: Default::default() }
+        Secret { id: s("id"), from: Secret::from(a, v), reason: s("reason"), name: whole(&s("name")), value, show: false, on: VALUE, keys: false, fields: Default::default() }
     }
     fn ready(&self) -> bool { wrong(self.name.text.trim()).is_empty() && !self.value.text.is_empty() }
     /// False: it is answered, and closes.
@@ -41,6 +43,14 @@ impl Secret {
     fn field(&mut self) -> Option<&mut Field> { match self.on { NAME => Some(&mut self.name), VALUE => Some(&mut self.value), _ => None } }
 }
 impl App {
+    /// What agents wait for, as the phone asks for it.
+    pub fn secrets_told(&self) -> Value { self.secrets.iter().map(|v| json!({ "id": v["id"], "from": Secret::from(self, v), "reason": v["reason"], "name": v["name"] })).collect() }
+    /// The phone's answer. The secret goes to the agent's program alone, as one typed here does.
+    pub fn secret_given(&mut self, id: &str, name: &str, value: String, yes: bool) -> Result<(), String> {
+        if !self.secrets.iter().any(|v| v["id"] == id) { return Err("It was answered already".into()); } let mut value = value; if yes { let e = wrong(name.trim()); if !e.is_empty() { return Err(e); } if value.is_empty() { return Err("Enter a secret value".into()); } }
+        self.secrets.retain(|v| v["id"] != id); let mut v = json!({ "id": id, "approved": yes }); if yes { v["name"] = json!(name.trim()); v["value"] = json!(value); } tv_core::control::secret_resolve(&v); if let Value::String(t) = &mut v["value"] { wipe(t); } wipe(&mut value);
+        let gone = format!("secret-gone:{id}"); self.sheet(|s, a| s.did(a, &gone)); self.all = true; Ok(())
+    }
     pub fn secret_asked(&mut self, v: Value) { self.secrets.push(v); self.all = true; }
     /// Shows what is asked for, one after the other. What it covered comes back.
     pub fn secrets_tick(&mut self) {
@@ -85,6 +95,8 @@ impl Sheet for Secret {
         self.keys = false; if part != NAME && part != VALUE { return self.does(a, part); } self.on = part; let _ = (a, n); true
     }
     fn typing(&mut self) -> Option<&mut Field> { self.field() }
+    /// It was answered on the phone.
+    fn did(&mut self, _a: &mut App, what: &str) -> bool { what.strip_prefix("secret-gone:") != Some(&self.id) }
     fn text(&mut self, _a: &mut App, t: &str) { let t: String = t.chars().filter(|c| !c.is_control()).collect(); if let Some(f) = self.field() { f.put(&t); } }
     fn key(&mut self, a: &mut App, e: &KeyEvent, m: ModifiersState) -> bool {
         match &e.logical_key {

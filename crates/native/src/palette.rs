@@ -35,8 +35,8 @@ pub fn score(q: &str, t: &str) -> Option<u32> {
 }
 const SNIPPETS: &str = "terminalvibe.snippets";
 const FIRST: [(&str, &str); 8] = [("Git status", "git status"), ("Git log (graph)", "git log --oneline --graph --decorate -20"), ("Git pull", "git pull"), ("List files", "ls -la"), ("Disk usage", "df -h"), ("Docker containers", "docker ps"), ("npm install", "npm install"), ("npm run dev", "npm run dev")];
-fn snippets() -> Vec<Value> { tv_core::store::json(SNIPPETS).and_then(|v| v.as_array().cloned()).unwrap_or_else(|| FIRST.iter().map(|s| json!({ "name": s.0, "cmd": s.1 })).collect()) }
-fn keep(l: Vec<Value>) { tv_core::store::set_json(SNIPPETS, &Value::Array(l)); }
+pub fn snippets() -> Vec<Value> { tv_core::store::json(SNIPPETS).and_then(|v| v.as_array().cloned()).unwrap_or_else(|| FIRST.iter().map(|s| json!({ "name": s.0, "cmd": s.1 })).collect()) }
+pub fn keep(l: Vec<Value>) { tv_core::store::set_json(SNIPPETS, &Value::Array(l)); }
 pub fn add_snippet(name: &str, cmd: &str) { let mut l = snippets(); l.push(json!({ "name": name, "cmd": cmd })); keep(l); }
 
 pub struct Palette { mode: Mode, field: Field, all: Vec<Row>, list: Vec<usize>, sel: usize, top: i32, tall: i32, follow: bool, look_at: Option<Instant>, asked: u64, seeking: bool, /** The thread a project is looked for. */ goes: Option<String> }

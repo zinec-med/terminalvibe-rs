@@ -655,6 +655,31 @@ pub struct KeyEvent {
     pub(crate) platform_specific: platform_impl::KeyEventExtra,
 }
 
+// TerminalVibe: a key that no keyboard here sent. The phone app's keys go into the window like this.
+#[cfg(any(windows_platform, macos_platform, x11_platform, wayland_platform))]
+impl KeyEvent {
+    pub fn made(
+        physical_key: keyboard::PhysicalKey,
+        logical_key: keyboard::Key,
+        key_without_modifiers: keyboard::Key,
+        text: Option<SmolStr>,
+        state: ElementState,
+    ) -> KeyEvent {
+        KeyEvent {
+            physical_key,
+            logical_key,
+            platform_specific: platform_impl::KeyEventExtra {
+                text_with_all_modifiers: text.clone(),
+                key_without_modifiers,
+            },
+            text,
+            location: keyboard::KeyLocation::Standard,
+            state,
+            repeat: false,
+        }
+    }
+}
+
 /// Describes keyboard modifiers event.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Modifiers {
