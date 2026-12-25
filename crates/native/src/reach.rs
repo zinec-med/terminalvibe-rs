@@ -10,7 +10,7 @@ use serde_json::{json, Value};
 use tv_core::util::Res;
 
 /// What there is, for a phone that asks before it offers it.
-const CAN: &[&str] = &["look", "hand", "chosen", "clip", "state", "answer", "tree", "go", "menu", "pick", "commands", "run", "bind", "settings", "set", "themes", "import", "snippets", "snippet", "history", "page", "new", "profile", "secrets", "secret", "providers", "provider", "login", "move", "picker", "star", "models"];
+const CAN: &[&str] = &["look", "hand", "chosen", "clip", "state", "answer", "tree", "go", "menu", "pick", "commands", "run", "bind", "settings", "set", "themes", "import", "snippets", "snippet", "history", "page", "new", "profile", "secrets", "secret", "providers", "provider", "login", "move", "picker", "star", "models", "quota", "undo"];
 fn plain(t: &str) -> String { t.replace(['\u{1}', '\u{2}'], "") }
 /// An item as the phone shows it. Its own menu comes with it.
 fn item(i: &Item) -> Value { json!({ "label": i.label, "icon": tv_ui::icons::name_of(i.icon), "keys": i.keys, "bad": i.danger, "sep": i.sep, "on": i.on || i.picked, "off": i.off || i.on && i.sub.is_empty(), "check": i.check, "logo": i.logo.as_ref().map(|l| &l.0), "sub": i.sub.iter().map(item).collect::<Vec<_>>() }) }
@@ -70,7 +70,22 @@ impl App {
             "hand" => { self.hand(&a[0]); ok(json!(true)) } "chosen" => { self.granted(a[0].as_array().map(|l| l.iter().filter_map(|p| p.as_str().map(Into::into)).collect())); ok(self.state()) }
             "clip" => { if let Some(t) = a[0].as_str() { crate::app::set_clip(t.into(), false); return ok(json!(true)); } let (tx, rx) = std::sync::mpsc::channel(); crate::app::clip(move |c| { let _ = tx.send(c.get_text().unwrap_or_default()); }); later(Box::new(move || Ok(json!(rx.recv_timeout(std::time::Duration::from_secs(3)).unwrap_or_default())))) }
             "refresh" => { let w = s(0); if w.starts_with("providers") || w.starts_with("acp") || w.starts_with("agent-login") { self.look_agents(); } if w.starts_with("git") { self.pulls.clear(); } self.all = true; ok(json!(true)) }
-            "go" => { if !s(1).is_empty() { self.far_go(&s(1))?; } else if self.model.ws.iter().any(|w| w.id == s(0)) { self.go(&s(0)); } else { return Err("No such workspace".into()); } ok(self.state()) }
+            "go" => { if !s(1).is_empty() { if self.model.of_tab(&s(1)).is_none() { let t = self.thread_id(&s(1)).ok_or("Tab not found")?; self.open_thread(&t); } else { self.far_go(&s(1))?; } } else if self.model.ws.iter().any(|w| w.id == s(0)) { self.go(&s(0)); } else { return Err("No such workspace".into()); } ok(self.state()) }
+            // A thread whose quota is used up: when it is back, and whether the thread goes on by itself then.
+            "quota" => {
+                let Some(id) = self.chat_by_key(&s(0)).or_else(|| Some(s(0)).filter(|i| self.is_chat(i))) else { return ok(Value::Null) }; let chat = self.chat_of(&id); let Some((when, m, h)) = crate::trays::told(&chat) else { return ok(Value::Null) };
+                let own = self.pick_of(&id).harness; let at = chat["quotaResume"]["sendAt"].as_i64().unwrap_or_else(|| crate::trays::resets(when, &m, self.limits.v.get(if h.is_empty() { &own } else { &h }).map_or(&Value::Null, |u| &u["windows"]))); let set = chat["quotaResume"].is_object();
+                if a[1].is_boolean() && a[1] != set { self.edge_does(&id, &format!("quota:{at}")); } let v = self.chat_of(&id); ok(json!({ "at": at, "set": v["quotaResume"].is_object(), "now": tv_core::util::now_ms() }))
+            }
+            // The files as they were before the last turn: its snapshots, for `git:undo-turn`. With a range it is told that this was done.
+            "undo" => {
+                let id = self.thread_id(&s(0)).ok_or("Thread not found")?; let chat = self.thread_chat(&id).unwrap_or_default(); if self.working.contains_key(&id) { return ok(Value::Null); }
+                let Some(l) = chat["snaps"].as_array().and_then(|l| l.last()).cloned() else { return ok(Value::Null) }; let from = l["from"].as_str().unwrap_or("").to_owned(); if from.is_empty() { return ok(Value::Null); }
+                if let Some(to) = a[1].as_str() { let range = json!(format!("{from}..{to}")); self.thread_set(&id, |c| { if let Some(x) = c["snaps"].as_array_mut().and_then(|l| l.last_mut()) { if x["to"].is_null() { x["to"] = json!(to); } } let Some(o) = c.as_object_mut() else { return }; if let Some(u) = o.entry("undone").or_insert_with(|| json!([])).as_array_mut() { u.push(range); } }); self.redraw_chat(&id); return ok(json!(true)); }
+                if let Some(to) = l["to"].as_str() { if chat["undone"].as_array().is_some_and(|u| u.iter().any(|x| *x == *format!("{from}..{to}"))) { return ok(Value::Null); } }
+                let cwd = l["cwd"].as_str().unwrap_or("").to_owned(); let at = l["at"].as_i64().unwrap_or(0); let end = l["endAt"].as_i64().unwrap_or_else(|| tv_core::util::now_ms() as i64); let mixed = self.others_in(&id, &cwd).iter().any(|(a, b)| *a <= end && *b >= at);
+                ok(json!({ "cwd": cwd, "from": from, "to": l["to"], "at": at, "mixed": mixed }))
+            }
             // Menus and questions.
             "menu" => { self.far_menu(&s(0), &s(1), &s(2))?; ok(self.state()) }
             "pick" => {
