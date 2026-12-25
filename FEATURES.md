@@ -1,13 +1,19 @@
-# What this branch adds
+# Features: done and planned
 
 `claude/features` is the native app of `main` with things the original TerminalVibe doesn't have. The ideas come from tmux, Claude Code desktop, Codex and T3 Code.
 Agents were tried with stand-ins that speak their protocols, not with real accounts.
+
+- [Done](#done): [terminals](#terminals), [chats](#chats), [pages and the app](#pages-and-the-app)
+- [Planned](#planned)
+- [Still open](#still-open)
+
+# Done
 
 ## Terminals
 
 - Type in several terminals at once; layouts (even, main left or top, tiled), spread evenly, swap and rotate panes, resize them with keys
 - Numbers over the panes: press one to go there. Last pane, last tab, reopen the closed tab
-- Ctrl+Tab by last use, with a list of the tabs while Ctrl is held (Settings, Shortcuts)
+- Ctrl+Tab by last use, with a list of the tabs while Ctrl is held. Off at first: Settings > Shortcuts > Ctrl+Tab goes to
 - Alerts when a terminal speaks, falls silent or a command ends
 - Copy mode with the keyboard (vi keys, search), and a history of what was copied
 - Write a terminal's output to a file, or save what it shows
@@ -40,3 +46,31 @@ Agents were tried with stand-ins that speak their protocols, not with real accou
 - Your own colors, kept as a theme
 - Copy a file itself, not only its path
 - The computer stays awake while agents work; a warning when memory runs low
+
+# Planned
+
+None of these is started.
+
+- [ ] `:skill` puts a skill's text into the message (T3 Code)
+- [ ] A pasted API key: offer to keep it as a secret (T3 Code)
+- [ ] Ctrl+Z in the threads list takes back settle, snooze and unpin (T3 Code)
+- [ ] Send a message in the background and start the next one (T3 Code)
+- [ ] Numbers on the threads while Ctrl is held, to go to one (T3 Code)
+- [ ] `!` at the start of a message runs a command in the chat's folder, and the agent sees what came out (Claude Code desktop)
+- [ ] "Open beside" in a thread's menu (Claude Code desktop)
+- [ ] A thread in a window of its own. The largest one, so last
+
+# Still open
+
+Small differences from the original TerminalVibe, to check or fix:
+
+- [ ] The title of a page tab may show the site's address instead of the page's title after going to another page
+- [ ] The filter menu of the pull requests is a little narrow
+- [ ] The hidden sidebar slides in differently
+- [ ] Shortcuts of one's own for the next and previous workspace, saved by the original, may not be taken over
+
+Not tried yet:
+
+- Real agent accounts, and dictation with a real microphone
+- Windows with a graphics card. The newest features (progress on tabs and the taskbar, Kitty pictures, Ctrl+Tab by last use, going between messages, changes side by side) ran only on Linux; for Windows and macOS they were only compiled
+- A real Mac: the app was only built and started on GitHub's machines
