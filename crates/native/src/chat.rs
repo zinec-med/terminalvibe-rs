@@ -461,7 +461,7 @@ impl App {
     pub fn quick(&self, id: &str) -> (String, Value) { let s = self.set["threadSettings"]["titles"].as_str().unwrap_or(""); let (h, m) = s.split_once('|').unwrap_or((s, "")); if self.agents.known(h) { (h.into(), if m.is_empty() { Value::Null } else { json!(m) }) } else { (self.pick_of(id).harness, Value::Null) } }
     pub fn auto_title(&mut self, id: &str, text: &str, force: bool) {
         if self.set["threadSettings"]["titles"] == "off" && !force { return; } let (h, m) = self.quick(id); let (t, was) = (text.to_owned(), self.chat_of(id)["title"].clone());
-        if let Some(c) = self.chats.get_mut(id) { c.titling = true; } later(id, "title", move || json!({ "was": was, "title": tv_core::agentcli::title(&h, &t, &m, &tv_core::util::env()) }));
+        if let Some(c) = self.chats.get_mut(id) { c.titling = true; } let how = self.set["threadSettings"]["titleWords"].as_str().unwrap_or("").to_owned(); later(id, "title", move || json!({ "was": was, "title": tv_core::agentcli::title(&h, &t, &m, &how, &tv_core::util::env()) }));
     }
     pub fn stop_chat(&mut self, id: &str) {
         self.goal_broke(id, "You stopped it"); let at = now(); let Some(c) = self.chats.get_mut(id) else { return }; for s in &c.stops { s.1.store(true, SeqCst); } let pending = std::mem::take(&mut c.pending); let starting = c.starting.take().is_some(); c.turn = None; c.sending = false; c.stops.clear(); let live = c.live.is_some();

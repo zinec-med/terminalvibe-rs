@@ -260,11 +260,13 @@ pub fn limits(fresh: bool, base: &Env) -> Value {
 // ── A chat's title ──
 /// From its first message, by the small model of the agent the chat uses (so on that agent's own plan) or the one
 /// picked in Settings. Run outside any project, so that no CLAUDE.md is loaded.
-pub fn title(harness: &str, message: &str, model: &Value, base: &Env) -> Value {
+/// `how`: what the user wants of it.
+pub fn title(harness: &str, message: &str, model: &Value, how: &str, base: &Env) -> Value {
     if message.trim().is_empty() { return Value::Null; }
-    let prompt = format!("Write a 3-6 word title for a coding chat that starts with the message below. Reply with the title only: no quotes, no trailing period.\n\nMessage:\n{}", message.chars().take(2000).collect::<String>());
+    let prompt = format!("Write a 3-6 word title for a coding chat that starts with the message below. Reply with the title only: no quotes, no trailing period.{}\n\nMessage:\n{}", wish(how), message.chars().take(2000).collect::<String>());
     json!(answer(harness, &prompt, model, base).and_then(|t| title_of(&t)))
 }
+fn wish(how: &str) -> String { let how: String = how.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(400).collect(); if how.is_empty() { how } else { format!(" The user wants titles like this, which counts more than the rules above (80 characters at most): {how}") } }
 /// What an agent's small model says to one question, without tools, outside any project.
 pub fn answer(harness: &str, prompt: &str, model: &Value, base: &Env) -> Option<String> { question(harness, prompt, model, base, None, |_| {}).ok() }
 /// The same. With a folder it is asked there, may read its files, and takes its time.
@@ -377,6 +379,8 @@ mod tests {
         assert!(d.join("antigravity-cli/last_check.timestamp").exists() && d.join("antigravity-cli/antigravity-oauth-token").exists() && !d.join("config").exists());
         let p = h.0.clone(); drop(h); assert!(!p.exists());
     }
+    #[test]
+    fn wishes() { assert_eq!(wish("  \n "), ""); assert!(wish("in French,\nwith a verb").ends_with(": in French, with a verb")); assert!(wish(&"x".repeat(5000)).len() < 600); }
     #[test]
     fn titles() {
         assert_eq!(title_of(&said("\x1b[1mthinking\x1b[0m\n\n \"Fix the login page.\" \n", "")).as_deref(), Some("Fix the login page"));

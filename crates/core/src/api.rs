@@ -208,7 +208,7 @@ pub fn call(ch: &str, raw: &[Box<RawValue>]) -> Res<String> {
         "chat:bg-procs" => agentprocs::list(s(0), truthy(a(1))),
         "chat:bg-stop" => agentprocs::stop(s(0), a(1))?,
         "chat:busy-elsewhere" => agentprocs::elsewhere(s(0), &strings(a(1))),
-        "chat:title" => agentcli::title(s(0), s(1), a(2), &env()),
+        "chat:title" => agentcli::title(s(0), s(1), a(2), s(3), &env()),
         "agent:release-session" => agentprocs::release(s(0), s(1))?,
         "agent-login:start" => agentcli::login_start(s(0), if s(1).is_empty() { s(0) } else { s(1) }, &providers::env_for(s(0), env())),
         "agent-login:wait" => agentcli::login_wait(),
