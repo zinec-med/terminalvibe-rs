@@ -42,13 +42,10 @@ fn look() -> Vec<(String, PathBuf)> {
         let env = tv_core::util::env();
         for (name, files) in [("Google Chrome", &["google-chrome-stable", "google-chrome", "google-chrome-beta"][..]), ("Chromium", &["chromium", "chromium-browser"]), ("Brave", &["brave-browser", "brave-browser-stable", "brave"]), ("Microsoft Edge", &["microsoft-edge-stable", "microsoft-edge"]), ("Vivaldi", &["vivaldi-stable", "vivaldi"])] { if let Some(p) = files.iter().find_map(|f| tv_core::util::which(f, &env)) { l.push((name.into(), p)); } }
     }
-    l.sort_by_key(|b| shunned(&b.1)); l
+    l
 }
-/// Brave on Windows: its window comes into ours, but the pages in it stay plain or don't answer to the mouse and the keyboard. Unless the user wants it all the same.
-pub fn shunned(exe: &Path) -> bool { (cfg!(windows) || std::env::var_os("TERMINALVIBE_SHUN").is_some()) && exe.file_stem().is_some_and(|n| n.to_string_lossy().to_lowercase().starts_with("brave")) && !profile(exe).with_extension("anyway").is_file() }
-pub fn unshun(exe: &Path) { let f = profile(exe).with_extension("anyway"); if let Some(d) = f.parent() { let _ = std::fs::create_dir_all(d); } let _ = std::fs::write(f, ""); }
-/// Another one, that works.
-pub fn better(exe: &Path) -> Option<(String, PathBuf)> { browsers().into_iter().find(|b| b.1 != exe && !shunned(&b.1)) }
+/// Another one, should this one not start.
+pub fn better(exe: &Path) -> Option<(String, PathBuf)> { browsers().into_iter().find(|b| b.1 != exe) }
 /// Where it keeps its pages' data. (A snap may not look into hidden folders.)
 fn profile(exe: &Path) -> PathBuf {
     let name: String = exe.file_stem().map(|s| s.to_string_lossy().to_lowercase()).unwrap_or_default().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
@@ -121,8 +118,8 @@ fn ready(dir: &Path) {
     for n in ["Sessions", "Sessions_Encrypted"] { let _ = std::fs::remove_dir_all(dir.join("Default").join(n)); }
 }
 /// What it takes to have this browser draw in its window (see `drawn`), as found out before: for this version of it.
-pub fn draws(exe: &Path) -> u32 { let t = std::fs::read_to_string(profile(exe).with_extension("draws")).unwrap_or_default(); t.split_once(' ').filter(|t| t.0 == build(exe)).and_then(|t| t.1.trim().parse().ok()).unwrap_or(0) }
-pub fn drew(exe: &Path, way: u32) { let f = profile(exe).with_extension("draws"); if way == 0 { let _ = std::fs::remove_file(f); } else { let _ = std::fs::write(f, format!("{} {way}", build(exe))); } }
+pub fn draws(exe: &Path) -> u32 { let t = std::fs::read_to_string(profile(exe).with_extension("drawn")).unwrap_or_default(); t.split_once(' ').filter(|t| t.0 == build(exe)).and_then(|t| t.1.trim().parse().ok()).unwrap_or(0) }
+pub fn drew(exe: &Path, way: u32) { let f = profile(exe).with_extension("drawn"); if way == 0 { let _ = std::fs::remove_file(f); } else { let _ = std::fs::write(f, format!("{} {way}", build(exe))); } }
 /// Another one is there after each update.
 fn build(exe: &Path) -> String { std::fs::metadata(real(exe)).ok().map_or(String::new(), |m| format!("{}-{}", m.len(), m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |t| t.as_secs()))) }
 /// What it keeps only to draw and load faster: it makes that anew. (Damaged, it leaves pages blank: https://github.com/brave/brave-browser/issues/62762)
@@ -144,13 +141,14 @@ pub fn start(exe: &Path, k: f32, turn: u32, own_windows: bool, stage: u32, way: 
         c.arg(format!("--remote-debugging-io-pipes={},{}", l[0] as usize, l[1] as usize));
     }
     if own_windows { c.args(["--kiosk", "--window-position=-32000,-32000", "--disable-infobars"]); if cfg!(unix) { c.arg("--ozone-platform=x11"); } } else { c.arg("--headless=new"); }
+    // (On Windows Brave hides each new window from the system until it paints that window's frame. In ours it has none: it would stay hidden, unseen and deaf to the mouse.)
     c.args(["--remote-debugging-pipe", "--no-first-run", "--no-default-browser-check", "--no-startup-window", "--disable-backgrounding-occluded-windows", "--hide-crash-restore-bubble"]);
     // On Windows some start themselves once more, and lose the line to us: as somebody else when this program is run by an administrator, or (Edge) to be rid of a compatibility mode.
     if cfg!(windows) { c.args(["--do-not-de-elevate", "--edge-skip-compat-layer-relaunch"]); }
     if way == crate::drawn::PLAIN { c.arg("--disable-direct-composition"); }
-    if stage > 0 { c.arg("--disable-features=BackForwardCache,CalculateNativeWinOcclusion,Translate"); }
+    if stage > 0 { c.arg("--disable-features=BackForwardCache,CalculateNativeWinOcclusion,Translate,BraveWorkaroundNewWindowFlash"); }
     else {
-        c.args(["--disable-component-update", "--disable-background-networking", "--disable-sync", "--disable-domain-reliability", "--no-pings", "--disable-extensions", "--disable-features=BackForwardCache,SpareRendererForSitePerProcess,AutofillServerCommunication,AimServerEligibilityEnabled,AimServerRequestOnStartupEnabled,AimEnabled,NetworkTimeServiceQuerying,PreconnectToSearch,OptimizationHints,MediaRouter,Translate,CalculateNativeWinOcclusion,PreloadTopChromeWebUI,InitialWebUI,WebUIReloadButton,WebUIOmniboxPopup",
+        c.args(["--disable-component-update", "--disable-background-networking", "--disable-sync", "--disable-domain-reliability", "--no-pings", "--disable-extensions", "--disable-features=BackForwardCache,SpareRendererForSitePerProcess,AutofillServerCommunication,AimServerEligibilityEnabled,AimServerRequestOnStartupEnabled,AimEnabled,NetworkTimeServiceQuerying,PreconnectToSearch,OptimizationHints,MediaRouter,Translate,CalculateNativeWinOcclusion,PreloadTopChromeWebUI,BraveWorkaroundNewWindowFlash,InitialWebUI,WebUIReloadButton,WebUIOmniboxPopup",
             // Parts of it nobody sees here, each a process of its own.
             "--disable-component-extensions-with-background-pages", "--disable-default-apps"]);
         if exe.file_stem().is_some_and(|n| n.to_string_lossy().to_lowercase().contains("brave")) { c.args(["--disable-brave-rewards-extension", "--disable-brave-wayback-machine-extension", "--disable-webtorrent-extension", "--disable-brave-update"]); }

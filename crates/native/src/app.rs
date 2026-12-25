@@ -38,7 +38,7 @@ pub enum Hit {
 }
 /// The parts of a browser tab's toolbar.
 #[derive(Clone, Copy, PartialEq, Debug)] pub enum Past { Body, Close, Row(usize), Del(usize), Clear }
-#[derive(Clone, Copy, PartialEq, Debug)] pub enum On { Back, Forward, Reload, Url, Zoom, Ask, Pick, Out, Float, More, /** What is there instead of a page: once more, or in the system's browser. */ Retry, Away, /** With another browser as the engine, or with this one all the same. */ Swap, Anyway }
+#[derive(Clone, Copy, PartialEq, Debug)] pub enum On { Back, Forward, Reload, Url, Zoom, Ask, Pick, Out, Float, More, /** What is there instead of a page: once more, or in the system's browser. */ Retry, Away, /** With another browser as the engine. */ Swap }
 /// `sub`: it stands in the place of a chat, which has a pane of its own.
 pub struct Pane { pub sub: bool, pub float: bool, pub group: String, pub tab: Option<String>, pub rect: Rect, pub area: Rect, pub tv: Option<Arc<Tv>>, pub rows: Vec<bool>, pub last: Vec<bool> }
 pub struct Sash { pub rect: Rect, pub id: String, pub i: usize, pub row: bool, pub len: f64 }
@@ -287,7 +287,7 @@ impl App {
             Hit::Full(_) => key(if self.model.now().is_some_and(|w| w.max.is_some()) { "Restore" } else { "Maximize" }, "maximizeTab"), Hit::More(_) => "More actions".into(), Hit::Flip(_) => "Switch between chat and terminal".into(),
             Hit::Tab(t) => crate::veil::tab(self.tab(t)?), Hit::Sound(t) => if self.sounds(t)? { "Unmute tab" } else { "Mute tab" }.into(), Hit::Term(_) if crate::veil::emails() && self.address().is_some() => if self.address()? { "Click to hide" } else { "Click to show" }.into(), Hit::LockShut(_) | Hit::Toast(_, 1) => "Dismiss".into(), Hit::Slide(_, d) => if *d < 0 { "Scroll tabs left" } else { "Scroll tabs right" }.into(), Hit::Dock(_) => "Dock".into(),
             Hit::Lane(b, l) => { let g = self.model.now()?.groups().into_iter().find(|g| g.id == *b)?; let (v, n) = (g.lane(l)?, g.tabs.iter().filter(|t| t.lane() == Some(l)).count()); format!("{} \u{b7} {n} tab{} \u{b7} click to {}", v["name"].as_str().filter(|n| !n.is_empty()).unwrap_or("Group"), if n == 1 { "" } else { "s" }, if v["collapsed"] == true { "expand" } else { "collapse" }) } Hit::TabClose(_) => key("Close", "closeTerminal"),
-            Hit::Web(t, on) => match on { On::Back => "Back".into(), On::Forward => "Forward".into(), On::Reload => if self.web.page(t)?.loading { "Stop" } else { "Reload" }.into(), On::Ask => key("Ask the browser", "askBrowser"), On::Pick => "Pick an element".into(), On::Out => if self.extras.contains_key(t) { "Open as tab" } else { "Open in new tab" }.into(), On::Float => "Float".into(), On::More => "More".into(), On::Zoom => "Reset zoom".into(), On::Url | On::Retry | On::Away | On::Swap | On::Anyway => return None },
+            Hit::Web(t, on) => match on { On::Back => "Back".into(), On::Forward => "Forward".into(), On::Reload => if self.web.page(t)?.loading { "Stop" } else { "Reload" }.into(), On::Ask => key("Ask the browser", "askBrowser"), On::Pick => "Pick an element".into(), On::Out => if self.extras.contains_key(t) { "Open as tab" } else { "Open in new tab" }.into(), On::Float => "Float".into(), On::More => "More".into(), On::Zoom => "Reset zoom".into(), On::Url | On::Retry | On::Away | On::Swap => return None },
             Hit::Item(n) => { beside = true; self.menu.as_ref()?.item(*n).map(|i| i.tip.clone()).filter(|t| !t.is_empty())? }
             Hit::Past(Past::Close) => "Close".into(), Hit::Past(Past::Del(_)) => "Remove from history".into(),
             Hit::Past(Past::Row(i)) => self.past.as_ref()?.all.get(*i)?["url"].as_str()?.into(),
@@ -523,7 +523,6 @@ impl App {
             On::Reload => if p.failed.is_some() { let u = p.url.clone(); self.navigate(tab, &u); } else if p.loading { self.web.say(tab, "stop", json!({})); } else { self.web.say(tab, "reload", json!({})); },
             On::Retry => { let u = p.url.clone(); self.navigate(tab, &u); } On::Away => { let u = p.url.clone(); self.act(Act::Outside(u), true); }
             On::Swap => if let Some(b) = self.web.exe().and_then(|e| crate::driver::better(&e)) { crate::settings::put(self, "browserEngine", json!(b.1.to_string_lossy())); self.all = true; }
-            On::Anyway => if let Some(e) = self.web.exe() { crate::driver::unshun(&e); self.web.other(self.web.browser.clone()); self.engine_over(); }
             On::Url => { if self.bar.as_deref() != Some(tab) { p.bar.cur = p.bar.text.len(); p.bar.all = !p.bar.text.is_empty(); self.bar = Some(tab.into()); } else { p.bar.all = false; } }
             On::Zoom => self.web.unzoom(tab),
             On::Ask => { self.ask_page(tab); return; }

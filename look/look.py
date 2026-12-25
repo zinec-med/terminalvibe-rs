@@ -63,7 +63,7 @@ for r in RUNS:
     profile(exe, r.get('url', 'http://127.0.0.1:8123/page.html'))
     n = home.parent / 'browsers' / 'brave.anyway'; n.parent.mkdir(exist_ok=True); n.unlink(missing_ok=True)
     if not r.get('shun'): n.write_text('')
-    if r.get('clean'): import shutil; shutil.rmtree(n.parent / 'brave', ignore_errors=True); (n.parent / 'brave.draws').unlink(missing_ok=True)
+    if r.get('clean'): import shutil; shutil.rmtree(n.parent / 'brave', ignore_errors=True); (n.parent / 'brave.drawn').unlink(missing_ok=True)
     env = dict(os.environ, TV_WEB_TRACE='1', TERMINALVIBE_WEB_LOG='1', LOOK_FLAGS=(warp if r.get('warp') else '') + ' ' + r.get('flags', ''), **r.get('env', {}))
     if 'stage' in r: env['LOOK_STAGE'] = str(r['stage'])
     log = open(here / 'log.txt', 'w+', encoding='utf8', errors='replace'); p = subprocess.Popen([str(next((here.parent / r.get('app', 'app')).rglob('terminalvibe-native.exe')))], env=env, stdout=log, stderr=log)
