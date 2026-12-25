@@ -26,6 +26,8 @@ pub trait Sheet {
     fn did(&mut self, _a: &mut App, _what: &str) -> bool { true }
     /// It is the list of models of this chat.
     fn picks(&self, _chat: &str) -> bool { false }
+    /// Its one field looks through the list: what is typed goes there, whatever was clicked in it.
+    fn searching(&self) -> bool { false }
     /// Whether it shows how full this chat is.
     fn weighs(&self, _: &str) -> bool { false }
     fn hover(&mut self, _a: &mut App, _part: u32) {}

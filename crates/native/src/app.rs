@@ -293,7 +293,7 @@ impl App {
             Hit::Past(Past::Row(i)) => self.past.as_ref()?.all.get(*i)?["url"].as_str()?.into(),
             Hit::FindPrev => "Previous (Shift+Enter)".into(), Hit::FindNext => "Next (Enter)".into(), Hit::FindClose => "Close (Esc)".into(),
             Hit::Chat(t, on) => { let l = self.chat_tip(t, on)?; if l.is_empty() { return None; } l }
-            Hit::Over(t, i) => self.over_tip(t, *i)?, Hit::Pilot(t, 2) => self.pilot_tip(t)?,
+            Hit::Over(t, i) => self.over_tip(t, *i)?, Hit::Pilot(t, 2) => self.pilot_tip(t)?, Hit::Pilot(_, 4) => "Agent and model".into(),
             Hit::Beside(h, p) => self.beside_tip(h, *p)?, Hit::Page(t) => self.web.page(t)?.tip.clone(), Hit::Sheet(p) => self.sheet.as_ref()?.tip(self, *p)?,
             Hit::Ws(id) => {
                 let w = self.model.ws.iter().find(|w| w.id == *id)?;
@@ -1086,8 +1086,6 @@ impl App {
         self.changed();
     }
     pub fn palette(&mut self, m: crate::palette::Mode) { let p = crate::palette::Palette::new(self, m); self.open_sheet(Box::new(p)); }
-    /// What this window doesn't have is in the complete app: a second window, and a heavy one, so not without asking.
-    fn missing(&mut self, what: &str) { self.dialog = Some(Dialog { title: Some("Not in this window yet".into()), ready: true, label: format!("{what} can only be used in the complete app for now. It opens as a second window and takes about 400 MB of memory."), ok: "Open it", act: Act::Complete, ..Default::default() }); self.all = true; }
     fn complete(&mut self) {
         self.save_now();
         let near = std::env::current_exe().ok().and_then(|p| Some(p.parent()?.join(concat!("terminalvibe-desktop", env!("TV_EXE"))))).filter(|p| p.is_file()).or_else(|| tv_core::util::which("terminalvibe-desktop", &tv_core::util::env()));
@@ -1378,8 +1376,8 @@ impl App {
             let off = match h { Hit::Chat(t, Input | Btn(_) | Hint(_)) if *t == id => false, Hit::Chat(t, Bar) if *t == id => return, Hit::Chat(..) | Hit::None | Hit::Title | Hit::Pins | Hit::Folder(_) | Hit::Shelf(S::Body | S::Sec(_) | S::More(_) | S::Settle(_) | S::Unpin(_) | S::Kids(_)) => true, _ => false };
             if let Some(c) = self.chats.get_mut(&id) { if c.off != off { c.off = off; c.news = true; self.caret_at = Instant::now(); self.blink_on = true; } } return;
         } }
-        if self.menu.is_some() { return; } let now = self.wrote(h); let same = matches!((&had, &now), (Some(a), Some(b)) if a == b); let Some(f) = self.typing() else { return };
-        let off = if text { false } else if same { true } else { return }; if f.off.replace(off) != off { self.all = true; }
+        if self.menu.is_some() { return; } let looks = self.dialog.is_none() && self.sheet.as_ref().is_some_and(|s| s.searching()); let now = self.wrote(h); let same = matches!((&had, &now), (Some(a), Some(b)) if a == b); let Some(f) = self.typing() else { return };
+        let off = if text || looks { false } else if same { true } else { return }; if f.off.replace(off) != off { self.all = true; }
     }
     fn pressed_on(&mut self, b: MouseButton) {
         let (x, y) = self.mouse; if let (Hit::Rail(x, y), true) = (self.at(x, y), b == MouseButton::Left && self.edge().is_none()) { self.untip(); return self.rail_press(x, y); }
@@ -1402,7 +1400,7 @@ impl App {
         if self.shelf.typing != 0 && !matches!(h, Hit::Shelf(_)) { self.shelf_away(); }
         if let Hit::Past(p) = h { if b == MouseButton::Left { self.on_past(p); } return; }
         if !matches!(h, Hit::Web(_, On::More)) && self.past.take().is_some() { self.all = true; }
-        if self.bar.is_some() && !matches!(h, Hit::Web(_, On::Url)) { self.leave_bar(); } if self.ask_at.is_some() && !matches!(h, Hit::Pilot(..) | Hit::Web(_, On::Ask)) { self.ask_at = None; self.all = true; }
+        if self.bar.is_some() && !matches!(h, Hit::Web(_, On::Url)) { self.leave_bar(); } if self.ask_at.is_some() && !matches!(h, Hit::Pilot(..) | Hit::Web(_, On::Ask) | Hit::Sheet(_) | Hit::Outside) { self.ask_at = None; self.all = true; }
         if self.web_at == crate::blocks::PAGE && !matches!(&h, Hit::Page(p) if p == crate::blocks::PAGE) { self.web_at.clear(); self.web.focus(None); self.caret(); }
         if matches!(&h, Hit::Page(p) if p == crate::blocks::PAGE) {
             let Some((chat, _)) = self.blocks.at.clone() else { return }; self.focus(&chat); if b == MouseButton::Right { return self.block_menu(); } if b != MouseButton::Left { return; }
@@ -1722,7 +1720,7 @@ impl App {
             _ if k.starts_with("switchWs") => { let n: usize = k[8..].parse().unwrap_or(1); if let Some(id) = self.model.shown().get(n - 1).map(|w| w.id.clone()) { self.go(&id); } }
             "threads" => self.toggle_shelf(), "usageLimits" => self.open_usage(),
             "pullRequests" | "issues" => { let p = crate::pulls::Pulls::new(self, k == "issues"); self.open_sheet(Box::new(p)); }
-            _ => self.missing("This"),
+            _ => return false, // what it can't do here is left to the terminal
         }
         true
     }

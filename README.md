@@ -102,7 +102,7 @@ All repositories of your threads in one list: search by text or label, filter by
 </picture>
 
 - Chromium in any split: address field with search, history, find in page, zoom, downloads, PDF and image viewers, developer tools (`F12`) below, beside or in a window. Or [your own browser](#your-own-browser) as the engine.
-- **Ask the browser** (`Ctrl+Space`): say what you want done on the page, watch each step, stop with `Esc`. Needs Claude Code.
+- **Ask the browser** (`Ctrl+Space`): say what you want done on the page, watch each step, stop with `Esc`. Any installed agent and model can do it: choose it in the bar.
 - **Agents can use the page**: open the app, click through it, read its errors and take pictures while you watch.
 - **Point at an element** and copy it as a prompt.
 

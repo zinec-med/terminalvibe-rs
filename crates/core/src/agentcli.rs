@@ -261,17 +261,27 @@ pub fn limits(fresh: bool, base: &Env) -> Value {
 /// From its first message, by the small model of the agent the chat uses (so on that agent's own plan) or the one
 /// picked in Settings. Run outside any project, so that no CLAUDE.md is loaded.
 pub fn title(harness: &str, message: &str, model: &Value, base: &Env) -> Value {
-    if message.trim().is_empty() || !re!(r"^[\w-]{1,40}$").is_match(harness) { return Value::Null; }
-    let pick = model.as_str().filter(|m| *m != "default" && !m.starts_with('-') && re!(r"^[\w.:/@+#-]{1,160}$").is_match(m)); // a name, never a flag
+    if message.trim().is_empty() { return Value::Null; }
     let prompt = format!("Write a 3-6 word title for a coding chat that starts with the message below. Reply with the title only: no quotes, no trailing period.\n\nMessage:\n{}", message.chars().take(2000).collect::<String>());
+    json!(answer(harness, &prompt, model, base).and_then(|t| title_of(&t)))
+}
+/// What an agent's small model says to one question, without tools, outside any project.
+pub fn answer(harness: &str, prompt: &str, model: &Value, base: &Env) -> Option<String> { question(harness, prompt, model, base, None, |_| {}).ok() }
+/// The same. With a folder it is asked there, may read its files, and takes its time.
+pub fn question(harness: &str, prompt: &str, model: &Value, base: &Env, at: Option<&std::path::Path>, told: impl FnOnce(i32)) -> Res<String> {
+    if !re!(r"^[\w-]{1,40}$").is_match(harness) { return Err("Unknown agent".into()); }
+    let pick = model.as_str().filter(|m| *m != "default" && !m.starts_with('-') && re!(r"^[\w.:/@+#-]{1,160}$").is_match(m)); // a name, never a flag
     let mut env = providers::env_for(harness, base.clone());
-    let Some(bin) = providers::detect_one(if harness == "antigravity" { "agy" } else { harness }, &env) else { return Value::Null };
-    let tmp = std::env::temp_dir();
+    let Some(bin) = providers::detect_one(if harness == "antigravity" { "agy" } else { harness }, &env) else { return Err("The agent isn't installed.".into()) };
+    let tmp = at.map_or_else(std::env::temp_dir, Into::into);
     let with = |flag: &'static str| pick.map(|p| vec![flag, p]).unwrap_or_default();
     let (small, glued, dir) = (std::cell::OnceCell::new(), format!("--prompt={prompt}"), show(&tmp));
     let mut json_kind = "";
     let mut file = None;
     let args: Vec<&str> = match harness {
+        "claude" if at.is_some() => [vec!["-p", "--output-format", "text"], with("--model"), vec!["--tools", "Read,Grep,Glob", "--no-session-persistence", &prompt]].concat(),
+        "codex" if at.is_some() => [vec!["exec", "--ephemeral", "--skip-git-repo-check", "-s", "read-only"], with("-m"), vec![&prompt]].concat(),
+        "antigravity" if at.is_some() => [vec!["-p", "--output-format", "text", "--mode", "plan", "--disable-slash-commands"], with("--model"), vec![&prompt]].concat(),
         "claude" => vec!["-p", "--output-format", "text", "--model", pick.unwrap_or("haiku"), "--effort", "low", "--tools", "", "--no-session-persistence", "--setting-sources", "", &prompt],
         "codex" => {
             let m = small.get_or_init(|| pick.map(str::to_owned).or_else(|| {
@@ -295,13 +305,43 @@ pub fn title(harness: &str, message: &str, model: &Value, base: &Env) -> Value {
         "amp" => vec!["-x", &prompt],
         "qwen" => [vec!["-p", &*prompt], with("--model")].concat(),
         "aider" => [vec!["--message", &prompt, "--no-auto-commits", "--no-git", "--yes-always"], with("--model")].concat(),
-        _ => return Value::Null,
+        _ => return Err("This agent can't be asked this way.".into()),
     };
-    let o = run(&bin, &args, Some(&tmp), Some(&env), Duration::from_secs(60));
+    let r = reply(&bin, &args, &tmp, &env, if at.is_some() { 900 } else { 90 }, json_kind, told);
     if let Some(f) = file { let _ = std::fs::remove_file(f); }
-    json!(title_of(&if o.ok { o.text() } else { String::new() }, json_kind))
+    r
 }
-fn title_of(raw: &str, kind: &str) -> Option<String> {
+/// One question about text that anyone may have written, a web page: the agent gets no tools for it, or as few as it allows
+/// (Cursor may still read files), in an empty folder of its own.
+pub fn bare(harness: &str, prompt: &str, model: &str, base: &Env, at: &std::path::Path, told: impl FnOnce(i32)) -> Res<String> {
+    let env = providers::env_for(harness, base.clone());
+    let Some(bin) = providers::detect_one(harness, &env) else { return Err("The agent isn't installed.".into()) };
+    std::fs::create_dir_all(at).map_err(|e| e.to_string())?;
+    let rules = at.join(".amp-no-tools.json");
+    if harness == "amp" && !config::write_json(&rules, &json!({ "amp.permissions": [{ "tool": "*", "action": "reject" }] })) { return Err("Amp's rules could not be written.".into()); }
+    let args = bare_args(harness, prompt, model, &show(&rules)).ok_or("This agent can't be asked this way.")?;
+    reply(&bin, &args.iter().map(String::as_str).collect::<Vec<_>>(), at, &env, 180, "", told)
+}
+fn bare_args(harness: &str, prompt: &str, model: &str, rules: &str) -> Option<Vec<String>> {
+    let l: &[&str] = match harness {
+        "cursor-agent" => &["-p", "--output-format", "text", "--mode", "ask", "--trust"],
+        "copilot" => &["--silent", "--available-tools=none", "--disable-builtin-mcps", "--no-custom-instructions"],
+        "amp" => &["--settings-file", rules],
+        "qwen" => &["--approval-mode", "default", "--exclude-tools", "run_shell_command,read_file,read_many_files,write_file,edit,notebook_edit,glob,grep_search,list_directory,web_fetch,web_search,agent,task,skill,save_memory"],
+        "aider" => &["--chat-mode", "ask", "--no-suggest-shell-commands", "--no-detect-urls", "--no-git", "--no-auto-commits", "--no-check-update", "--no-show-model-warnings", "--no-pretty", "--no-stream", "--yes-always"],
+        _ => return None,
+    };
+    let mut l: Vec<String> = l.iter().map(|a| (*a).into()).collect();
+    if harness != "amp" && model != "default" && !model.starts_with('-') && re!(r"^[\w.:/@+#-]{1,160}$").is_match(model) { l.extend(["--model".into(), model.into()]); } // a name, never a flag
+    l.extend(match harness { "copilot" | "qwen" => Some("-p"), "amp" => Some("-x"), "aider" => Some("--message"), _ => None }.map(Into::into)); l.push(prompt.into());
+    Some(l)
+}
+fn reply(bin: &str, args: &[&str], at: &std::path::Path, env: &Env, secs: u64, kind: &str, told: impl FnOnce(i32)) -> Res<String> {
+    let o = run_told(bin, args, Some(at), Some(env), Duration::from_secs(secs), told);
+    if o.ok { Ok(said(&o.text(), kind)) } else if o.timed_out { Err("It took too long.".into()) } else { let t = said(&format!("{}\n{}", o.text(), o.err), ""); Err(t.lines().rev().map(str::trim).find(|l| !l.is_empty()).unwrap_or("The agent ended without an answer.").chars().take(300).collect()) }
+}
+/// The words in what an agent wrote.
+fn said(raw: &str, kind: &str) -> String {
     let mut said = String::new();
     if !kind.is_empty() {
         for e in raw.lines().filter(|l| l.trim_start().starts_with('{')).filter_map(|l| serde_json::from_str::<Value>(l.trim()).ok()) {
@@ -313,7 +353,9 @@ fn title_of(raw: &str, kind: &str) -> Option<String> {
             };
         }
     }
-    let out = re!(r"\x1b\[[0-9;]*[A-Za-z]").replace_all(if said.trim().is_empty() { raw } else { &said }, "").into_owned();
+    re!(r"\x1b\[[0-9;]*[A-Za-z]").replace_all(if said.trim().is_empty() { raw } else { &said }, "").into_owned()
+}
+fn title_of(out: &str) -> Option<String> {
     let l = out.trim().lines().map(str::trim).filter(|l| !l.is_empty()).last()?;
     let quote = |c: char| matches!(c, '"' | '\'' | '`' | '*') || c.is_whitespace();
     let t = l.trim_start_matches(|c| quote(c) || c == '#').trim_end_matches(|c| quote(c) || c == '.');
@@ -366,12 +408,20 @@ mod tests {
     }
     #[test]
     fn titles() {
-        assert_eq!(title_of("\x1b[1mthinking\x1b[0m\n\n \"Fix the login page.\" \n", "").as_deref(), Some("Fix the login page"));
-        assert_eq!(title_of("{\"type\":\"text\",\"part\":{\"text\":\"Add \"}}\nnoise\n{\"type\":\"text\",\"part\":{\"text\":\"tests\"}}", "opencode").as_deref(), Some("Add tests"));
-        assert_eq!(title_of("{\"type\":\"model.streaming\",\"payload\":{\"kind\":\"text_delta\",\"delta\":\"## Hi\"}}", "zcode").as_deref(), Some("Hi"));
-        assert_eq!(title_of(&"x".repeat(81), ""), None);
+        assert_eq!(title_of(&said("\x1b[1mthinking\x1b[0m\n\n \"Fix the login page.\" \n", "")).as_deref(), Some("Fix the login page"));
+        assert_eq!(title_of(&said("{\"type\":\"text\",\"part\":{\"text\":\"Add \"}}\nnoise\n{\"type\":\"text\",\"part\":{\"text\":\"tests\"}}", "opencode")).as_deref(), Some("Add tests"));
+        assert_eq!(title_of(&said("{\"type\":\"model.streaming\",\"payload\":{\"kind\":\"text_delta\",\"delta\":\"## Hi\"}}", "zcode")).as_deref(), Some("Hi"));
+        assert_eq!(title_of(&said(&"x".repeat(81), "")), None);
     }
     #[cfg(unix)]
+    #[test]
+    fn bare_questions() {
+        for h in ["cursor-agent", "copilot", "amp", "qwen", "aider"] {
+            let a = bare_args(h, "Page: hi", "x-1", "/r.json").unwrap(); assert_eq!(a.last().unwrap(), "Page: hi"); assert_eq!(a.iter().any(|a| a == "x-1"), h != "amp");
+            assert!(!bare_args(h, "p", "--yolo", "/r").unwrap().iter().any(|a| a == "--yolo"));
+        }
+        assert!(bare_args("claude", "p", "default", "").is_none());
+    }
     #[test]
     fn signing_in() {
         // A stand-in: prints the page, then takes or refuses the pasted code.

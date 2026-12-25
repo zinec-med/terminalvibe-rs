@@ -124,7 +124,9 @@ pub struct Output { pub ok: bool, pub code: Option<i32>, pub out: Vec<u8>, pub e
 impl Output { pub fn text(&self) -> String { String::from_utf8_lossy(&self.out).into_owned() } }
 
 /// Run a program to its end, or kill it at the timeout. Its stdin is empty.
-pub fn run(file: &str, args: &[&str], cwd: Option<&Path>, env: Option<&Env>, timeout: Duration) -> Output {
+pub fn run(file: &str, args: &[&str], cwd: Option<&Path>, env: Option<&Env>, timeout: Duration) -> Output { run_told(file, args, cwd, env, timeout, |_| {}) }
+/// The same, and `told` its number once it runs.
+pub fn run_told(file: &str, args: &[&str], cwd: Option<&Path>, env: Option<&Env>, timeout: Duration, told: impl FnOnce(i32)) -> Output {
     let mut c = crate::sys::command(file);
     c.args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     if let Some(d) = cwd { c.current_dir(d); }
@@ -139,6 +141,7 @@ pub fn run(file: &str, args: &[&str], cwd: Option<&Path>, env: Option<&Env>, tim
     let errs = std::thread::spawn(move || { let mut b = vec![]; let _ = stderr.read_to_end(&mut b); String::from_utf8_lossy(&b).into_owned() });
     let mut stdout = child.stdout.take().unwrap();
     let pid = child.id() as i32;
+    told(pid);
     let done = std::sync::Arc::new((std::sync::Mutex::new(false), std::sync::Condvar::new()));
     let watch = done.clone();
     let killer = std::thread::spawn(move || {

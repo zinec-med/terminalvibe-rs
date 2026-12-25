@@ -27,6 +27,7 @@ fn message(c: &mut Core, m: &Value) {
     let call = text(&p["toolCallId"]);
     let failed = p["result"]["success"] == false;
     match (m["type"].as_str().unwrap_or(""), p["kind"].as_str().unwrap_or("")) {
+        ("model.streaming", "text_delta") if c.ear.is_some() => c.word(p["delta"].as_str().unwrap_or("")),
         ("model.streaming", k @ ("text_delta" | "reasoning_delta")) => acp::say(c, if k == "text_delta" { "assistant" } else { "thinking" }, p["delta"].as_str().unwrap_or("")),
         ("model.streaming", "tool_call") if !call.is_empty() => {
             acp::flush(c);

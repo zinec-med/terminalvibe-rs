@@ -4,7 +4,7 @@ use super::*;
 use crate::transcript::text;
 
 #[derive(Default)]
-pub struct State { turn: Option<String> }
+pub struct State { turn: Option<String>, /** The answer whose words have come already. */ told: String }
 type Rest = Box<dyn FnOnce(&Shared) -> Res<()> + Send>;
 
 /// The permission pick: approval policy, a thread's sandbox, a turn's sandbox. Ask first says so too, over the
@@ -36,7 +36,8 @@ pub fn start(s: &Shared, st: Start) -> Res<Value> {
     p["cwd"] = st.cwd().into();
     p["approvalPolicy"] = policy.into();
     p["sandbox"] = sandbox.into();
-    p["developerInstructions"] = tools::codex_instructions().into();
+    let aside = st.str("aside"); if aside.is_some() { p["ephemeral"] = true.into(); }
+    p["developerInstructions"] = aside.map_or_else(tools::codex_instructions, Into::into).into();
     initialize(s, &st)?;
     let method = match (st.str("resume"), st.str("fork")) { (None, None) => "thread/start", (r, f) => { p["threadId"] = r.or(f).into(); p["excludeTurns"] = true.into(); if r.is_some() { "thread/resume" } else { "thread/fork" } } };
     let r = rpc(s, method, p, None)?;
@@ -84,6 +85,8 @@ pub fn message(c: &mut Core, m: &Value) {
             let e = &p["turn"]["error"]["message"];
             c.idle((p["turn"]["status"] == "failed").then(|| if truthy(e) { text(e) } else { "The turn failed".into() }));
         }
+        "item/agentMessage/delta" => { c.codex.told = text(&p["itemId"]); c.word(p["delta"].as_str().unwrap_or("")); }
+        "item/completed" if p["item"]["type"] == "agentMessage" => { if c.codex.told != text(&p["item"]["id"]) { c.word(p["item"]["text"].as_str().unwrap_or("")); } c.word("\n"); }
         "item/started" if compacting => c.compact(true),
         "item/completed" if compacting => c.compact(false),
         "serverRequest/resolved" => { let id = p["requestId"].clone(); c.close_asks(|a| a.request == id); }
@@ -125,7 +128,7 @@ pub fn send(c: &mut Core, text: String, steer: bool, images: &Value) -> Res<Rest
     Ok(Box::new(move |s| turn(s, text, input, steer, rev).inspect_err(|e| { let mut c = lock(s); if c.alive { c.idle(Some(e.clone())); } })))
 }
 fn turn(s: &Shared, text: String, mut input: Vec<Value>, steer: bool, rev: u64) -> Res<()> {
-    let mut names = skill_refs(&text);
+    let mut names = refs(s, &text);
     if !names.is_empty() {
         let cwd = lock(s).cwd.clone();
         let l = complete::dedupe([list_skills(s).unwrap_or_default(), complete::agent_skills(&cwd)].concat());
