@@ -128,7 +128,7 @@ impl App {
             self.top = true; if self.sheet.is_none() && self.dialog.is_none() && self.menu.is_none() && self.past.is_none() && self.find.is_none() { self.all = true; }
         }
         let mut s = std::mem::take(&mut self.motion.show); let on = self.animates(); let fresh = age == 0 || s.size != self.size; let only = std::mem::take(&mut self.motion.only) && !fresh; self.motion.moves = false;
-        for (id, r) in self.snap_pages() { let mut f = std::mem::replace(&mut self.fonts, crate::font::Fonts::none()); if let Some(c) = self.web.page(&id).and_then(|p| p.pic.as_ref()) { c.page(&mut Canvas::new(px, w, whole, &mut f), &id, r.x, r.y, r, true, &[]); } self.fonts = f; }
+        for (id, r) in self.snap_pages() { let mut f = std::mem::replace(&mut self.fonts, crate::font::Fonts::none()); if let Some(c) = self.web.page(&id).and_then(|p| p.pic.as_ref()) { c.page(&mut Canvas::new(px, w, whole, &mut f), &id, r.x, r.y, r, true, &[Rect::new(0, 0, c.w, c.h)]); } self.fonts = f; }
         if fresh { s.fade = None; s.layers.clear(); s.size = self.size; self.motion.behind.on = false; }
         let mut hurt: Vec<Rect> = vec![]; let card = px.is_empty() && self.fonts.deck.is_some(); for (i, (r, below)) in s.layers.drain(..).enumerate().rev().collect::<Vec<_>>() { if card { self.deck().back(deck::LAYER + i as u64, r); } else { put(px, w, r, &below); } hurt.push(r); }
         let sig = self.sig(); let was = std::mem::replace(&mut s.sig, sig); let slid = std::mem::take(&mut self.motion.slid); let soft = std::mem::take(&mut self.soft) && !slid; let hard = self.all && !soft;

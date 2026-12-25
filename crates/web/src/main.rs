@@ -44,7 +44,7 @@ impl Picture {
 }
 
 #[derive(Default)]
-struct Page { /** Where the right button went down on the screen (on X11: in the window), when the engine may show its menu for it; and where that menu is. */ own: Option<(i32, i32, std::time::Instant)>, own_at: Option<(i32, i32)>, take: u64, cut: bool, closing: bool, of: Option<String>, spot: Option<(i32, i32)>, n: u64, find: Option<(String, bool)>, browser: Option<Browser>, w: i32, h: i32, k: f32, shown: bool, focus: bool, /** It has a window of its own in the app's window: then the mouse, the keys and what it draws are its own affair. */ direct: bool, /** The keys that are the app's also in there: the held ones, and which. */ keys: Vec<(u32, String)>, zoom: f64, pic: Option<Picture>, old: VecDeque<Picture>, menu: Option<Rect>, menu_px: (Vec<u8>, i32, i32), watch: Option<Registration>, waiting: Vec<Value> }
+struct Page { /** Where the right button went down on the screen (on X11: in the window), when the engine may show its menu for it; and where that menu is. */ own: Option<(i32, i32, std::time::Instant)>, own_at: Option<(i32, i32)>, take: u64, cut: bool, closing: bool, of: Option<String>, spot: Option<(i32, i32)>, n: u64, /** How often it went out of sight. */ hid: u32, find: Option<(String, bool)>, browser: Option<Browser>, w: i32, h: i32, k: f32, shown: bool, focus: bool, /** It has a window of its own in the app's window: then the mouse, the keys and what it draws are its own affair. */ direct: bool, /** The keys that are the app's also in there: the held ones, and which. */ keys: Vec<(u32, String)>, zoom: f64, pic: Option<Picture>, old: VecDeque<Picture>, menu: Option<Rect>, menu_px: (Vec<u8>, i32, i32), watch: Option<Registration>, waiting: Vec<Value> }
 thread_local! { static PAGES: RefCell<HashMap<String, Page>> = RefCell::default(); static OVER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
 fn with<R>(id: &str, f: impl FnOnce(&mut Page) -> R) -> Option<R> { PAGES.with(|p| p.borrow_mut().get_mut(id).map(f)) }
 fn browser(id: &str) -> Option<Browser> { with(id, |p| p.browser.clone())? }
@@ -122,7 +122,7 @@ fn told(v: Value) {
     let own = direct(&id);
     if own { match &*what {
         "size" => { with(&id, |p| size(&v, p)); return; }
-        "show" => { with(&id, |p| p.shown = v["on"] == true); return; }
+        "show" => { with(&id, |p| p.shown = v["on"] == true); if v["on"] != true { rests(id); } return; }
         "keys" => { let l = v["l"].as_array().into_iter().flatten().filter_map(|k| Some((k[0].as_u64()? as u32, k[1].as_str()?.to_owned()))).collect(); with(&id, |p| p.keys = l); return; }
         "move" | "press" | "wheel" | "key" | "unmenu" => return,
         _ => {}
@@ -130,7 +130,7 @@ fn told(v: Value) {
     let mouse = || MouseEvent { x: (n("x") as f32 * k) as i32, y: (n("y") as f32 * k) as i32, modifiers: n("m") as u32 };
     match &*what {
         "size" => { let k = with(&id, |p| { let k = p.k; size(&v, p); k != p.k }); if k == Some(true) { h.notify_screen_info_changed(); if flat() { h.set_zoom_level(with(&id, |p| p.zoom + scales(p.k).1).unwrap_or(0.0)); } } h.was_resized(); }
-        "show" => { let on = v["on"] == true; if with(&id, |p| std::mem::replace(&mut p.shown, on)) != Some(on) { h.was_hidden((!on).into()); if on { h.invalidate(PaintElementType::VIEW); } } }
+        "show" => { let on = v["on"] == true; if !on { rests(id.clone()); } if with(&id, |p| std::mem::replace(&mut p.shown, on)) != Some(on) { h.was_hidden((!on).into()); if on { h.invalidate(PaintElementType::VIEW); } } }
         "focus" => { let on = v["on"] == true; with(&id, |p| p.focus = on); h.set_focus(on.into()); }
         // The engine's menu goes when the page loses the keyboard; that comes back at once.
         "unmenu" => if with(&id, |p| p.own_at).flatten().is_some() { h.set_focus(0); if with(&id, |p| p.focus) == Some(true) { h.set_focus(1); } },
@@ -203,6 +203,8 @@ const LINK: &str = r#"(() => { let open; class Line extends EventTarget {
 Object.assign(Line, { CONNECTING: 0, OPEN: 1, CLOSING: 2, CLOSED: 3 });
 window.WebSocket = Line; window.__tvGot = t => open?.tell(new MessageEvent('message', { data: t })); })()"#;
 fn watch(id: &str, h: &BrowserHost) { if with(id, |p| p.watch.is_none()) == Some(true) { let r = h.add_dev_tools_message_observer(Some(&mut Answers::new(id.into()))); with(id, |p| p.watch = r); } }
+/// A page nobody has seen for a while: it keeps all it is and does, but not what it only has to be quick on the screen.
+fn rests(id: String) { let n = with(&id, |p| { p.hid += 1; p.hid }); util::later(30_000, move || if with(&id, |p| (!p.shown && !p.closing).then_some(p.hid)).flatten() == n && n.is_some() { order(&id, "Memory.simulatePressureNotification", json!({ "level": "critical" })); order(&id, "HeapProfiler.collectGarbage", json!({})); }); }
 fn order(id: &str, method: &str, params: Value) -> u64 {
     if with(id, |p| p.closing) != Some(false) { return 0; }
     let (Some(h), Some(n)) = (browser(id).and_then(|b| b.host()), with(id, |p| { p.n += 1; OWN * 2 + p.n % 100_000_000 })) else { return 0 };

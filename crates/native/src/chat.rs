@@ -497,7 +497,7 @@ impl App {
             _ => I::Pointer,
         }
     }
-    pub fn chat_place(&mut self, id: &str) -> Option<(usize, usize)> { let (x, y) = self.pointer(); let c = self.chats.get(id)?; let y = y.clamp(c.body.y, c.body.y + c.body.h - 1); let py = y - c.body.y + c.top - c.column.1; let i = c.laid.chunks.iter().rposition(|k| py >= k.2)?; let k = &c.laid.chunks[i]; let (p, y) = (k.1.clone(), py - k.2); let x = x - c.column.0; Some((i, flow::place(&p, &mut self.fonts, x, y))) }
+    pub fn chat_place(&mut self, id: &str) -> Option<(usize, usize)> { let (x, y) = self.pointer(); let c = self.chats.get(id)?; let y = y.clamp(c.body.y, c.body.y + c.body.h - 1); let py = y - c.body.y + c.top - c.column.1; let i = c.laid.chunks.iter().rposition(|k| py >= k.2)?; let k = &c.laid.chunks[i]; let (p, y) = (k.1.clone(), py - k.2); let x = x - c.column.0; Some((i, flow::place(&p, &mut self.fonts, x, y, &c.slid))) }
     pub fn chat_press(&mut self, id: &str, on: On, n: u8) {
         self.focus(id); self.leave_mark(id);
         match on {

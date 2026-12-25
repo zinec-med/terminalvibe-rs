@@ -29,7 +29,7 @@ struct Note { shape: String, lines: Vec<String>, w: f32, h: f32, aim: Value, bor
 #[derive(Default)] pub struct Over {
     pos: Option<P>, v: P, way: Way, to: P, omega: f32, path: Path, done: Vec<u32>, finish: bool, by: Option<Instant>, last: Option<Instant>, trail: Vec<P>, line: Vec<P>, off_at: Option<Instant>, faded: Option<Instant>, ghost: Option<(Vec<P>, Instant)>,
     pulse: Option<(Instant, bool)>, soon: Option<bool>, pressed: bool, idle: Option<Instant>, away: bool, card: Card, rest_at: Option<Instant>, hide_at: Option<Instant>, opening: Option<bool>, on: Option<Instant>, off: Option<Instant>, dragged: bool,
-    busy: bool, work: bool, pub takeover: bool, pub open: bool, pub left: bool, told: Option<bool>, quiet: Option<(Instant, u64)>, since: Option<Instant>, notes: BTreeMap<String, Note>, spot: u8, hover: Option<Instant>, unhover: Option<Instant>, drawn: Vec<Rect>, icon: String, pub ws: String, beat: Option<Instant>,
+    busy: bool, work: bool, pub takeover: bool, pub open: bool, pub left: bool, told: Option<bool>, quiet: Option<(Instant, u64)>, since: Option<Instant>, notes: BTreeMap<String, Note>, spot: u8, hover: Option<Instant>, unhover: Option<Instant>, pub drawn: Vec<Rect>, /** When the page below was last looked at, and is being looked at. (Only pages in windows of their own.) */ pub looked: Option<Instant>, pub looking: Option<Instant>, icon: String, pub ws: String, beat: Option<Instant>, /** When it last did something. */ beat_at: Option<Instant>,
     /// It ended a stroke where nothing has a name: what it followed before must not call it back.
     apart: bool, aim: Option<P>,
 }
@@ -48,7 +48,7 @@ impl Over {
     fn live(&mut self, to: P, finish: bool, now: Instant) { if matches!(self.way, Way::Glide | Way::Path) { self.stop(); } if self.way != Way::Live { self.ghosts(now); self.restart(); } self.go(Way::Live, to, 24.0); self.finish = finish; }
     fn snap(&mut self, p: P) { self.stop(); (self.pos, self.v) = (Some(p), (0.0, 0.0)); self.trail = vec![p]; self.line.clear(); }
     fn fade_soon(&mut self, now: Instant) { self.rest_at = Some(now + ms(5000)); self.off_at = Some(now + ms(3000)); }
-    fn beat_now(&mut self, soft: bool, now: Instant) { if self.on.is_none() { return; } self.pulse = Some((now, soft)); self.fade_soon(now); }
+    fn beat_now(&mut self, soft: bool, now: Instant) { if self.on.is_none() { return; } self.beat_at = Some(now); self.pulse = Some((now, soft)); self.fade_soon(now); }
     /// It has arrived.
     fn arrive(&mut self, to: P, now: Instant) { let done = self.finish || matches!(self.way, Way::Glide if self.finish) || self.way == Way::Path; if self.way == Way::Path { self.pressed = false; } self.way = Way::Still; (self.pos, self.v) = (Some(to), (0.0, 0.0)); self.trail.push(to); self.line = std::mem::take(&mut self.trail); if done { self.dive(now); } self.free(); }
     fn dive(&mut self, now: Instant) { self.v = (0.0, 0.0); self.idle = Some(now); match self.soon.take() { Some(s) => self.beat_now(s, now), None => self.fade_soon(now) } }
@@ -189,6 +189,11 @@ impl App {
         if self.over.is_empty() { return None; } let calm = self.calm(); let mut next: Option<Instant> = None; for key in self.over.keys().cloned().collect::<Vec<_>>() {
             let (w, h) = self.extent_of(&key); let unseen = self.unseen(&key); let r = self.page_rect(&key); let k = self.scale; if self.tab(&key).is_none() { if let Some(mut o) = self.over.remove(&key) { o.free(); } continue; }
             let o = self.over.get_mut(&key).unwrap(); let mut by = |t: Instant| next = Some(next.map_or(t, |n: Instant| n.min(t))); let past = |t: &mut Option<Instant>| t.take_if(|t| *t <= now).is_some();
+            // What is seen around the cursor and at the edges has to be the page as it is now.
+            if !unseen && (o.on.is_some() || o.locked()) && self.web.page(&key).is_some_and(|p| p.direct && p.taken != 0 && p.failed.is_none()) {
+                let gap = if o.way != Way::Still || o.beat_at.is_some_and(|t| now < t + ms(1500)) { 90 } else { 400 }; let due = match (o.looking, o.looked) { (Some(t), _) => t + ms(2000), (_, Some(t)) => t + ms(gap), _ => now };
+                if due <= now { o.looking = Some(now); by(now + ms(2000)); self.web.say(&key, "cdp", json!({ "send": { "id": crate::app::LOOK, "method": "Page.captureScreenshot", "params": { "format": "jpeg", "quality": 90, "optimizeForSpeed": true } } })); } else { by(due); }
+            } let o = self.over.get_mut(&key).unwrap();
             // An agent that says nothing more must not keep a page for good.
             if let Some((t, n)) = o.quiet { if t <= now { let ws = o.ws.clone(); if o.busy || self.ws_works(&ws, "") { self.over.get_mut(&key).unwrap().quiet = Some((now + ms(n), n)); } else { self.over_gone(&key); } } } let o = self.over.get_mut(&key).unwrap(); if let Some(q) = o.quiet { by(q.0); }
             if past(&mut o.hide_at) { if o.opening.is_some() { self.over_loaded(&key); } else { self.over_gone(&key); } } let o = self.over.get_mut(&key).unwrap(); if past(&mut o.rest_at) { o.card.rest = true; o.beat = None; } if past(&mut o.off_at) { o.faded = Some(now); o.beat = None; }
@@ -234,16 +239,18 @@ impl App {
     // ── Painting ──
     /// All of it that lies in `part` of the page at `r`.
     pub fn over_paint(&mut self, cv: &mut Canvas, key: &str, r: Rect, part: Rect) {
-        let Some(n) = self.over.get(key).map(|o| o.icon.clone()) else { return }; let side = (18.0 * self.scale).round() as i32; let mut logos = std::mem::take(&mut self.logos); let logo = logos.get(&n, side); let o = &self.over[key]; let was = cv.clip; cv.clip = part.cut(&was); let (t, k, now) = (&self.theme, self.scale, Instant::now());
+        let Some(n) = self.over.get(key).map(|o| o.icon.clone()) else { return }; let side = (18.0 * self.scale).round() as i32; let mut logos = std::mem::take(&mut self.logos); let logo = logos.get(&n, side); let o = &self.over[key]; let was = cv.clip; cv.clip = part.cut(&was); cv.reach = Some(r); let (t, k, now) = (&self.theme, self.scale, Instant::now());
         if o.locked() { ring(cv, r, t.accent, k, o.since.map_or(1.0, |s| along(s, now, 140.0))); }
         if !o.takeover { if o.on.is_some() { let shown = o.on.map_or(1.0, |s| along(s, now, 110.0)) * (1.0 - o.off.map_or(0.0, |s| along(s, now, 110.0))); let (w, h) = (r.w as f32 / k, r.h as f32 / k); for n in o.notes.values() { note(cv, n, r, w, h, t, k, now); } draw(cv, o, r, w, h, t, k, now, shown, self.calm(), logo); } }
         let show = match (o.hover, o.unhover) { (Some(s), _) => along(s, now, 160.0), (_, Some(s)) => 1.0 - along(s, now, 160.0), _ => 0.0 };
         if show > 0.0 { let mut f = std::mem::replace(cv.fonts, Fonts::none()); let b = self.bar_rect(key, r, &mut f); *cv.fonts = f; if let Some((b, l)) = b { bar(cv, b, &l, o, t, k, show, &self.hover, key); } }
-        cv.clip = was; self.logos = logos;
+        (cv.clip, cv.reach) = (was, None); self.logos = logos;
     }
 }
 /// A still ring of light along the page's edges.
 fn ring(cv: &mut Canvas, r: Rect, c: Rgb, k: f32, a: f32) {
+    // (Farther in, one doesn't see any of it: a page in a window of its own has that for itself.)
+    let n = (14.0 * k) as i32; for s in [Rect { h: n, ..r }, Rect { y: r.y + r.h - n, h: n, ..r }, Rect { w: n, ..r }, Rect { x: r.x + r.w - n, w: n, ..r }] { cv.mark(s); }
     let far = (30.0 * k) as i32; let fall = |d: f32, s: f32| { let x = d / (s * k); 0.5 * (-0.717 * x - 0.416 * x * x).exp() }; let q = cv.clip.cut(&r); if q.x > r.x + far && q.y > r.y + far && q.x + q.w < r.x + r.w - far && q.y + q.h < r.y + r.h - far { return; }
     let l: Vec<f32> = (0..=far).map(|d| { let d = d as f32 + 0.5; let line = if d < k.max(1.0) { 0.7 } else { 0.0 }; let mut keep = 1.0 - line; for (s, m) in [(5.0, 0.45), (14.0, 0.25)] { keep *= 1.0 - m * fall(d, s); } (1.0 - keep) * a }).collect();
     if cv.deck().is_some() {
@@ -257,7 +264,9 @@ fn ring(cv: &mut Canvas, r: Rect, c: Rgb, k: f32, a: f32) {
 }
 /// Where the pixel is, how far from a line of points, and how far along it.
 fn trail(cv: &mut Canvas, p: &[P], r: Rect, k: f32, c: Rgb, wide: f32, alpha: f32, grow: bool) {
-    if p.len() < 2 || alpha <= 0.0 { return; } let p: Vec<P> = p.iter().map(|q| (r.x as f32 + q.0 * k, r.y as f32 + q.1 * k)).collect(); let half = wide * k / 2.0; let (a, b) = (p[0], *p.last().unwrap()); let (gx, gy) = (b.0 - a.0, b.1 - a.1); let g = (gx * gx + gy * gy).max(0.01);
+    if p.len() < 2 || alpha <= 0.0 { return; } let p: Vec<P> = p.iter().map(|q| (r.x as f32 + q.0 * k, r.y as f32 + q.1 * k)).collect(); let half = wide * k / 2.0; let (a, b) = (p[0], *p.last().unwrap());
+    // In parts, so that a long one doesn't take all that lies beside it.
+    for l in p.chunks(6.max(p.len() / 24)).scan(None, |was: &mut Option<P>, l| { let from = was.unwrap_or(l[0]); *was = l.last().copied(); Some((from, l)) }) { let (mut x0, mut y0, mut x1, mut y1) = (l.0 .0, l.0 .1, l.0 .0, l.0 .1); for q in l.1 { (x0, y0, x1, y1) = (x0.min(q.0), y0.min(q.1), x1.max(q.0), y1.max(q.1)); } let m = half + 1.5; cv.mark(Rect::new((x0 - m) as i32, (y0 - m) as i32, (x1 - x0 + 2.0 * m) as i32 + 1, (y1 - y0 + 2.0 * m) as i32 + 1)); } let (gx, gy) = (b.0 - a.0, b.1 - a.1); let g = (gx * gx + gy * gy).max(0.01);
     let e = |f: fn(f32, f32) -> f32, k: fn(&P) -> f32| p.iter().map(k).reduce(f).unwrap(); let all = Rect::new((e(f32::min, |p| p.0) - half) as i32 - 1, (e(f32::min, |p| p.1) - half) as i32 - 1, 0, 0); let q = Rect { w: (e(f32::max, |p| p.0) + half) as i32 + 3 - all.x, h: (e(f32::max, |p| p.1) + half) as i32 + 3 - all.y, ..all }.cut(&cv.clip).cut(&r); if q.w <= 0 || q.h <= 0 { return; }
     // Each pixel takes the nearest part of the line once, so that the light doesn't add up where parts meet.
     let mut near = vec![f32::MAX; (q.w * q.h) as usize]; for s in p.windows(2) { let (a, b) = (s[0], s[1]); let (dx, dy) = (b.0 - a.0, b.1 - a.1); let l = (dx * dx + dy * dy).max(1e-6); let m = half + 1.0; let (x0, x1, y0, y1) = ((a.0.min(b.0) - m) as i32, (a.0.max(b.0) + m) as i32 + 1, (a.1.min(b.1) - m) as i32, (a.1.max(b.1) + m) as i32 + 1);
@@ -287,7 +296,7 @@ fn draw(cv: &mut Canvas, o: &Over, r: Rect, w: f32, h: f32, t: &Theme, k: f32, n
 fn near(a: Rgb, b: Rgb) -> bool { let d = |s: u32| ((a >> s & 255) as i32 - (b >> s & 255) as i32).abs(); d(16) + d(8) + d(0) < 150 }
 /// The arrow with its round corners and the shade under it.
 fn arrow(cv: &mut Canvas, p: &[P; 4], round: f32, c: Rgb, k: f32, a: f32) {
-    let far = 12.0 * k; let e = |f: fn(f32, f32) -> f32, k: fn(&P) -> f32| p.iter().map(k).reduce(f).unwrap(); let q = Rect::new((e(f32::min, |p| p.0) - far) as i32, (e(f32::min, |p| p.1) - far) as i32, 0, 0); let q = Rect { w: (e(f32::max, |p| p.0) + far) as i32 + 2 - q.x, h: (e(f32::max, |p| p.1) + far * 1.4) as i32 + 2 - q.y, ..q }.cut(&cv.clip);
+    let far = 12.0 * k; let e = |f: fn(f32, f32) -> f32, k: fn(&P) -> f32| p.iter().map(k).reduce(f).unwrap(); let q = Rect::new((e(f32::min, |p| p.0) - far) as i32, (e(f32::min, |p| p.1) - far) as i32, 0, 0); let q = Rect { w: (e(f32::max, |p| p.0) + far) as i32 + 2 - q.x, h: (e(f32::max, |p| p.1) + far * 1.4) as i32 + 2 - q.y, ..q }; cv.mark(q); let q = q.cut(&cv.clip);
     let away = |x: f32, y: f32| { let mut d = f32::MAX; let mut odd = false; for i in 0..4 { let (a, b) = (p[i], p[(i + 1) % 4]); let (dx, dy) = (b.0 - a.0, b.1 - a.1); let t = (((x - a.0) * dx + (y - a.1) * dy) / (dx * dx + dy * dy).max(1e-6)).clamp(0.0, 1.0); d = d.min((x - a.0 - t * dx).hypot(y - a.1 - t * dy)); if (a.1 > y) != (b.1 > y) && x < dx * (y - a.1) / dy + a.0 { odd = !odd; } } (if odd { -d } else { d }) - round };
     if cv.deck().is_some() {
         let mut m = [vec![], vec![], vec![]]; for y in q.y..q.y + q.h { for x in q.x..q.x + q.w { let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5); let on = (0.5 - away(fx, fy)).clamp(0.0, 1.0); let s = |dy: f32, wide: f32, much: f32| if on < 1.0 { (1.0 - (away(fx, fy - dy) / wide + 0.5)).clamp(0.0, 1.0) * much } else { 0.0 }; for (m, v) in m.iter_mut().zip([s(k, 2.0 * k, 0.4), s(3.0 * k, 10.0 * k, 0.28), on]) { m.push((v * a * 255.0) as u8); } } }

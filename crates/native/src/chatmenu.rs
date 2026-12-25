@@ -39,10 +39,9 @@ fn finds(t: &str, q: &str) -> Vec<(usize, usize)> {
 }
 impl Seek {
     pub fn run(&mut self, laid: &crate::thread::Laid, f: &mut Fonts, keep: bool) {
-        let mut l: Vec<(usize, i32, i32, Mark)> = vec![]; let mark = |inner, r: (usize, usize)| Mark { inner, from: r.0, to: r.1, c: 0, ink: None };
+        let mut l: Vec<(usize, i32, i32, Mark)> = vec![]; let mark = |r: (usize, usize)| Mark { from: r.0, to: r.1, c: 0, ink: None };
         if !self.q.is_empty() { for (i, (_, p, _)) in laid.chunks.iter().enumerate() { for s in &p.said {
-            for r in finds(p.text.get(s.text.0..s.text.1).unwrap_or(""), &self.q) { let r = (r.0 + s.text.0, r.1 + s.text.0); let at = p.spot(f, r.0).unwrap_or_default(); l.push((i, at.1, at.0 as i32, mark(None, r))); }
-            for (n, o) in p.ops.iter().enumerate().take(s.ops.1).skip(s.ops.0) { if let flow::Op::Box(b) = o { for r in finds(&b.part.text, &self.q) { let at = b.part.spot(f, r.0).unwrap_or_default(); l.push((i, b.r.y + at.1, at.0 as i32, mark(Some(n), r))); } } }
+            for r in finds(p.text.get(s.text.0..s.text.1).unwrap_or(""), &self.q) { let r = (r.0 + s.text.0, r.1 + s.text.0); let at = p.spot(f, r.0).unwrap_or_default(); l.push((i, at.1, at.0 as i32, mark(r))); }
         } } }
         l.sort_by_key(|x| (x.0, x.1, x.2)); self.l = l.into_iter().map(|x| (x.0, x.3)).collect(); self.at = if keep { self.at.min(self.l.len().saturating_sub(1)) } else { 0 };
     }
@@ -50,7 +49,7 @@ impl Seek {
 /// What to show clearly: the words found, and a passage that was asked for, which fades.
 pub fn marks(c: &mut Chat, t: &Theme) -> (Vec<(usize, Mark)>, Option<(String, Mark)>) {
     let soft = mix(t.bg, t.accent, 0.32); let l = c.seek.as_ref().map_or(vec![], |s| s.l.iter().enumerate().map(|(n, m)| (m.0, if n == s.at { Mark { c: t.accent, ink: Some(0x0d1017), ..m.1 } } else { Mark { c: soft, ..m.1 } })).collect());
-    let f = c.flash.as_ref().and_then(|f| { let age = f.3.elapsed().as_secs_f32(); let how = if age < 0.25 { age * 4.0 } else { 1.0 - (age - 1.2).max(0.0) / 1.2 }; (how > 0.0).then(|| (f.0.clone(), Mark { inner: None, from: f.1, to: f.2, c: mix(t.bg, t.accent, 0.38 * how), ink: None })) }); if f.is_none() { c.flash = None; }
+    let f = c.flash.as_ref().and_then(|f| { let age = f.3.elapsed().as_secs_f32(); let how = if age < 0.25 { age * 4.0 } else { 1.0 - (age - 1.2).max(0.0) / 1.2 }; (how > 0.0).then(|| (f.0.clone(), Mark { from: f.1, to: f.2, c: mix(t.bg, t.accent, 0.38 * how), ink: None })) }); if f.is_none() { c.flash = None; }
     (l, f)
 }
 /// A text without its spaces, and where each letter was.
@@ -59,7 +58,7 @@ fn folded(t: &str) -> (String, Vec<usize>) { let mut s = String::new(); let mut 
 pub fn bring(a: &mut App, f: &mut Fonts, c: &mut Chat, id: &str, end: i32) {
     let mut to = None; let room = c.body.h;
     if let Some(s) = &mut c.seek { if s.go && (c.loaded || !s.l.is_empty()) { s.go = false; if let Some((i, m)) = s.l.get(s.at) { let (_, p, y) = &c.laid.chunks[*i];
-        to = match m.inner { None => p.spot(f, m.from).map(|q| y + q.1), Some(n) => if let flow::Op::Box(b) = &p.ops[n] { b.part.spot(f, m.from).map(|q| { let (sx, sy) = b.at(&c.slid); let x = q.0 as i32; if x < sx || x > sx + b.r.w - 20 || q.1 < sy || q.1 > sy + b.r.h { c.slid.insert(b.key.clone(), ((x - b.r.w / 2).max(0), (q.1 - b.r.h / 2).max(0))); } y + b.r.y + q.1.min(b.r.h) }) } else { None } }; } } }
+        to = p.spot(f, m.from).map(|q| y + q.1); if let Some(b) = p.ops.iter().find_map(|o| match o { flow::Op::Box(b) if (b.text.0..b.text.1).contains(&m.from) => Some(b), _ => None }) { if let Some(q) = b.part.spot(f, m.from - b.text.0) { let (sx, sy) = b.at(&c.slid); let x = q.0 as i32; if x < sx || x > sx + b.r.w - 20 || q.1 < sy || q.1 > sy + b.r.h { c.slid.insert(b.key.clone(), ((x - b.r.w / 2).max(0), (q.1 - b.r.h / 2).max(0))); } } } } } }
     if let Some(t) = c.jump.take() {
         let want = folded(&t).0; let hit = c.laid.chunks.iter().rev().find_map(|(key, p, y)| { let (s, at) = folded(&p.text); let i = p.said.iter().filter(|s| !s.mine).find_map(|q| { let from = at.partition_point(|x| *x < q.text.0); s.get(from..)?.find(&want).map(|n| n + from) })?; let top = p.said.iter().filter(|s| !s.mine && s.text.0 <= at[i]).map(|s| s.text.0).max().and_then(|t| p.spot(f, t)).map_or(*y, |q| y + q.1); Some((key.clone(), at[i], at[i + want.len() - 1] + 1, y + p.spot(f, at[i])?.1, top)) }).filter(|_| !want.is_empty());
         match hit { Some((.., top)) if c.above => { c.top = (top + c.column.1 - (27.0 * a.scale) as i32).clamp(0, end); c.stick = c.top >= end; } Some((key, from, e, y, _)) => { c.flash = Some((key, from, e, Instant::now())); to = Some(y); } None if c.laid.hidden > 0 => { c.most = usize::MAX; c.stale = true; c.news = true; c.jump = Some(t); a.all = true; } None => a.say(if c.above { "The message is no longer available in this chat." } else { "The cited passage is no longer available in this chat." }) }

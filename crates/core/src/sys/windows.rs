@@ -137,7 +137,7 @@ impl Stop {
 // ── Processes ──
 #[derive(Clone, Debug)]
 /// `cpu` in seconds, `start` in 100 ns since 1601, `name` without `.exe`.
-pub struct Process { pub pid: i32, pub ppid: i32, pub name: String, pub cpu: f64, pub start: u64, pub mem: u64 }
+pub struct Process { pub pid: i32, pub ppid: i32, pub name: String, pub cpu: f64, pub start: u64, pub mem: u64, /** What of it nobody shares. */ pub own: u64 }
 #[link(name = "ntdll")]
 extern "system" { fn NtQuerySystemInformation(class: i32, to: *mut c_void, len: u32, need: *mut u32) -> i32; }
 fn get<T: Copy>(b: &[u8], at: usize) -> Option<T> { (at + size_of::<T>() <= b.len()).then(|| unsafe { std::ptr::read_unaligned(b.as_ptr().add(at).cast()) }) }
@@ -159,7 +159,7 @@ pub fn list() -> Vec<Process> {
         let g = |o: usize| get::<u64>(e, o).unwrap_or(0);
         let (len, name) = (get::<u16>(e, 0x38).unwrap_or(0) as usize / 2, g(0x40) as *const u16);
         let name = if name.is_null() || len == 0 { String::new() } else { String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(name, len) }) };
-        if g(0x50) != 0 { out.push(Process { pid: g(0x50) as i32, ppid: g(0x58) as i32, name: super::program(&name).to_owned(), cpu: (g(0x28) + g(0x30)) as f64 / 1e7, start: g(0x20), mem: g(0x90) }); }
+        if g(0x50) != 0 { out.push(Process { pid: g(0x50) as i32, ppid: g(0x58) as i32, name: super::program(&name).to_owned(), cpu: (g(0x28) + g(0x30)) as f64 / 1e7, start: g(0x20), mem: g(0x90), own: g(0x08) }); }
         match get::<u32>(e, 0) { Some(n) if n > 0 => at += n as usize, _ => break }
     }
     // A parent's number can belong to another program by now, started later: that is no parent.

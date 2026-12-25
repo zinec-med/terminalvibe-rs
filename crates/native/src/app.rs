@@ -23,7 +23,7 @@ use winit::event::{ElementState, Ime, KeyEvent, MouseButton, MouseScrollDelta};
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::window::{CursorIcon, ResizeDirection, Window};
 
-pub const TITLE: f32 = 32.0; pub const PICK: u32 = 1_000_000_001; /** The engine's own picture of a page, where the screen's can't be had. */ const LOOK: u32 = 1_000_000_009;
+pub const TITLE: f32 = 32.0; pub const PICK: u32 = 1_000_000_001; /** The engine's own picture of a page, where the screen's can't be had. */ pub const LOOK: u32 = 1_000_000_009;
 pub const HEAD: f32 = 32.0; pub const BAR: f32 = 40.0; pub const SASH: f32 = 4.0; pub const STRIP: f32 = 43.0;
 #[derive(Clone, PartialEq, Debug)]
 pub enum Hit {
@@ -388,7 +388,7 @@ impl App {
             "own-menu" => { self.web.own_menu = Some(id.clone()); if matches!(&self.drag, Some(Drag::Page(t, 2)) if *t == id) { self.drag = None; self.to_page(&id, "press", json!({ "b": 2, "n": 1, "up": true })); } }
             // Something of the engine's own menu that is this window's to do.
             "chose" => { let of = word("of"); let n = |k: &str| v[k].as_i64().unwrap_or(0) as i32; let a = match v["what"].as_str().unwrap_or("") { "tab" => Act::NewWeb(String::new(), of), "out" => Act::Outside(of), "copy" => Act::CopyText(of), "image" => Act::CopyImage(id.clone(), of), "find" => Act::Find(id.clone()), "inspect" => Act::Inspect(id.clone(), n("x"), n("y")), "print" => { tv_core::files::open(&of); return; }, _ => return }; self.act(a, true); self.all = true; }
-            "cdp" if v["got"]["id"] == LOOK => { if let Some(c) = v["got"]["result"]["data"].as_str().filter(|_| p.direct && p.taken != 0).and_then(tv_core::util::unb64).and_then(|b| image::load_from_memory(&b).ok()) { let c = c.to_rgb8(); let c = web::Picture::own(c.width() as i32, c.height() as i32, c.pixels().map(|p| u32::from_be_bytes([0, p[0], p[1], p[2]])).collect()); self.web.put(&id, c); self.all = true; } }
+            "cdp" if v["got"]["id"] == LOOK => { if let Some(o) = self.over.get_mut(&id) { o.looked = Some(Instant::now()); o.looking = None; self.tick = true; } if let Some(c) = v["got"]["result"]["data"].as_str().filter(|_| p.direct && p.taken != 0).map(str::to_owned) { std::thread::spawn(move || if let Some(c) = tv_core::util::unb64(&c).and_then(|b| image::load_from_memory(&b).ok()) { let c = c.to_rgb8(); crate::tell(crate::Ev::Look(id, c.width() as i32, c.height() as i32, c.pixels().map(|p| u32::from_be_bytes([0, p[0], p[1], p[2]])).collect())); }); } }
             "cdp" if v["got"]["id"] == PICK => { p.picking = false; self.all = true; let x = v["got"]["result"]["result"]["value"].clone(); if x.is_object() {
                 // The frame around it goes away first: the page's own picture is taken when the window over it opens.
                 if p.direct && v["late"].is_null() { let mut v = v.clone(); v["late"] = json!(true); p.picking = true; std::thread::spawn(move || { std::thread::sleep(Duration::from_millis(90)); crate::tell(crate::Ev::Web(v)); }); return; }
@@ -559,7 +559,7 @@ impl App {
     /// This window itself was given the keyboard: whoever types in it now gets it.
     pub fn keys_back(&mut self) { match self.web_active().filter(|i| self.web.typed(i)) { Some(id) => { self.web.forget_keys(&id); self.tick = true; } None => self.web.slots.untype() } }
     /// One clicked in a page's own window. (Where the engine says so by itself, that is enough.)
-    pub fn page_clicked(&mut self, w: u64) { if let Some(id) = self.web.slots.whose(w) { self.clicked_page = true; self.page_takes(&id); self.clicked_page = false; self.web.forget_keys(&id); self.tick = true; } }
+    pub fn page_clicked(&mut self, w: u64) { if cfg!(windows) && !self.web.alien { return; } if let Some(id) = self.web.slots.whose(w) { self.clicked_page = true; self.page_takes(&id); self.clicked_page = false; self.web.forget_keys(&id); self.tick = true; } }
     /// Why this window has to know what a page with a window of its own looks like: something of ours lies over it, and is see-through at its edges.
     fn page_why(&self, id: &str, r: Rect) -> u32 {
         let near = self.tip.as_ref().is_some_and(|t| { let c = t.0.inset(-self.z(420.0)).cut(&r); c.w > 0 && c.h > 0 }); let held = matches!(self.drag, Some(Drag::Tab(_, true) | Drag::Lane(_, _, true) | Drag::Side(_, true) | Drag::Thread(_, true))) || self.motion.ghost.is_some() || self.motion.halved();
@@ -572,7 +572,8 @@ impl App {
             let Some(r) = self.page_rect(&id) else { continue }; let why = self.page_why(&id, r); if why == was { continue; }
             if why & !was != 0 { let s = crate::Stall::of("snap"); let got = self.web.slots.grab(&id); if std::env::var_os("TV_WEB_TRACE").is_some() { eprintln!("[snap] {:?} of {:?}", got.as_ref().map(|g| g.2.iter().filter(|p| **p == 0).count()), got.as_ref().map(|g| g.2.len())); }
                 let got = got.filter(|g| g.2.iter().filter(|p| **p == 0).count() < g.2.len() / 100 * 97);
-                if got.is_none() && was == 0 { self.web.say(&id, "cdp", json!({ "send": { "id": LOOK, "method": "Page.captureScreenshot", "params": { "format": "jpeg", "quality": 92 } } })); }
+                /* What another program draws there, the screen may not tell; that program does. */ let ask = cfg!(windows) && self.web.guest(&id);
+                if (got.is_none() || ask) && was == 0 { self.web.say(&id, "cdp", json!({ "send": { "id": LOOK, "method": "Page.captureScreenshot", "params": { "format": "jpeg", "quality": 92 } } })); }
                 if let Some((w, h, mut px)) = got {
                 // Where something lies over it already, what was taken before is still the best there is.
                 let old = self.web.page(&id).and_then(|p| p.pic.as_ref()).filter(|o| (o.w, o.h) == (w, h)); if let Some(o) = old { for c in self.web.slots.holes(&id) { let c = Rect { x: c.x - r.x, y: c.y - r.y, ..c }; o.draw(&mut px, w, 0, 0, c); } }
@@ -580,6 +581,10 @@ impl App {
             } drop(s); }
             if let Some(p) = self.web.pages.get_mut(&id) { p.taken = why; if why == 0 { p.pic = None; } p.news.clear(); }
         } new
+    }
+    /// The engine's own picture of a page has come: what lies over it, and is see-through at its edges, shows this around it.
+    pub fn looked(&mut self, id: &str, w: i32, h: i32, px: Vec<u32>) {
+        let Some(p) = self.web.pages.get_mut(id).filter(|p| p.direct && p.taken != 0) else { return }; let first = p.pic.as_ref().is_none_or(|o| (o.w, o.h) != (w, h)); p.pic = Some(web::Picture::own(w, h, px)); match self.over.get(id).filter(|_| !first) { Some(o) => if p.news.len() < 40 { p.news.extend(o.drawn.iter().copied()); }, None => { p.news = vec![Rect::new(0, 0, w, h)]; self.all = true; } } self.tick = true;
     }
     /// The windows of pages go where their places are painted now, less what lies over them.
     pub fn place_pages(&mut self) {
@@ -1699,7 +1704,9 @@ impl App {
     }
     /// While a page's own window has the keyboard, nobody says when another program gets it.
     pub fn keys_tick(&mut self, now: Instant) -> Option<Instant> {
-        if !cfg!(windows) || self.web.alien || !self.focused || !self.web.pages.values().any(|p| p.direct && p.focused()) { return None; } if self.keys_at > now { return Some(self.keys_at); } self.keys_at = now + Duration::from_millis(700);
+        // A browser of the user's may take it by itself.
+        if cfg!(windows) && self.web.alien && self.web.pages.values().any(|p| p.direct) { if self.keys_at <= now { self.keys_at = now + Duration::from_millis(500); if self.web.slots.typing().is_some() { self.web.slots.untype(); } } return Some(self.keys_at); }
+        if !cfg!(windows) || !self.focused || !self.web.pages.values().any(|p| p.direct && p.focused()) { return None; } if self.keys_at > now { return Some(self.keys_at); } self.keys_at = now + Duration::from_millis(700);
         if self.web.slots.typing().is_none() && self.window.as_ref().is_some_and(|w| !w.has_focus()) { if std::mem::replace(&mut self.keys_gone, true) { self.keys_gone = false; self.focus_window(false); } } else { self.keys_gone = false; } Some(self.keys_at)
     }
     pub fn focus_window(&mut self, on: bool) {

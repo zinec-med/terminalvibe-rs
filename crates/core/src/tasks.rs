@@ -155,6 +155,18 @@ pub struct Root { pub id: String, pub pid: i32, pub app: bool }
 type Kids<'a> = HashMap<i32, Vec<&'a Proc>>;
 fn child_map(t: &Table) -> Kids<'_> { let mut k: Kids = HashMap::new(); let mut l: Vec<_> = t.values().collect(); l.sort_by_key(|p| p.pid); for p in l { k.entry(p.ppid).or_default().push(p); } k }
 /// p and everything it started, without entering another root's tree.
+/// What they use together. Programs of many processes share much of it: added up it would count that again for each.
+#[cfg(unix)]
+fn together(l: &[&Proc]) -> u64 {
+    if l.len() < 2 { return l.iter().map(|p| p.mem).sum(); }
+    l.iter().map(|p| std::fs::read_to_string(format!("/proc/{}/smaps_rollup", p.pid)).ok().and_then(|t| t.lines().find_map(|l| l.strip_prefix("Pss:")?.split_whitespace().next()?.parse::<u64>().ok())).map_or(p.mem, |kb| kb * 1024)).sum()
+}
+#[cfg(windows)]
+fn together(l: &[&Proc]) -> u64 {
+    if l.len() < 2 { return l.iter().map(|p| p.mem).sum(); }
+    let own: HashMap<i32, u64> = crate::sys::list().iter().filter(|p| p.own > 0).map(|p| (p.pid, p.own.min(p.mem))).collect(); let own = |p: &Proc| own.get(&p.pid).copied().unwrap_or(p.mem);
+    l.iter().map(|p| own(p)).sum::<u64>() + l.iter().map(|p| p.mem.saturating_sub(own(p))).max().unwrap_or(0)
+}
 fn tree<'a>(kids: &Kids<'a>, p: &'a Proc, stop: &HashSet<i32>) -> Vec<&'a Proc> {
     let (mut out, mut seen, mut i) = (vec![p], HashSet::from([p.pid]), 0);
     while i < out.len() { for k in kids.get(&out[i].pid).into_iter().flatten() { if !stop.contains(&k.pid) && seen.insert(k.pid) { out.push(k); } } i += 1; }
@@ -183,7 +195,7 @@ fn build(roots: &[Root], t: &Table, listeners: &[Listener], s: &mut Sample) -> V
         let cpu: f64 = all.iter().map(|q| { s.next.insert(q.pid, q.cpu); s.prev.get(&q.pid).filter(|_| s.elapsed > 0.0).map_or(0.0, |b| ((q.cpu - b) / s.elapsed / cores() as f64 * 100.0).max(0.0)) }).sum();
         let mut ports: Vec<&Listener> = listeners.iter().filter(|l| l.pid.is_some_and(|p| all.iter().any(|q| q.pid == p))).collect();
         ports.sort_by_key(|l| l.port);
-        let mut v = json!({ "termId": id, "key": p.pid.to_string(), "pid": p.pid, "name": if own { "TerminalVibe" } else { &p.name }, "command": p.command, "cpu": cpu, "mem": all.iter().map(|q| q.mem).sum::<u64>(),
+        let mut v = json!({ "termId": id, "key": p.pid.to_string(), "pid": p.pid, "name": if own { "TerminalVibe" } else { &p.name }, "command": p.command, "cpu": cpu, "mem": together(all),
             "children": all.len() - 1, "pids": all.iter().map(|q| q.pid).collect::<Vec<_>>(), "ports": ports.iter().map(|l| json!({ "port": l.port, "url": l.url })).collect::<Vec<_>>() });
         if own { v["self"] = true.into(); }
         v

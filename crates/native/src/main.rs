@@ -22,7 +22,7 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy,
 use winit::window::{Window, WindowId};
 
 #[derive(Debug)]
-pub enum Ev { News, /** What runs in each terminal, or else the folder it is in. */ Programs(Vec<(String, Option<String>, Option<String>)>), Phone(String, serde_json::Value, phone::Back), Refer(u64, refs::Found), Exit(String, String), Pasted(String, String), #[cfg(windows)] Drag(droptarget::Drag), Freed, Attention, Quit, Finished(serde_json::Value), Go(String), Said(String, String, String), Web(serde_json::Value), WebOver(u32), /** One clicked in a page's own window. */ PageClick(u64), WebPic(String, i32, i32, Vec<u32>), WebCopy(pics::Pic), Sheet(&'static str, serde_json::Value), File(ask::File, Result<Vec<std::path::PathBuf>, ()>), Chat(String, &'static str, serde_json::Value), ChatPic(String, String, Option<pics::Pic>), Site(String, Option<pics::Pic>), Agent(serde_json::Value), Hands(String, String, serde_json::Value), Pointer(serde_json::Value), Pilot(serde_json::Value), Secret(serde_json::Value), Dead(String) }
+pub enum Ev { News, /** What runs in each terminal, or else the folder it is in. */ Programs(Vec<(String, Option<String>, Option<String>)>), Phone(String, serde_json::Value, phone::Back), Refer(u64, refs::Found), Exit(String, String), Pasted(String, String), #[cfg(windows)] Drag(droptarget::Drag), Freed, Attention, Quit, Finished(serde_json::Value), Go(String), Said(String, String, String), Web(serde_json::Value), WebOver(u32), /** One clicked in a page's own window. */ PageClick(u64), WebPic(String, i32, i32, Vec<u32>), WebCopy(pics::Pic), Look(String, i32, i32, Vec<u32>), Sheet(&'static str, serde_json::Value), File(ask::File, Result<Vec<std::path::PathBuf>, ()>), Chat(String, &'static str, serde_json::Value), ChatPic(String, String, Option<pics::Pic>), Site(String, Option<pics::Pic>), Agent(serde_json::Value), Hands(String, String, serde_json::Value), Pointer(serde_json::Value), Pilot(serde_json::Value), Secret(serde_json::Value), Dead(String) }
 pub static PROXY: OnceLock<EventLoopProxy<Ev>> = OnceLock::new();
 pub fn tell(e: Ev) { if let Some(p) = PROXY.get() { let _ = p.send_event(e); } }
 /// The app's shortcuts: name, keys, and what they do. The user's own come from the saved settings.
@@ -167,7 +167,7 @@ impl ApplicationHandler<Ev> for Main {
             Ev::Freed => { self.given_back = false; self.painted = Instant::now(); }
             Ev::Attention => if let Some(w) = self.app.window.as_ref().filter(|_| !self.app.focused) { w.request_user_attention(Some(winit::window::UserAttentionType::Informational)); },
             Ev::Web(v) => self.app.web_said(&v),
-            Ev::WebPic(id, w, h, px) => self.app.web.put(&id, web::Picture::own(w, h, px)), Ev::WebCopy(p) => app::clip_pic(p),
+            Ev::WebPic(id, w, h, px) => self.app.web.put(&id, web::Picture::own(w, h, px)), Ev::WebCopy(p) => app::clip_pic(p), Ev::Look(id, w, h, px) => self.app.looked(&id, w, h, px),
             Ev::PageClick(w) => self.app.page_clicked(w), Ev::WebOver(pid) => if self.app.web.over(pid) { self.app.all = true; },
             Ev::Sheet(what, v) => { self.app.sheet(|s, a| { s.told(a, what, v); !s.over() }); }
             Ev::File(what, r) => self.app.file_came(what, r),

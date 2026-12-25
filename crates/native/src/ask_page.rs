@@ -100,13 +100,13 @@ impl App {
     }
     pub fn pilot_paint(&mut self, cv: &mut Canvas, key: &str, r: Rect, part: Rect) {
         if !self.asks_open(key) { return; } let mut f = std::mem::replace(cv.fonts, Fonts::none()); let p = self.ask_place(key, r, &mut f); *cv.fonts = f; let Some(p) = p else { return }; if let Some(b) = self.asks.get_mut(key) { b.tall = p.tall; }
-        let on = self.asking().as_deref() == Some(key); let (t, k) = (&self.theme, self.scale); let b = &self.asks[key]; let z = |v: f32| (v * k).round() as i32; let was = cv.clip; cv.clip = part.cut(&was);
+        let on = self.asking().as_deref() == Some(key); let (t, k) = (&self.theme, self.scale); let b = &self.asks[key]; let z = |v: f32| (v * k).round() as i32; let was = cv.clip; cv.clip = part.cut(&was); cv.reach = Some(p.all.inset(-z(40.0)).cut(&r));
         cv.shadow(p.all, 16.0 * k, 24.0 * k, z(8.0), 0.4); cv.shadow(p.all, 16.0 * k, 2.0 * k, z(1.0), 0.4); cv.round(p.all, 16.0 * k, t.bg, 1.0, 4.0); cv.frame(p.all, 16.0 * k, k.max(1.0), if on { t.accent } else { mix(t.bg, t.fg, 0.14) });
         if b.talk { let q = cv.clip; cv.clip = p.talk.cut(&q); let mut y = p.talk.y as f32 + (12.0 - b.scroll) * k; let x = p.talk.x + z(14.0); for l in &p.asked { cv.text(x, (y + 12.6 * k).round() as i32, l, REGULAR, 12.0 * k, t.dim); y += 17.0 * k; } y += 2.0 * k; let c = match b.kind { Kind::Plain => t.fg, Kind::Live => t.muted, Kind::Bad => t.error }; for l in &p.says { cv.text(x, (y + 14.1 * k).round() as i32, l, REGULAR, 13.0 * k, c); y += 19.0 * k; } cv.clip = q; cv.fill(Rect { y: p.form.y - z(1.0).max(1), h: z(1.0).max(1), ..p.form }, t.line); }
         let m = ((p.form.x + z(14.0)) as f32 + 8.0 * k, p.form.y as f32 + 22.0 * k); if b.busy { let q = Rect::new((m.0 - 7.0 * k) as i32, (m.1 - 7.0 * k) as i32, z(14.0), z(14.0)); cv.ring(q, 1.5 * k, t.border); let at = (tv_core::util::now_ms() % 800) as f32 / 800.0 * std::f32::consts::TAU; cv.arc(m.0, m.1, 6.25 * k, 0.75 * k, at - 2.356, std::f32::consts::FRAC_PI_2, t.accent); } else { cv.icon(m.0, m.1, icon("sparkle"), 15.0 * k, t.muted, false); }
         let (x, base, w) = (p.form.x + z(42.0), p.form.y + z(26.6), p.send.x - z(12.0) - p.form.x - z(42.0)); if b.field.text.is_empty() { cv.text(x, base, "Ask the browser", REGULAR, 13.0 * k, t.dim); }
         if on { crate::view::field(cv, &b.field, x, base, w, 13.0 * k, t, k); } else { cv.fit(x, base, w, &b.field.text, REGULAR, 13.0 * k, t.fg); }
         let some = !b.field.text.trim().is_empty(); let hot = self.hover == Hit::Pilot(key.into(), 2); let live = b.busy || some; cv.round(p.send, 10.0 * k, if !live { t.hover } else if hot { mix(t.accent, 0xffffff, 0.15) } else { t.accent }, 1.0, 4.0); cv.icon(p.send.x as f32 + p.send.w as f32 / 2.0, p.send.y as f32 + p.send.h as f32 / 2.0, icon(if b.busy && !some { "stop-circle" } else { "arrow-up" }), 14.0 * k, if live { INK } else { t.dim }, false);
-        cv.clip = was;
+        (cv.clip, cv.reach) = (was, None);
     }
 }

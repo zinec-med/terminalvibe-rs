@@ -11,7 +11,7 @@ impl Catcher {
     /// `pid`: the browser. None where windows can't be taken.
     pub fn new(pid: u32) -> Option<Catcher> { let l = Waiting::default(); Some(Catcher { sys: sys::Sys::new(pid, l.clone())?, l }) }
     /// Those that wait, with the widths they were given.
-    pub fn waiting(&self) -> Vec<(u64, i32)> { let l: Vec<_> = self.l.lock().unwrap().iter().map(|w| (w.0, w.1)).collect(); for w in &l { self.sys.size(w.0, w.1, 300); } self.sys.done(); l }
+    pub fn waiting(&self) -> Vec<(u64, i32)> { #[cfg(windows)] self.sys.look(); let l: Vec<_> = self.l.lock().unwrap().iter().map(|w| (w.0, w.1)).collect(); for w in &l { self.sys.size(w.0, w.1, 300); } self.sys.done(); l }
     /// It is a page's from now on, this big.
     pub fn claim(&self, win: u64, w: i32, h: i32) { self.l.lock().unwrap().retain(|x| x.0 != win); self.size(win, w, h); }
     pub fn size(&self, win: u64, w: i32, h: i32) { self.sys.size(win, w.max(1), h.max(1)); self.sys.done(); }
@@ -21,7 +21,7 @@ impl Catcher {
     pub fn others(&self) -> bool { let mut l = self.l.lock().unwrap(); let old: Vec<u64> = l.iter().filter(|w| w.2.elapsed().as_millis() > 900).map(|w| w.0).collect(); l.retain(|w| !old.contains(&w.0)); for w in old { self.sys.free(w); } self.sys.done(); !l.is_empty() }
 }
 /// A width for the next one.
-fn wide() -> i32 { static N: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0); 520 + N.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % 40 * 14 }
+fn wide() -> i32 { static N: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0); (if cfg!(windows) { 900 } else { 520 }) + N.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % 40 * 14 }
 
 #[cfg(unix)]
 mod sys {
@@ -63,7 +63,48 @@ mod sys {
 }
 #[cfg(windows)]
 mod sys {
-    use super::Waiting;
-    pub struct Sys;
-    impl Sys { pub fn new(_: u32, _: Waiting) -> Option<Sys> { None } pub fn size(&self, _: u64, _: i32, _: i32) {} pub fn full(&self, _: u64) {} pub fn free(&self, _: u64) {} pub fn done(&self) {} }
+    use super::{wide, Waiting};
+    use std::{cell::RefCell, sync::mpsc::channel};
+    use windows_sys::Win32::{Foundation::*, System::{LibraryLoader::GetModuleHandleW, Threading::GetCurrentThreadId}, UI::{Accessibility::*, WindowsAndMessaging::*}};
+    fn h(w: u64) -> HWND { w as isize as HWND }
+    pub struct Sys { thread: u32, park: isize, pid: u32, l: Waiting }
+    const FRAME: u32 = WS_CAPTION | WS_THICKFRAME | WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_POPUP;
+    /// Those that are the user's to see.
+    static FREED: std::sync::Mutex<Vec<isize>> = std::sync::Mutex::new(vec![]);
+    thread_local! { static HERE: RefCell<Option<(HWND, Waiting)>> = const { RefCell::new(None) }; }
+    /// A window that has just been made, or is about to be seen, goes to the others that wait, if it is one with a page.
+    unsafe fn take(w: HWND, park: HWND, l: &Waiting) {
+        unsafe {
+            let mut n = [0u16; 32]; let c = GetClassNameW(w, n.as_mut_ptr(), 32) as usize; if !String::from_utf16_lossy(&n[..c]).starts_with("Chrome_WidgetWin_") { return; }
+            // Menus, lists and tips have no frame, and those that belong to another window are none of ours either.
+            let s = GetWindowLongPtrW(w, GWL_STYLE) as u32; let mut l = l.lock().unwrap(); if l.iter().any(|o| o.0 == w as isize as u64) || FREED.lock().unwrap().contains(&(w as isize)) { return; }
+            let ok = s & WS_CHILD == 0 && s & WS_THICKFRAME != 0 && GetWindow(w, GW_OWNER).is_null() && GetAncestor(w, GA_PARENT) == GetDesktopWindow(); if std::env::var_os("TV_WEB_TRACE").is_some() { eprintln!("[catch] {w:?} style {s:x} taken {ok}"); }
+            if ok { l.push((w as isize as u64, wide(), std::time::Instant::now())); drop(l); SetParent(w, park); }
+        }
+    }
+    unsafe extern "system" fn made(_: HWINEVENTHOOK, _what: u32, w: HWND, of: i32, child: i32, _: u32, _: u32) { if of == OBJID_WINDOW && child == 0 && !w.is_null() { HERE.with(|x| if let Some((park, l)) = &*x.borrow() { unsafe { take(w, *park, l) } }); } }
+    /// All windows there are now, should one have come without a word.
+    pub fn sweep(pid: u32, park: isize, l: &Waiting) {
+        struct All<'a>(u32, HWND, &'a Waiting);
+        unsafe extern "system" fn one(w: HWND, a: LPARAM) -> i32 { unsafe { let a = &*(a as *const All); let mut of = 0; GetWindowThreadProcessId(w, &mut of); if of == a.0 { take(w, a.1, a.2); } } 1 }
+        unsafe { EnumWindows(Some(one), &All(pid, park as HWND, l) as *const All as LPARAM); }
+    }
+    impl Sys {
+        pub fn new(pid: u32, l: Waiting) -> Option<Sys> {
+            let (tx, rx) = channel(); let mine = l.clone();
+            std::thread::spawn(move || unsafe {
+                let park = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, windows_sys::w!("STATIC"), std::ptr::null(), WS_POPUP, 0, 0, 10, 10, std::ptr::null_mut(), std::ptr::null_mut(), GetModuleHandleW(std::ptr::null()), std::ptr::null());
+                HERE.with(|x| *x.borrow_mut() = Some((park, l))); let hook = SetWinEventHook(EVENT_OBJECT_CREATE, EVENT_OBJECT_SHOW, std::ptr::null_mut(), Some(made), pid, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
+                let _ = tx.send((GetCurrentThreadId(), park as isize)); let mut m = std::mem::zeroed(); while GetMessageW(&mut m, std::ptr::null_mut(), 0, 0) > 0 { DispatchMessageW(&m); } UnhookWinEvent(hook); DestroyWindow(park);
+            });
+            rx.recv().ok().filter(|t| t.1 != 0).map(|t| Sys { thread: t.0, park: t.1, pid, l: mine })
+        }
+        pub fn look(&self) { sweep(self.pid, self.park, &self.l); }
+        pub fn size(&self, w: u64, x: i32, y: i32) { unsafe { SetWindowPos(h(w), std::ptr::null_mut(), 0, 0, x, y, SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_ASYNCWINDOWPOS); } }
+        /// It has no frame then, and is a part of the window that it is in.
+        pub fn full(&self, w: u64) { unsafe { let s = GetWindowLongPtrW(h(w), GWL_STYLE) as u32; SetWindowLongPtrW(h(w), GWL_STYLE, (s & !FRAME | WS_CHILD | WS_CLIPSIBLINGS) as isize); SetWindowPos(h(w), std::ptr::null_mut(), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED | SWP_ASYNCWINDOWPOS); } }
+        pub fn free(&self, w: u64) { FREED.lock().unwrap().push(w as isize); unsafe { SetParent(h(w), std::ptr::null_mut()); SetWindowPos(h(w), HWND_TOP, 200, 120, 0, 0, SWP_NOSIZE | SWP_ASYNCWINDOWPOS); } }
+        pub fn done(&self) {}
+    }
+    impl Drop for Sys { fn drop(&mut self) { unsafe { PostThreadMessageW(self.thread, WM_QUIT, 0, 0); } } }
 }

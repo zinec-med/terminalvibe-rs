@@ -27,9 +27,9 @@ impl Slots {
     pub fn place(&mut self, id: &str, at: Rect, holes: &[Rect], deaf: bool) -> bool {
         let (Some(sys), Some(s)) = (&self.sys, self.l.get_mut(id)) else { return false };
         let holes: Vec<Rect> = holes.iter().map(|h| h.cut(&at)).filter(|h| h.w > 0 && h.h > 0).map(|h| Rect { x: h.x - at.x, y: h.y - at.y, ..h }).collect();
-        let size = (at.w, at.h) != (s.at.w, s.at.h); if s.holes != holes || !holes.is_empty() && size || s.deaf != deaf { sys.cut(s.win, (at.w, at.h), &holes, deaf); (s.holes, s.deaf) = (holes, deaf); }
+        let size = (at.w, at.h) != (s.at.w, s.at.h); if s.holes != holes || !holes.is_empty() && size || s.deaf != deaf { sys.cut(s.win, (at.w, at.h), &holes, deaf); #[cfg(windows)] if let Some(c) = s.child { for r in s.holes.iter().filter(|h| !holes.contains(h)) { sys.anew(c, Some(*r)); } } (s.holes, s.deaf) = (holes, deaf); }
         if s.at != at { sys.put(s.win, at); s.at = at; }
-        let new = !s.shown; if new { s.shown = true; if let Some(c) = s.child { sys.awake(c, true, s.guest); } sys.show(s.win, true); } new
+        let new = !s.shown; if new { s.shown = true; if let Some(c) = s.child { sys.awake(c, true, s.guest); } sys.show(s.win, true); #[cfg(windows)] if let Some(c) = s.child { sys.anew(c, None); } } new
     }
     pub fn hide(&mut self, id: &str) { let Some(sys) = &self.sys else { return }; if let Some(s) = self.l.get_mut(id).filter(|s| s.shown) { s.shown = false; sys.show(s.win, false); if let Some(c) = s.child { sys.awake(c, false, s.guest); } } }
     /// The engine is gone, and its windows with it.
@@ -139,6 +139,11 @@ mod sys {
         pub fn size(&self, w: u64, s: (i32, i32)) { unsafe { SetWindowPos(h(w), std::ptr::null_mut(), 0, 0, s.0, s.1, SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_ASYNCWINDOWPOS); } }
         pub fn show(&self, w: u64, on: bool) { unsafe { if on { SetWindowPos(h(w), HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW); } else { ShowWindow(h(w), SW_HIDE); } } }
         pub fn adopt(&self, w: u64, into: u64) { unsafe { SetParent(h(w), h(into)); } }
+        /// This part of it, or all, is painted once more: where it was hidden, something else was painted meanwhile.
+        pub fn anew(&self, w: u64, part: Option<Rect>) { let r = part.map(|r| RECT { left: r.x, top: r.y, right: r.x + r.w, bottom: r.y + r.h }); unsafe { RedrawWindow(h(w), r.as_ref().map_or(std::ptr::null(), |r| r), std::ptr::null_mut(), RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_FRAME); }
+            // The other program may be painting for its old shape just now, so it is told once more.
+            use std::sync::atomic::{AtomicBool, Ordering::SeqCst}; static SOON: AtomicBool = AtomicBool::new(false); if !SOON.swap(true, SeqCst) { std::thread::spawn(move || { std::thread::sleep(std::time::Duration::from_millis(120)); SOON.store(false, SeqCst); unsafe { RedrawWindow(h(w), std::ptr::null(), std::ptr::null_mut(), RDW_INVALIDATE | RDW_ALLCHILDREN); } }); }
+        }
         pub fn leave(&self, w: u64) { unsafe { ShowWindowAsync(h(w), SW_HIDE); SetParent(h(w), HWND_MESSAGE); } }
         pub fn awake(&self, w: u64, on: bool, _guest: bool) { unsafe { ShowWindowAsync(h(w), if on { SW_SHOWNA } else { SW_HIDE }); } }
         pub fn cut(&self, w: u64, size: (i32, i32), holes: &[Rect], deaf: bool) {
@@ -164,7 +169,9 @@ mod sys {
         pub fn take_keys(&self) { unsafe { SetFocus(self.host as HWND); } }
         pub fn done(&self) {}
     }
-    unsafe extern "system" fn heard(w: HWND, m: u32, a: WPARAM, b: LPARAM) -> LRESULT { match m { WM_ERASEBKGND => 1, WM_PAINT => { let mut p = unsafe { std::mem::zeroed() }; unsafe { BeginPaint(w, &mut p); EndPaint(w, &p); } 0 } _ => unsafe { DefWindowProcW(w, m, a, b) } } }
+    unsafe extern "system" fn heard(w: HWND, m: u32, a: WPARAM, b: LPARAM) -> LRESULT { match m { WM_ERASEBKGND => 1,
+        // One clicked in a window of the user's browser that is in it. (Our own engine says so itself.)
+        WM_PARENTNOTIFY if matches!(a as u32 & 0xffff, WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN | WM_XBUTTONDOWN) => { crate::tell(crate::Ev::PageClick(w as isize as u64)); 0 } WM_PAINT => { let mut p = unsafe { std::mem::zeroed() }; unsafe { BeginPaint(w, &mut p); EndPaint(w, &p); } 0 } _ => unsafe { DefWindowProcW(w, m, a, b) } } }
 }
 #[cfg(test)]
 mod tests {

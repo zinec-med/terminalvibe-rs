@@ -92,7 +92,10 @@ pub fn start(exe: &Path, k: f32, turn: u32, own_windows: bool) -> std::io::Resul
         c.arg(format!("--remote-debugging-io-pipes={},{}", l[0] as usize, l[1] as usize));
     }
     if own_windows { c.args(["--kiosk", "--window-position=-32000,-32000", "--disable-infobars"]); if cfg!(unix) { c.arg("--ozone-platform=x11"); } } else { c.arg("--headless=new"); }
-    c.args(["--remote-debugging-pipe", "--no-first-run", "--no-default-browser-check", "--no-startup-window", "--disable-component-update", "--disable-background-networking", "--disable-sync", "--disable-domain-reliability", "--no-pings", "--disable-backgrounding-occluded-windows", "--hide-crash-restore-bubble", "--disable-extensions", "--disable-features=BackForwardCache,SpareRendererForSitePerProcess,AutofillServerCommunication,AimServerEligibilityEnabled,AimServerRequestOnStartupEnabled,AimEnabled,NetworkTimeServiceQuerying,PreconnectToSearch,OptimizationHints,MediaRouter,Translate,CalculateNativeWinOcclusion"]);
+    c.args(["--remote-debugging-pipe", "--no-first-run", "--no-default-browser-check", "--no-startup-window", "--disable-component-update", "--disable-background-networking", "--disable-sync", "--disable-domain-reliability", "--no-pings", "--disable-backgrounding-occluded-windows", "--hide-crash-restore-bubble", "--disable-extensions", "--disable-features=BackForwardCache,SpareRendererForSitePerProcess,AutofillServerCommunication,AimServerEligibilityEnabled,AimServerRequestOnStartupEnabled,AimEnabled,NetworkTimeServiceQuerying,PreconnectToSearch,OptimizationHints,MediaRouter,Translate,CalculateNativeWinOcclusion,PreloadTopChromeWebUI,InitialWebUI,WebUIReloadButton,WebUIOmniboxPopup",
+        // Parts of it nobody sees here, each a process of its own.
+        "--disable-component-extensions-with-background-pages", "--disable-default-apps"]);
+    if exe.file_stem().is_some_and(|n| n.to_string_lossy().to_lowercase().contains("brave")) { c.args(["--disable-brave-rewards-extension", "--disable-brave-wayback-machine-extension", "--disable-webtorrent-extension", "--disable-brave-update"]); }
     c.arg(format!("--user-data-dir={}", dir.display())).arg(format!("--force-device-scale-factor={k}"));
     // It is the user who browses: without this, a browser with another program at its controls tells each page that a robot is there, and sites answer
     // with their "are you human" pages. While an agent does steer a page, that page is told so (`steered`).
@@ -114,7 +117,7 @@ pub fn start(exe: &Path, k: f32, turn: u32, own_windows: bool) -> std::io::Resul
         let _ = got.send(In::Over); if TURN.load(SeqCst) == turn { tell(Ev::WebOver(pid)); }
     });
     let (pics, frames) = channel(); { let back = tx.clone(); std::thread::spawn(move || draw(frames, back, turn)); }
-    let mut d = Driver { catcher, own: own_windows, taken: HashMap::new(), to: Box::new(to), n: OWN, wait: HashMap::new(), pages: HashMap::new(), lines: HashMap::new(), worlds: HashMap::new(), frames: HashMap::new(), k, turn, zooms: HashMap::new(), pics, held: vec![], dir, agent, downloads: HashMap::new(), opened: None, over: false, late: Some(Instant::now() + Duration::from_secs(20)), look: None };
+    let mut d = Driver { catcher, own: own_windows, taken: HashMap::new(), to: Box::new(to), n: OWN, wait: HashMap::new(), pages: HashMap::new(), lines: HashMap::new(), worlds: HashMap::new(), marks: HashMap::new(), frames: HashMap::new(), k, turn, zooms: HashMap::new(), pics, held: vec![], dir, agent, downloads: HashMap::new(), opened: None, over: false, late: Some(Instant::now() + Duration::from_secs(20)), look: None };
     std::thread::spawn(move || { d.run(rx); drop(lock); }); Ok((child, Box::new(Line(tx, vec![]))))
 }
 
@@ -174,13 +177,13 @@ fn pixels(b: &[u8]) -> Option<(i32, i32, Vec<u32>)> {
     /** Pictures of another size than it should have, one after another. */ wrong: u32, calm: Option<Instant>, again: Option<Instant>, exact: Option<u64>, asked: Option<Instant>, exact_at: Option<Instant>, second: Option<String>, url: String, find: u64,
     /// Whose developer tools it shows, or: the session of those that look at it, and who shows them.
     /// Its window, once it is found; until when it is looked for, and when next. `direct`: it is in the app, and draws there by itself.
-    win: Option<u64>, /** Steps of the wheel with Ctrl held, that wait for the page to listen; until when it does. */ turns: Option<Vec<Value>>, turned: Option<Instant>, direct: bool, hunt: Option<(Instant, Instant)>, /** Where it was opened from. */ from: Option<String>,
+    win: Option<u64>, /** Steps of the wheel with Ctrl held, that wait for the page to listen; until when it does. */ turns: Option<Vec<Value>>, turned: Option<Instant>, /** Nobody has seen it for a while then. */ rest: Option<Instant>, direct: bool, hunt: Option<(Instant, Instant)>, /** Where it was opened from. */ from: Option<String>,
     of: Option<String>, watched: bool, tools: Option<(String, String)>, chooser: Option<(String, Value)>, pick: Option<(String, i64)>,
 }
 type Then = Box<dyn FnOnce(&mut Driver, Value) + Send>;
 struct Driver { /** Takes the browser's windows, when they go into ours, and which page each is of, by the browser's numbers for them. */ catcher: Option<crate::embed::Catcher>, own: bool, taken: HashMap<i64, String>, to: Box<dyn Write + Send>, n: u64, wait: HashMap<u64, Then>, pages: HashMap<String, Page>,
     /// Sessions: the page each belongs to, and what it is for.
-    lines: HashMap<String, (String, Kind)>, /** Where our script runs: in every frame of each session. */ worlds: HashMap<String, Vec<i64>>, frames: HashMap<String, String>, k: f32, turn: u32, zooms: HashMap<String, f64>, pics: Sender<Frame>, /** What waits until we know who the browser is. */ held: Vec<Value>, dir: PathBuf, agent: Value, downloads: HashMap<String, (String, PathBuf)>, opened: Option<(String, String, Instant)>, over: bool,
+    lines: HashMap<String, (String, Kind)>, /** Where our script runs: in every frame of each session. */ worlds: HashMap<String, Vec<i64>>, /** The scripts that tell pages an agent is at work. */ marks: HashMap<String, String>, frames: HashMap<String, String>, k: f32, turn: u32, zooms: HashMap<String, f64>, pics: Sender<Frame>, /** What waits until we know who the browser is. */ held: Vec<Value>, dir: PathBuf, agent: Value, downloads: HashMap<String, (String, PathBuf)>, opened: Option<(String, String, Instant)>, over: bool,
     /// When it should have said something.
     late: Option<Instant>, /** When to see whether it opened something else. */ look: Option<Instant> }
 #[derive(Clone, Copy, PartialEq)] enum Kind { Page, Frame, Tools, /** Where the exact pictures of a page come from. */ Second }
@@ -214,7 +217,7 @@ impl Driver {
         let dir = Some(tv_core::util::home().join("Downloads")).filter(|d| d.is_dir()).unwrap_or(tv_core::util::home());
         self.go("", "Browser.setDownloadBehavior", json!({ "behavior": "allowAndName", "downloadPath": dir, "eventsEnabled": true }));
         loop {
-            let next = self.pages.values().flat_map(|p| [p.calm, p.again, p.hunt.map(|h| h.1)]).flatten().chain(self.late).chain(self.look).min();
+            let next = self.pages.values().flat_map(|p| [p.calm, p.again, p.hunt.map(|h| h.1), p.rest]).flatten().chain(self.late).chain(self.look).min();
             let m = match next { Some(t) => rx.recv_timeout(t.saturating_duration_since(Instant::now())), None => rx.recv().map_err(|_| RecvTimeoutError::Disconnected) };
             match m {
                 Ok(In::Order(v)) => if self.agent.is_null() && v["do"] != "end" { self.held.push(v); } else { self.order(v); } Ok(In::Got(b)) => if let Ok(v) = serde_json::from_slice::<Value>(&b) { self.got(v); }, Ok(In::Ack(l, n)) => self.go(&l, "Page.screencastFrameAck", json!({ "sessionId": n })),
@@ -222,6 +225,8 @@ impl Driver {
             }
             if self.late.take_if(|t| *t <= Instant::now()).is_some() { for v in std::mem::take(&mut self.held) { if v["do"] == "open" { self.say(st(&v, "page"), json!({ "is": "failed", "url": v["url"], "text": "the browser doesn't answer" })); } } for (id, p) in &self.pages { self.say(id, json!({ "is": "failed", "url": p.url, "text": "the browser doesn't answer" })); } }
             let now = Instant::now(); let l: Vec<String> = self.pages.iter_mut().filter(|p| p.1.hunt.is_some_and(|h| h.1 <= now)).map(|(id, p)| { if let Some(h) = &mut p.hunt { h.1 = now + Duration::from_millis(400); } id.clone() }).collect(); for id in l { self.hunt(&id); }
+            // It keeps all it is and does, but not what it only has to be quick on the screen.
+            let l: Vec<String> = self.pages.iter_mut().filter_map(|(_, p)| p.rest.take_if(|t| *t <= now).and(p.line.clone())).collect(); for l in l { self.go(&l, "Memory.simulatePressureNotification", json!({ "level": "critical" })); self.go(&l, "HeapProfiler.collectGarbage", json!({})); }
             if self.look.take_if(|t| *t <= now).is_some() && self.catcher.as_ref().is_some_and(|c| c.others()) { self.look = Some(now + Duration::from_millis(300)); }
             let l: Vec<String> = self.pages.iter().filter(|p| p.1.calm.is_some_and(|t| t <= now)).map(|p| p.0.clone()).collect(); for id in l { self.exact(&id); }
             let l: Vec<String> = self.pages.iter_mut().filter_map(|(id, p)| p.again.take_if(|t| *t <= now).map(|_| id.clone())).collect(); for id in l { self.cast(&id); }
@@ -295,8 +300,15 @@ impl Driver {
         self.go(l, "Page.addScriptToEvaluateOnNewDocument", json!({ "source": format!("globalThis.__tvOwn = {};{WATCH}", self.own), "worldName": "terminalvibe", "runImmediately": true })); self.go(l, "Page.addScriptToEvaluateOnNewDocument", json!({ "source": if self.own { OPEN } else { COPY }, "runImmediately": true }));
         self.go(l, "Target.setAutoAttach", json!({ "autoAttach": true, "waitForDebuggerOnStart": false, "flatten": true, "filter": [{ "type": "iframe" }] })); if !self.own && !self.agent.is_null() { let a = self.agent.clone(); self.go(l, "Emulation.setUserAgentOverride", a); }
     }
+    /// The same thing for the page, but a browser with a window would also put a bar of its own over it: there the page is told by a line of ours.
+    fn mark(&mut self, l: &str, on: bool) {
+        if !self.own { return self.go(l, "Emulation.setAutomationOverride", json!({ "enabled": on })); }
+        if !on { if let Some(n) = self.marks.remove(l) { self.go(l, "Page.removeScriptToEvaluateOnNewDocument", json!({ "identifier": n })); } }
+        let code = format!("Object.defineProperty(Navigator.prototype, 'webdriver', {{ get: () => {on}, configurable: true, enumerable: true }})"); self.go(l, "Runtime.evaluate", json!({ "expression": code }));
+        if on { let me = l.to_owned(); self.ask(l, "Page.addScriptToEvaluateOnNewDocument", json!({ "source": code }), move |d, v| if let Some(n) = v["result"]["identifier"].as_str() { d.marks.insert(me, n.into()); }); }
+    }
     /// Whether an agent steers a page, which the page may know.
-    fn steer(&mut self, id: &str, on: bool) { let l: Vec<String> = self.lines.iter().filter(|l| l.1 .0 == id && l.1 .1 != Kind::Tools).map(|l| l.0.clone()).collect(); for l in l { self.go(&l, "Emulation.setAutomationOverride", json!({ "enabled": on })); } }
+    fn steer(&mut self, id: &str, on: bool) { let l: Vec<String> = self.lines.iter().filter(|l| l.1 .0 == id && l.1 .1 != Kind::Tools).map(|l| l.0.clone()).collect(); for l in l { self.mark(&l, on); } }
     fn open(&mut self, id: &str, url: &str) {
         let Some(l) = self.pages.get_mut(id).and_then(|p| { p.url = url.into(); p.line.clone() }) else { return }; let (id, url) = (id.to_owned(), url.to_owned()); let mut with = json!({ "url": url }); if let Some(f) = self.pages.get_mut(&id).and_then(|p| p.from.take()) { with["referrer"] = f.into(); }
         self.ask(&l, "Page.navigate", with, move |d, v| { let t = v["result"]["errorText"].as_str().or(v["error"]["message"].as_str()).unwrap_or("").to_owned(); if !t.is_empty() && !t.contains("ERR_ABORTED") { d.say(&id, json!({ "is": "failed", "url": url, "text": t })); } });
@@ -344,7 +356,7 @@ impl Driver {
             _ => {}
         }
         let Some(p) = self.pages.get_mut(&id) else { return };
-        match &*what { "size" => { if v["w"].is_number() { (p.w, p.h) = (n("w") as i32, n("h") as i32); } if v["k"].is_number() { p.k = n("k") as f32; } } "show" => p.shown = v["on"] == true, "focus" => p.focus = v["on"] == true, "zoom" => { p.zoom = 1.2f64.powf(n("level")); if let Some(h) = crate::web::host(&p.url) { self.zooms.insert(h, p.zoom); } } _ => {} }
+        match &*what { "size" => { if v["w"].is_number() { (p.w, p.h) = (n("w") as i32, n("h") as i32); } if v["k"].is_number() { p.k = n("k") as f32; } } "show" => { p.shown = v["on"] == true; p.rest = (!p.shown).then(|| Instant::now() + Duration::from_secs(30)); } "focus" => p.focus = v["on"] == true, "zoom" => { p.zoom = 1.2f64.powf(n("level")); if let Some(h) = crate::web::host(&p.url) { self.zooms.insert(h, p.zoom); } } _ => {} }
         let Some(l) = p.line.clone() else { if what == "close" { self.pages.remove(&id); return; } if !matches!(&*what, "size" | "show" | "focus" | "zoom") { p.waiting.push(v); } return };
         if matches!(&*what, "press" | "key" | "type") {
             p.touched = Some(Instant::now());
@@ -477,7 +489,7 @@ impl Driver {
             "Runtime.executionContextCreated" if !main && known.is_some() => if p["context"]["name"] == "terminalvibe" { if let Some(n) = p["context"]["id"].as_i64() { self.worlds.entry(line).or_default().push(n); } },
             "Runtime.executionContextCreated" if main => { let c = &p["context"]; if let Some(n) = c["id"].as_i64().filter(|_| c["name"] == "terminalvibe") { self.worlds.entry(line.clone()).or_default().push(n); } if c["name"] == "terminalvibe" && mine(self, st(&c["auxData"], "frameId")) { if let Some(g) = self.pages.get_mut(&id) { g.world = c["id"].as_i64(); } } }
             "Runtime.bindingCalled" => self.told(&id, &line, &p, main),
-            "Target.attachedToTarget" if known.is_some() => { let l = st(&p, "sessionId").to_owned(); let steered = self.pages.get(&id).is_some_and(|p| p.steered.is_some()); self.lines.insert(l.clone(), (id, Kind::Frame)); self.frames.insert(l.clone(), st(&p["targetInfo"], "targetId").into()); self.settle(&l); if steered { self.go(&l, "Emulation.setAutomationOverride", json!({ "enabled": true })); } }
+            "Target.attachedToTarget" if known.is_some() => { let l = st(&p, "sessionId").to_owned(); let steered = self.pages.get(&id).is_some_and(|p| p.steered.is_some()); self.lines.insert(l.clone(), (id, Kind::Frame)); self.frames.insert(l.clone(), st(&p["targetInfo"], "targetId").into()); self.settle(&l); if steered { self.mark(&l, true); } }
             "Target.detachedFromTarget" => { self.lines.remove(st(&p, "sessionId")); self.worlds.remove(st(&p, "sessionId")); self.frames.remove(st(&p, "sessionId")); }
             "Target.targetCreated" => {
                 let t = &p["targetInfo"]; if t["type"] != "page" || self.pages.values().any(|g| g.frame == st(t, "targetId")) { return; } let (from, url) = match (&self.opened, t["openerId"].as_str()) { (o, Some(f)) => { let Some(i) = self.pages.iter().find(|g| g.1.frame == f).map(|g| g.0.clone()) else { return }; let u = o.as_ref().filter(|o| o.0 == i).map_or(st(t, "url").to_owned(), |o| o.1.clone()); (i, u) } (Some(o), None) if o.2.elapsed() < Duration::from_secs(2) && !crate::web::is_blank(st(t, "url")) => (o.0.clone(), o.1.clone()), _ => return };

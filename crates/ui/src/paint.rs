@@ -12,7 +12,7 @@ impl Rect {
     pub fn inset(&self, n: i32) -> Rect { Rect { x: self.x + n, y: self.y + n, w: self.w - 2 * n, h: self.h - 2 * n } }
 }
 /// `skip`: what is behind a sheet is soft already. `kept`: gets it the first time it is.
-pub struct Canvas<'a> { pub px: &'a mut [u32], pub w: i32, pub clip: Rect, pub fonts: &'a mut Fonts, pub skip: bool, pub kept: Option<Vec<u32>>, pub frosted: bool, /** Where one can type. */ pub typed: Vec<Rect>, /** The field that is typed in. */ pub spot: Option<crate::field::Spot>, /** The caret is between two blinks. */ pub dark: bool, /** Where it is, what is beneath, and its colour. */ pub beam: Option<(Rect, Vec<u32>, Rgb)>, /** What scrolls here, and which bar is held or under the mouse. */ pub areas: Vec<Area>, /** What scrolls as one: see roll.rs. */ pub reels: Vec<crate::reel::Reel>, /** Only here are pixels painted; the rest is only worked out. */ pub limit: Option<Rect>, /** What is only there while the mouse is near: it comes and goes at once, while colours fade. */ pub pops: Vec<Rect>, pub held: Option<(i32, i32)>, /** Places something else draws by itself, over this window: what is painted there from then on is noted. */ pub under: Vec<Under> }
+pub struct Canvas<'a> { pub px: &'a mut [u32], pub w: i32, pub clip: Rect, pub fonts: &'a mut Fonts, /** What is painted may lie in here, also where nothing is painted this time: what lies over a page is known whole. */ pub reach: Option<Rect>, pub skip: bool, pub kept: Option<Vec<u32>>, pub frosted: bool, /** Where one can type. */ pub typed: Vec<Rect>, /** The field that is typed in. */ pub spot: Option<crate::field::Spot>, /** The caret is between two blinks. */ pub dark: bool, /** Where it is, what is beneath, and its colour. */ pub beam: Option<(Rect, Vec<u32>, Rgb)>, /** What scrolls here, and which bar is held or under the mouse. */ pub areas: Vec<Area>, /** What scrolls as one: see roll.rs. */ pub reels: Vec<crate::reel::Reel>, /** Only here are pixels painted; the rest is only worked out. */ pub limit: Option<Rect>, /** What is only there while the mouse is near: it comes and goes at once, while colours fade. */ pub pops: Vec<Rect>, pub held: Option<(i32, i32)>, /** Places something else draws by itself, over this window: what is painted there from then on is noted. */ pub under: Vec<Under> }
 /// Such a place, and what lies over it: first of the window itself, from `low` on of what is over the window.
 #[derive(Clone, Default, PartialEq, Debug)] pub struct Under { pub id: String, pub r: Rect, pub holes: Vec<Rect>, pub low: usize }
 impl Under {
@@ -32,12 +32,14 @@ fn over(d: &mut u32, c: Rgb, a: u32) { // a: 0..=255
     let g = ((c & 0xff00) * a + (*d & 0xff00) * i) >> 8 & 0xff00;
     *d = rb | g;
 }
-impl<'a> Canvas<'a> { pub fn new(px: &'a mut [u32], w: i32, clip: Rect, fonts: &'a mut Fonts) -> Canvas<'a> { Canvas { px, w, clip, fonts, skip: false, kept: None, frosted: false, typed: vec![], spot: None, dark: false, beam: None, areas: vec![], reels: vec![], limit: None, pops: vec![], held: None, under: vec![] } } }
+impl<'a> Canvas<'a> { pub fn new(px: &'a mut [u32], w: i32, clip: Rect, fonts: &'a mut Fonts) -> Canvas<'a> { Canvas { px, w, clip, fonts, reach: None, skip: false, kept: None, frosted: false, typed: vec![], spot: None, dark: false, beam: None, areas: vec![], reels: vec![], limit: None, pops: vec![], held: None, under: vec![] } } }
 impl Canvas<'_> {
     /// The list for the graphics card, where that draws: there are no pixels then.
     #[inline(always)] pub fn deck(&mut self) -> Option<&mut Deck> { if self.px.is_empty() { self.fonts.deck.as_deref_mut() } else { None } }
     /// The part of `r` that is painted.
-    fn at(&mut self, r: Rect) -> Rect { let q = r.cut(&self.room()); for u in &mut self.under { u.note(q); } q }
+    fn at(&mut self, r: Rect) -> Rect { let q = r.cut(&self.room()); let n = match self.reach { Some(all) => r.cut(&all), None => q }; for u in &mut self.under { u.note(n); } q }
+    /// Something is painted there, pixel by pixel.
+    pub fn mark(&mut self, r: Rect) { if !self.under.is_empty() { self.at(r); } }
     /// Here, from now on, something else draws by itself.
     pub fn cover(&mut self, id: &str, r: Rect) { let r = r.cut(&self.whole()); match self.under.iter_mut().find(|u| u.id == id) { Some(u) => { (u.r, u.low) = (r, 0); u.holes.clear(); } None => self.under.push(Under { id: id.into(), r, ..Default::default() }) } }
     fn quad(&mut self, r: Rect, s: Rect, p: [f32; 4], c: Rgb, a: f32, k: u32) -> bool {

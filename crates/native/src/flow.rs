@@ -28,15 +28,15 @@ pub enum Op {
     Fig { r: Rect, w: i32, h: i32, src: Rc<str>, key: String },
 }
 /// `fade`: 0 for none, else the edges with more beyond fade into this colour. `end`: starts at its end, and stays there.
-pub struct Inner { pub fade: bool, pub end: bool, pub key: String, pub r: Rect, pub wide: i32, pub part: Part }
+pub struct Inner { pub fade: bool, pub end: bool, pub key: String, pub r: Rect, pub wide: i32, pub part: Part, /** Its words, in the text of what it is in: they are marked and found there. */ pub text: (usize, usize) }
 pub const NONE: u32 = u32::MAX;
 /// The widest that a link or a chip gets.
 pub const CHIP: f32 = 280.0;
 #[derive(Default)] pub struct Part { pub h: i32, pub ops: Vec<Op>, pub hits: Vec<(Rect, Do)>, pub tips: Vec<(Rect, String)>, pub text: String, pub moves: bool, pub said: Vec<Said>, pub live: Vec<(Rect, u64)>, /** Somebody wrote it: it has a mark at the left. */ pub asks: bool, /** Where that is in it. */ pub asked: (i32, i32), pub at: i64 }
 /// A message in a part: which of its operations and what of its text. `mine`: the user wrote it.
 #[derive(Clone, Copy)] pub struct Said { pub ops: (usize, usize), pub text: (usize, usize), pub mine: bool }
-/// Words to be seen: `inner`: in the box that this operation is; `ink`: what they are written with then.
-#[derive(Clone, Copy)] pub struct Mark { pub inner: Option<usize>, pub from: usize, pub to: usize, pub c: Rgb, pub ink: Option<Rgb> }
+/// Words to be seen: `ink`: what they are written with then.
+#[derive(Clone, Copy)] pub struct Mark { pub from: usize, pub to: usize, pub c: Rgb, pub ink: Option<Rgb> }
 /// Pictures by their address: none yet, or it can't be shown.
 impl Shown {
     /// How large a picture's file is, in words. Looked up away from here: nothing the first time.
@@ -247,7 +247,7 @@ impl<'a> Lay<'a> {
         if wide <= r.w && part.h <= h {
             // It fits: part of the rest.
             let (dx, dy, at) = (r.x, r.y, self.p.text.len() as u32); shift(&mut part, dx, dy, at); self.p.keep(&part.said); self.p.ops.append(&mut part.ops); self.p.hits.append(&mut part.hits); self.p.tips.append(&mut part.tips); self.p.live.append(&mut part.live); self.p.text += &part.text; self.p.moves |= part.moves;
-        } else { self.p.moves |= part.moves; self.p.ops.push(Op::Box(Box::new(Inner { fade: false, end: false, key: key.into(), r, wide: wide.max(r.w), part }))); }
+        } else { self.p.moves |= part.moves; let from = self.p.text.len(); self.p.text += &std::mem::take(&mut part.text); let text = (from, self.p.text.len()); self.p.ops.push(Op::Box(Box::new(Inner { fade: false, end: false, key: key.into(), r, wide: wide.max(r.w), part, text }))); }
         self.y = y + h as f32; r
     }
     /// Put something laid out apart in, where the pen is.
@@ -348,7 +348,8 @@ impl<'a> Lay<'a> {
                 }
                 me.y = end + 8.0 * k; me.p.ops.push(Op::Fill(Rect::new(0, me.y.round() as i32, total.round() as i32, me.z(1.0).max(1)), line)); me.y += k; me.p.text.push('\n');
             }
-            total
+            // As wide as its place is not too wide, whatever is lost in counting.
+            if total <= w + 1.0 { 0.0 } else { total }
         });
         self.y += 4.0 * k; let b = Rect::new((x + w) as i32 - self.z(24.0), self.y as i32, self.z(24.0), self.z(24.0)); self.y += 24.0 * k;
         self.tool(Rect::new(x as i32, y0 as i32, w as i32, (self.y - y0) as i32), b, "copy", 13.0, "Copy table as markdown", Do::Copy(source.into()));
@@ -397,7 +398,7 @@ fn slide(o: &mut Op, dx: f32, dy: i32, by: u32) {
         Op::Text { x, base, at, .. } | Op::Mono { x, base, at, .. } => { *x += dx; *base += dy; if *at != NONE { *at += by; } }
         Op::Shine { x, base, .. } => { *x += dx; *base += dy; }
         Op::Fill(r, _) | Op::Round(r, ..) | Op::Frame(r, ..) | Op::Dash(r, ..) | Op::Pic(r, ..) | Op::Live(r, _) | Op::Fig { r, .. } => mv(r), Op::Icon(x, y, ..) | Op::Spin(x, y, ..) => { *x += dx; *y += dy as f32; } Op::Logo(x, y, ..) => { *x += ix; *y += dy; }
-        Op::Path(p, ..) => for q in p { q.0 += dx; q.1 += dy as f32; }, Op::Over(r, a, b) => { mv(r); for o in a.iter_mut().chain(b) { slide(o, dx, dy, by); } } Op::Links(l, a) => { l.iter_mut().for_each(mv); for o in a { slide(o, dx, dy, by); } } Op::Box(b) => mv(&mut b.r),
+        Op::Path(p, ..) => for q in p { q.0 += dx; q.1 += dy as f32; }, Op::Over(r, a, b) => { mv(r); for o in a.iter_mut().chain(b) { slide(o, dx, dy, by); } } Op::Links(l, a) => { l.iter_mut().for_each(mv); for o in a { slide(o, dx, dy, by); } } Op::Box(b) => { mv(&mut b.r); b.text.0 += by as usize; b.text.1 += by as usize; }
     }
 }
 fn shift(p: &mut Part, dx: i32, dy: i32, by: u32) { for o in &mut p.ops { slide(o, dx as f32, dy, by); } for h in &mut p.hits { h.0.x += dx; h.0.y += dy; } for h in &mut p.tips { h.0.x += dx; h.0.y += dy; } for h in &mut p.live { h.0.x += dx; h.0.y += dy; } }
@@ -410,7 +411,7 @@ impl Part {
     /// Where a place in the text is: from the left, and the line it stands on.
     pub fn spot(&self, f: &mut Fonts, i: usize) -> Option<(f32, i32)> {
         let mut last = None;
-        for o in &self.ops { let (x, base, t, size, at, weight) = match o { Op::Text { x, base, t, size, at, weight, .. } => (*x, *base, t, *size, *at, Some(*weight)), Op::Mono { x, base, t, size, at, .. } => (*x, *base, t, *size, *at, None), _ => continue }; if at == NONE || at as usize > i { continue; }
+        for o in &self.ops { let (x, base, t, size, at, weight) = match o { Op::Box(b) => { if i >= b.text.0 && b.text.0 < b.text.1 { if let Some(q) = b.part.spot(f, i - b.text.0) { last = Some((b.r.x as f32 + q.0.min(b.r.w as f32), b.r.y + q.1.min(b.r.h))); if i < b.text.1 { break; } } } continue; } Op::Text { x, base, t, size, at, weight, .. } => (*x, *base, t, *size, *at, Some(*weight)), Op::Mono { x, base, t, size, at, .. } => (*x, *base, t, *size, *at, None), _ => continue }; if at == NONE || at as usize > i { continue; }
             let n = edge(t, i - at as usize); last = Some((x + match weight { Some(w) => f.line(&t[..n], w, size).1, None => t[..n].chars().map(cells).sum::<usize>() as f32 * 0.6 * size }, base)); if i < at as usize + t.len() { break; } }
         last
     }
@@ -419,19 +420,19 @@ pub fn paint(p: &Part, cv: &mut Canvas, ox: i32, oy: i32, n: &mut Now) { let mou
 #[allow(clippy::too_many_arguments)]
 fn draw(ops: &[Op], cv: &mut Canvas, ox: i32, oy: i32, n: &mut Now, mouse: Option<(i32, i32)>, sel: Option<(usize, usize)>, marks: &[Mark]) {
     let (top, end) = (cv.clip.y, cv.clip.y + cv.clip.h); let at = |r: &Rect| Rect::new(r.x + ox, r.y + oy, r.w, r.h); let seen = |r: &Rect| r.y + oy < end && r.y + r.h + oy > top;
-    for (nth, o) in ops.iter().enumerate() {
+    for o in ops {
         match o {
             Op::Text { x, base, t, weight, size, c, at, .. } => { let b = base + oy; let s = *size as i32; if b + s < top || b - 2 * s > end { continue; }
                 if let Some((from, to)) = part_of(sel, *at, t.len()) { let (a, z) = (cv.width(&t[..edge(t, from)], *weight, *size), cv.width(&t[..edge(t, to)], *weight, *size)); cv.fill(Rect::new(x.round() as i32 + ox + a, b - (size * 1.15) as i32, z - a, (size * 1.55) as i32), n.sel_c); }
-                let at = |cv: &mut Canvas, m: &Mark| part_of(Some((m.from, m.to)).filter(|_| m.inner.is_none()), *at, t.len()).map(|(f, e)| { let (f, e) = (edge(t, f), edge(t, e)); let (a, z) = (cv.width(&t[..f], *weight, *size), cv.width(&t[..e], *weight, *size)); let x = x.round() as i32 + ox + a; cv.fill(Rect::new(x, b - (size * 1.15) as i32, z - a, (size * 1.55) as i32), m.c); (x, f, e) });
+                let at = |cv: &mut Canvas, m: &Mark| part_of(Some((m.from, m.to)), *at, t.len()).map(|(f, e)| { let (f, e) = (edge(t, f), edge(t, e)); let (a, z) = (cv.width(&t[..f], *weight, *size), cv.width(&t[..e], *weight, *size)); let x = x.round() as i32 + ox + a; cv.fill(Rect::new(x, b - (size * 1.15) as i32, z - a, (size * 1.55) as i32), m.c); (x, f, e) });
                 for m in marks.iter().filter(|m| m.ink.is_none()) { at(cv, m); }
                 cv.text(x.round() as i32 + ox, b, t, *weight, *size, *c);
                 for m in marks { if let Some(c) = m.ink { if let Some((x, f, e)) = at(cv, m) { cv.text(x, b, &t[f..e], *weight, *size, c); } } } }
             Op::Mono { x, base, t, size, c, italic, bold, at } => { let b = base + oy; let s = *size as i32; if b + s < top || b - 2 * s > end { continue; }
                 let step = 0.6 * size; let long = |t: &str| t.chars().map(cells).sum::<usize>() as f32 * step;
                 if let Some((from, to)) = part_of(sel, *at, t.len()) { let (a, z) = (long(&t[..edge(t, from)]), long(&t[..edge(t, to)])); cv.fill(Rect::new((x + a) as i32 + ox, b - (size * 1.15) as i32, (z - a).ceil() as i32, (size * 1.55) as i32), n.sel_c); }
-                let ink = |i: usize| marks.iter().filter(|m| m.inner.is_none() && *at != NONE).find(|m| (m.from..m.to).contains(&(*at as usize + i))).and_then(|m| m.ink);
-                for m in marks.iter().filter(|m| m.inner.is_none()) { if let Some((from, to)) = part_of(Some((m.from, m.to)), *at, t.len()) { let (a, z) = (long(&t[..edge(t, from)]), long(&t[..edge(t, to)])); cv.fill(Rect::new((x + a) as i32 + ox, b - (size * 1.15) as i32, (z - a).ceil() as i32, (size * 1.55) as i32), m.c); } }
+                let ink = |i: usize| marks.iter().filter(|_| *at != NONE).find(|m| (m.from..m.to).contains(&(*at as usize + i))).and_then(|m| m.ink);
+                for m in marks { if let Some((from, to)) = part_of(Some((m.from, m.to)), *at, t.len()) { let (a, z) = (long(&t[..edge(t, from)]), long(&t[..edge(t, to)])); cv.fill(Rect::new((x + a) as i32 + ox, b - (size * 1.15) as i32, (z - a).ceil() as i32, (size * 1.55) as i32), m.c); } }
                 let clip = cv.clip; let mut col = 0; for (i, ch) in t.char_indices() { if ch != ' ' { cv.letter((x + col as f32 * step).round() as i32 + ox, b, ch, *bold, *italic, *size, if marks.is_empty() { *c } else { ink(i).unwrap_or(*c) }, clip); } col += cells(ch); } }
             Op::Shine { x, base, t, weight, size } => {
                 // Light runs over the words, from left to right.
@@ -457,7 +458,7 @@ fn draw(ops: &[Op], cv: &mut Canvas, ox: i32, oy: i32, n: &mut Now, mouse: Optio
             Op::Box(b) => if seen(&b.r) {
                 let r = at(&b.r); let (sx, sy) = b.at(n.slid); let was = cv.clip; cv.clip = r.cut(&was);
                 if cv.clip.w > 0 && cv.clip.h > 0 {
-                    draw(&b.part.ops, cv, r.x - sx, r.y - sy, n, mouse.filter(|m| r.has(m.0, m.1)), None, &marks.iter().filter(|m| m.inner == Some(nth)).map(|m| Mark { inner: None, ..*m }).collect::<Vec<_>>());
+                    draw(&b.part.ops, cv, r.x - sx, r.y - sy, n, mouse.filter(|m| r.has(m.0, m.1)), sel.and_then(|s| b.within(s.0, s.1)), &marks.iter().filter_map(|m| b.within(m.from, m.to).map(|t| Mark { from: t.0, to: t.1, ..*m })).collect::<Vec<_>>());
                     if b.fade && b.part.h > r.h {
                         let deep = ((48.0 * n.k) as i32).min(r.h / 2); let bg = n.t.bg; let q = Rect { x: r.x - (8.0 * n.k) as i32, w: r.w + (2.0 * n.k) as i32, ..r }; let was = cv.clip; cv.clip = Rect { x: q.x, w: q.w, ..was };
                         cv.fades(q, sy, b.part.h - r.h, deep, bg); cv.clip = was;
@@ -478,7 +479,10 @@ pub fn hit<'p, T>(p: &'p Part, x: i32, y: i32, slid: &HashMap<String, (i32, i32)
     for o in &p.ops { if let Op::Box(b) = o { if b.r.has(x, y) { let (sx, sy) = b.at(slid); if let Some(h) = hit(&b.part, x - b.r.x + sx, y - b.r.y + sy, slid, of) { return Some(h); } } } }
     of(p).iter().rev().find(|h| h.0.has(x, y)).map(|h| &h.1)
 }
-impl Inner { /// How far it is scrolled.
+impl Inner {
+    /// What of that part of the text around is in it.
+    fn within(&self, from: usize, to: usize) -> Option<(usize, usize)> { let (f, t) = (from.max(self.text.0), to.min(self.text.1)); (f < t).then(|| (f - self.text.0, t - self.text.0)) }
+    /// How far it is scrolled.
     pub fn at(&self, slid: &HashMap<String, (i32, i32)>) -> (i32, i32) { let m = (self.wide - self.r.w, self.part.h - self.r.h); let (x, y) = slid.get(&self.key).copied().unwrap_or((0, if self.end { m.1 } else { 0 })); (x.clamp(0, m.0.max(0)), y.clamp(0, m.1.max(0))) } }
 /// Scroll what is under a point, the innermost that can go that way. False: nothing did.
 pub fn scroll(p: &Part, x: i32, y: i32, dx: i32, dy: i32, slid: &mut HashMap<String, (i32, i32)>) -> bool {
@@ -502,9 +506,13 @@ pub fn words_at(p: &Part, f: &mut Fonts, x: i32, y: i32, slid: &HashMap<String, 
         x as f32 <= ox + match o { Op::Text { t, weight, .. } => f.line(t, *weight, size).1, Op::Mono { t, .. } => t.chars().map(cells).sum::<usize>() as f32 * 0.6 * size, _ => 0.0 } })
 }
 /// The place in the text nearest to a point.
-pub fn place(p: &Part, f: &mut Fonts, x: i32, y: i32) -> usize {
+pub fn place(p: &Part, f: &mut Fonts, x: i32, y: i32, slid: &HashMap<String, (i32, i32)>) -> usize {
     let mut best: Option<((i32, i32), usize)> = None;
     for o in &p.ops {
+        if let Op::Box(b) = o { if b.text.0 < b.text.1 {
+            let near = |v: i32, from: i32, n: i32| v.clamp(from, from + (n - 1).max(0)); let (nx, ny) = (near(x, b.r.x, b.r.w), near(y, b.r.y, b.r.h)); let far = ((y - ny).abs(), (x - nx).abs()); if best.is_some_and(|b| far >= b.0) { continue; }
+            let (sx, sy) = b.at(slid); best = Some((far, b.text.0 + place(&b.part, f, nx - b.r.x + sx, ny - b.r.y + sy, slid)));
+        } continue; }
         let (ox, base, t, size, at, weight) = match o { Op::Text { x, base, t, size, at, weight, .. } => (*x, *base, t, *size, *at, Some(*weight)), Op::Mono { x, base, t, size, at, .. } => (*x, *base, t, *size, *at, None), _ => continue }; if at == NONE { continue; }
         let (top, end) = (base - (size * 1.2) as i32, base + (size * 0.45) as i32); let dy = if y < top { top - y } else if y > end { y - end } else { 0 };
         let w = match weight { Some(w) => f.line(t, w, size).1, None => t.chars().map(cells).sum::<usize>() as f32 * 0.6 * size }; let fx = x as f32; let dx = if fx < ox { ox - fx } else if fx > ox + w { fx - ox - w } else { 0.0 };
