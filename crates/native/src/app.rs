@@ -323,7 +323,7 @@ impl App {
             Hit::Past(Past::Row(i)) => self.past.as_ref()?.all.get(*i)?["url"].as_str()?.into(),
             Hit::FindPrev => "Previous (Shift+Enter)".into(), Hit::FindNext => "Next (Enter)".into(), Hit::FindClose => "Close (Esc)".into(),
             Hit::Chat(t, on) => { let l = self.chat_tip(t, on)?; if l.is_empty() { return None; } l }
-            Hit::Over(t, i) => self.over_tip(t, *i)?, Hit::Pilot(t, 2) => self.pilot_tip(t)?, Hit::Pilot(_, 4) => "Agent and model".into(), Hit::Pilot(_, 5) => "History".into(), Hit::Pilot(_, 7) => self.hint.as_ref()?.1.clone(),
+            Hit::Over(t, i) => self.over_tip(t, *i)?, Hit::Pilot(t, 2) => self.pilot_tip(t)?, Hit::Pilot(_, 4) => "Agent and model".into(), Hit::Pilot(_, 5) => "History".into(), Hit::Pilot(t, 8) => if self.talk_hid(t) { "Show chat" } else { "Hide chat" }.into(), Hit::Pilot(_, 7) => self.hint.as_ref()?.1.clone(),
             Hit::Beside(h, p) => self.beside_tip(h, *p)?, Hit::Page(t) => self.web.page(t)?.tip.clone(), Hit::Sheet(p) => self.sheet.as_ref()?.tip(self, *p)?,
             Hit::Ws(id) => {
                 let w = self.model.ws.iter().find(|w| w.id == *id)?;

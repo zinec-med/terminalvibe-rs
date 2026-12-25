@@ -18,16 +18,16 @@ use winit::keyboard::{Key, NamedKey};
 /// What was asked in pages, oldest first: `at`, `text`, `agent`, and what came of it (`reply`, `bad`).
 const SENT: &str = "tv-page-history"; const KEPT: usize = 200; const MOST: usize = 6000;
 /// The parts of the bar the mouse knows. `TALK`: what was said, as a chat shows it.
-const BODY: u8 = 0; const TEXT: u8 = 1; const SEND: u8 = 2; const TRAY: u8 = 3; const WHO: u8 = 4; const PAST: u8 = 5; const WIPE: u8 = 6; const TALK: u8 = 7;
+const BODY: u8 = 0; const TEXT: u8 = 1; const SEND: u8 = 2; const TRAY: u8 = 3; const WHO: u8 = 4; const PAST: u8 = 5; const WIPE: u8 = 6; const TALK: u8 = 7; const HIDE: u8 = 8;
 const LINE: f32 = 21.7; const SIZE: f32 = 14.0;
-#[derive(Default)] pub struct Bar { field: Field, pub open: bool, talk: bool, asked: String, says: String, /** The same as it was written. */ whole: String, kind: Kind, busy: bool, calls: u32, scroll: f32, /** What was sent shows, and how far up one is in it. */ past: bool, up: f32, /** One of those is in the field again: which, and what was there before. */ recall: Option<(usize, String)>, /** When what it works on was sent. */ sent: i64, /** What is marked of what was said: from where to where, each a turn and a place in its words. `down`: what the mouse went down on. */ sel: Option<((usize, usize), (usize, usize))>, down: Option<Do>,
+#[derive(Default)] pub struct Bar { field: Field, pub open: bool, talk: bool, asked: String, says: String, /** The same as it was written. */ whole: String, kind: Kind, busy: bool, calls: u32, scroll: f32, /** What was sent shows, and how far up one is in it. */ past: bool, up: f32, /** What was said is put away: only the bar shows. */ hid: bool, /** One of those is in the field again: which, and what was there before. */ recall: Option<(usize, String)>, /** When what it works on was sent. */ sent: i64, /** What is marked of what was said: from where to where, each a turn and a place in its words. `down`: what the mouse went down on. */ sel: Option<((usize, usize), (usize, usize))>, down: Option<Do>,
     /// The page as its agent knows it.
     target: Value }
 impl Bar {
     fn say(&mut self, t: &str, kind: Kind) { self.says = t.replace("**", "").replace('`', "").trim().into(); self.whole = t.trim().into(); self.kind = kind; self.talk = true; self.scroll = 0.0; if !self.past { self.sel = None; } }
 }
 /// Where things are in it. `rows`: the lines of what is written, those in sight from `first` on. `tray`: what lies behind its upper edge.
-struct Place { all: Rect, text: Rect, rows: Vec<(usize, usize)>, first: usize, send: Rect, past: Rect, /** Who does it, and what that is called; only a logo where there is little room. */ who: Rect, name: String, effort: String, tray: Option<Rect>, /** In the tray: where what was said is seen, each turn by how far down it is, and how high all of it is. `off`: how far it is scrolled. */ list: Rect, turns: Vec<(Rc<Part>, i32)>, off: i32, tall: i32, wipe: Rect, spin: Rect }
+struct Place { all: Rect, text: Rect, rows: Vec<(usize, usize)>, first: usize, send: Rect, past: Rect, /** Puts what was said away, or brings it back. */ hide: Rect, /** Who does it, and what that is called; only a logo where there is little room. */ who: Rect, name: String, effort: String, tray: Option<Rect>, /** In the tray: where what was said is seen, each turn by how far down it is, and how high all of it is. `off`: how far it is scrolled. */ list: Rect, turns: Vec<(Rc<Part>, i32)>, off: i32, tall: i32, wipe: Rect, spin: Rect }
 /// The lines of a text as it is written, by where they begin and end in it.
 fn rows(f: &mut Fonts, t: &str, size: f32, w: f32) -> Vec<(usize, usize)> {
     let mut out = vec![]; let mut from = 0; for p in t.split_inclusive('\n') {
@@ -50,11 +50,12 @@ impl App {
         // As high as what is written, six lines at most.
         let rows = rows(f, &b.field.text, SIZE * k, (w - z(26.0)) as f32); let most = 6.min(((r.h as f32 / k * 0.35) / LINE) as usize).max(1); let shown = rows.len().min(most); let first = (row_of(&rows, b.field.cur.min(b.field.text.len())) + 1).saturating_sub(shown).min(rows.len() - shown);
         let high = z(shown as f32 * LINE); let ch = 2 * one + z(10.0) + high + z(6.0) + z(28.0) + z(6.0); let all = Rect::new(r.x + (r.w - w) / 2, r.y + r.h - z(14.0) - ch, w, ch); let text = Rect::new(all.x + one + z(12.0), all.y + one + z(10.0), w - z(26.0), high);
-        let y = all.y + ch - one - z(6.0) - z(28.0); let send = Rect::new(all.x + w - one - z(6.0) - z(28.0), y, z(28.0), z(28.0)); let past = Rect::new(all.x + z(7.0), y, z(28.0), z(28.0));
+        let y = all.y + ch - one - z(6.0) - z(28.0); let send = Rect::new(all.x + w - one - z(6.0) - z(28.0), y, z(28.0), z(28.0)); let past = Rect::new(all.x + z(7.0), y, z(28.0), z(28.0)); let hide = if b.past || b.talk { Rect { x: past.x + z(30.0), ..past } } else { Rect::default() }; let left = past.x.max(hide.x) + past.w;
         let by = self.pick_of(crate::picker::PAGES); let mut name = self.agents.model_name(&by, true); let mut effort = self.agents.effort_of(&by.harness, &by.model, &by.effort); if w < z(300.0) { name.clear(); } if w < z(400.0) { effort.clear(); }
-        let mut wide = |t: &str, w: usize| if t.is_empty() { 0 } else { z(7.0) + f.line(t, w, 13.0 * k).1.ceil() as i32 }; let n = (z(33.0) + wide(&name, MEDIUM) + wide(&effort, REGULAR)).min(send.x - past.x - past.w - z(8.0)); let who = Rect::new(send.x - z(4.0) - n, y, n, z(28.0));
-        let mut p = Place { all, text, rows, first, send, past, who, name, effort, tray: None, list: Rect::default(), turns: vec![], off: 0, tall: 0, wipe: Rect::default(), spin: Rect::default() };
+        let mut wide = |t: &str, w: usize| if t.is_empty() { 0 } else { z(7.0) + f.line(t, w, 13.0 * k).1.ceil() as i32 }; let n = (z(33.0) + wide(&name, MEDIUM) + wide(&effort, REGULAR)).min(send.x - left - z(8.0)); let who = Rect::new(send.x - z(4.0) - n, y, n, z(28.0));
+        let mut p = Place { all, text, rows, first, send, past, hide, who, name, effort, tray: None, list: Rect::default(), turns: vec![], off: 0, tall: 0, wipe: Rect::default(), spin: Rect::default() };
         let tw = w - z(36.0); let room = all.y - r.y - z(12.0); let tray = |h: i32| Rect::new(all.x + (w - tw) / 2, all.y - h, tw, h);
+        if b.hid { return Some(p); }
         // What was said: all of it, or the last answer alone.
         let ground = self.talk_ground(); let mut talk = self.talk.borrow_mut(); let side = z(16.0); let mut lay = |x: &Turn| talk.part(x, f, &ground, k, tw - 2 * side); let live = b.busy && b.kind == Kind::Live;
         let of = |id: &str| (self.agents.bin(id).to_owned(), self.agents.ink(id, self.theme.fg), self.agents.name(id).to_owned());
@@ -79,7 +80,7 @@ impl App {
     pub fn ask_page(&mut self, key: &str) -> bool {
         if self.web.page(key).is_none() || key.ends_with("#tools") { return false; }
         if self.asking().as_deref() == Some(key) { self.pilot_shut(key); return true; }
-        if self.bar.is_some() { self.bar = None; } self.past = None; self.focus(key); self.ask_at = Some(key.into()); let b = self.asks.entry(key.into()).or_default(); b.open = true; b.past = false; b.field.all = !b.field.text.is_empty(); b.field.cur = b.field.text.len(); self.web.focus(None); self.caret(); self.all = true;
+        if self.bar.is_some() { self.bar = None; } self.past = None; self.focus(key); self.ask_at = Some(key.into()); let b = self.asks.entry(key.into()).or_default(); b.open = true; b.past = false; if !b.talk { b.hid = false; } b.field.all = !b.field.text.is_empty(); b.field.cur = b.field.text.len(); self.web.focus(None); self.caret(); self.all = true;
         self.know_agents(); if self.sent.is_empty() { self.sent = tv_core::store::json(SENT).and_then(|v| v.as_array().cloned()).unwrap_or_default(); }
         // Up and running before the question is written.
         self.pilot(key, "warm", String::new()); true
@@ -97,7 +98,7 @@ impl App {
     }
     fn ask_run(&mut self, key: &str) {
         let Some(b) = self.asks.get_mut(key) else { return }; let t = b.field.text.trim().to_owned(); if t.is_empty() { if b.busy { self.pilot(key, "stop", String::new()); } return; }
-        b.field = Field::default(); b.asked = t.clone(); (b.past, b.recall) = (false, None); let was = b.busy; let at = crate::chat::now(); let old = std::mem::replace(&mut b.sent, at); b.say(if was { "Changing course" } else { "Looking at the page" }, Kind::Live); b.busy = true; b.calls += 1; self.all = true;
+        b.field = Field::default(); b.asked = t.clone(); (b.past, b.hid, b.recall) = (false, false, None); let was = b.busy; let at = crate::chat::now(); let old = std::mem::replace(&mut b.sent, at); b.say(if was { "Changing course" } else { "Looking at the page" }, Kind::Live); b.busy = true; b.calls += 1; self.all = true;
         if was { if let Some(s) = self.sent.iter_mut().rfind(|s| s["at"] == old) { s["steered"] = true.into(); } } let by = self.pick_of(crate::picker::PAGES).harness; self.sent.push(json!({ "at": at, "text": t, "agent": by })); let n = self.sent.len().saturating_sub(KEPT); self.sent.drain(..n); self.keep_sent(); let l: Vec<i64> = self.sent.iter().filter_map(|s| s["at"].as_i64()).collect(); self.talk.borrow_mut().keep(|at| l.contains(&at));
         self.hand_back(key); self.hold_page(key); self.pilot(key, "say", t);
     }
@@ -157,7 +158,8 @@ impl App {
     /// 1 is the field, 2 the button.
     pub fn pilot_click(&mut self, key: &str, n: u8, times: u8) {
         self.focus(key); if self.asks_open(key) { self.ask_at = Some(key.into()); self.web.focus(None); self.caret(); self.all = true; } if n == SEND { return self.ask_run(key); }
-        if n == PAST { if let Some(b) = self.asks.get_mut(key) { b.past = !b.past; b.up = 0.0; b.sel = None; } } if n == WIPE { return self.unsent(false); }
+        if n == PAST { if let Some(b) = self.asks.get_mut(key) { b.past = !b.past || b.hid; (b.hid, b.up, b.sel) = (false, 0.0, None); } }
+        if n == HIDE { if let Some(b) = self.asks.get_mut(key) { b.hid = !b.hid; b.sel = None; } } if n == WIPE { return self.unsent(false); }
         if n == TALK { return self.talk_press(key, times); }
         if n == WHO { let p = crate::picker::Picker::new(self, crate::picker::PAGES); return self.open_sheet(Box::new(p)); }
     }
@@ -210,10 +212,11 @@ impl App {
     pub fn pilot_marked(&mut self, key: &str) -> Option<String> {
         let p = self.place_of(key)?; let (a, b) = self.asks.get(key)?.sel?; let (a, b) = (a.min(b), a.max(b)); let l: Vec<&str> = p.turns.iter().enumerate().take(b.0 + 1).skip(a.0).filter_map(|(i, t)| { let t = &t.0.text; t.get(if i == a.0 { a.1 } else { 0 }..if i == b.0 { b.1.min(t.len()) } else { t.len() }) }).filter(|t| !t.trim().is_empty()).collect(); let t = l.join("\n\n"); (!t.is_empty()).then_some(t)
     }
+    pub fn talk_hid(&self, key: &str) -> bool { self.asks.get(key).is_some_and(|b| b.hid) }
     pub fn pilot_tip(&self, key: &str) -> Option<String> { let b = self.asks.get(key)?; let some = !b.field.text.trim().is_empty(); Some(if b.busy { if some { "Steer (Enter)" } else { "Stop" } } else { "Send (Enter)" }.into()) }
     pub fn ask_ready(&self, key: &str) -> bool { self.asks.get(key).is_some_and(|b| b.busy || !b.field.text.trim().is_empty()) }
     pub fn pilot_hits(&self, key: &str, r: Rect, f: &mut Fonts) -> Vec<(Rect, Hit)> {
-        let Some(p) = self.ask_place(key, r, f) else { return vec![] }; let mut l = vec![(p.tray.unwrap_or_default(), TRAY), (p.all, BODY), (Rect { x: p.all.x, w: p.all.w, y: p.all.y, h: p.send.y - p.all.y }, TEXT), (p.send, SEND), (p.who, WHO), (p.past, PAST), (p.wipe, WIPE)];
+        let Some(p) = self.ask_place(key, r, f) else { return vec![] }; let mut l = vec![(p.tray.unwrap_or_default(), TRAY), (p.all, BODY), (Rect { x: p.all.x, w: p.all.w, y: p.all.y, h: p.send.y - p.all.y }, TEXT), (p.send, SEND), (p.who, WHO), (p.past, PAST), (p.hide, HIDE), (p.wipe, WIPE)];
         if let Some(t) = p.tray { l.push((Rect { x: t.x, w: t.w, ..p.list }, TALK)); } l.into_iter().filter(|x| x.0.w > 0 && x.0.h > 0).map(|(r, n)| (r, Hit::Pilot(key.into(), n))).collect()
     }
     /// The circle that turns while it works.
@@ -234,7 +237,8 @@ impl App {
         if let Some(r) = p.tray { self.pilot_tray(cv, key, &p, r); } let (t, b) = (&self.theme, &self.asks[key]); let hot = |n: u8| self.hover == Hit::Pilot(key.into(), n);
         cv.round(p.all, rad, t.surface, 1.0, 4.0); cv.frame(p.all, rad, k, t.border); self.pilot_words(cv, b, &p, on);
         // The buttons, as a chat has them.
-        if hot(PAST) || b.past { cv.round(p.past, 13.0 * k, t.hover, 1.0, 4.0); } cv.icon(p.past.x as f32 + 14.0 * k, p.past.y as f32 + 14.0 * k, icon("clock-counter-clockwise"), 16.0 * k, if hot(PAST) || b.past { t.fg } else { t.muted }, false);
+        let past = b.past && !b.hid; if hot(PAST) || past { cv.round(p.past, 13.0 * k, t.hover, 1.0, 4.0); } cv.icon(p.past.x as f32 + 14.0 * k, p.past.y as f32 + 14.0 * k, icon("clock-counter-clockwise"), 16.0 * k, if hot(PAST) || past { t.fg } else { t.muted }, false);
+        if p.hide.w > 0 { if hot(HIDE) { cv.round(p.hide, 13.0 * k, t.hover, 1.0, 4.0); } cv.icon(p.hide.x as f32 + 14.0 * k, p.hide.y as f32 + 14.0 * k, icon(if b.hid { "caret-up" } else { "caret-down" }), 16.0 * k, if hot(HIDE) { t.fg } else { t.muted }, false); }
         let by = self.pick_of(crate::picker::PAGES); if hot(WHO) || self.sheet.as_ref().is_some_and(|s| s.picks(crate::picker::PAGES)) { cv.round(p.who, 13.0 * k, t.hover, 1.0, 4.0); } let at = (p.who.x + z(9.0), p.who.y + z(6.5)); let end = p.who.x + p.who.w - z(6.0);
         match self.logos.get(self.agents.bin(&by.harness), z(15.0)) { Some(l) => cv.logo(at.0, at.1, z(15.0), l, self.agents.ink(&by.harness, t.fg)), None => cv.icon(at.0 as f32 + 7.5 * k, at.1 as f32 + 7.5 * k, icon("robot"), 15.0 * k, t.fg, false) }
         if !p.name.is_empty() { let x = at.0 + z(22.0); let n = cv.width(&p.name, MEDIUM, 13.0 * k); cv.fit(x, p.who.y + z(18.6), end - x, &p.name, MEDIUM, 13.0 * k, t.fg); let x = x + n + z(7.0); if !p.effort.is_empty() && x + z(12.0) < end { cv.fit(x, p.who.y + z(18.6), end - x, &p.effort, REGULAR, 13.0 * k, t.muted); } }
