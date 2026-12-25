@@ -89,6 +89,8 @@ pub fn show(p: &Path) -> String { p.to_string_lossy().into_owned() }
 
 pub fn b64(b: &[u8]) -> String { use base64::Engine; base64::engine::general_purpose::STANDARD.encode(b) }
 pub fn unb64(s: &str) -> Option<Vec<u8>> { use base64::Engine; base64::engine::general_purpose::STANDARD.decode(s).ok() }
+/// As programs write it: with or without what fills up its end, and with bits there that say nothing.
+pub fn unb64_loose(s: &str) -> Option<Vec<u8>> { use base64::{alphabet, engine::{general_purpose::{GeneralPurpose, GeneralPurposeConfig}, DecodePaddingMode::Indifferent}, Engine}; GeneralPurpose::new(&alphabet::STANDARD, GeneralPurposeConfig::new().with_decode_allow_trailing_bits(true).with_decode_padding_mode(Indifferent)).decode(s).ok() }
 
 /// Bytes the page sent: base64 text (see the bridge in crates/app/ui/bridge.js).
 pub fn bytes_arg(v: &Value) -> Option<Vec<u8>> { v.get("$b64").and_then(Value::as_str).and_then(unb64) }

@@ -13,6 +13,8 @@ Agents were tried with stand-ins that speak their protocols, not with real accou
 - Previous and next command, with marks for those that failed
 - Terminals that go on when the app closes
 - Links that programs open go to a tab
+- Progress that a program reports (OSC 9;4: winget, cargo, apt and others) as a ring on its tab, in the sidebar, and on the Windows taskbar
+- Pictures by the Kitty protocol too (`kitten icat`, yazi, timg, chafa, Neovim plugins), also between letters
 
 ## Chats
 

@@ -1,4 +1,4 @@
-//! Pictures that programs print in a terminal: SIXEL, and iTerm2's own way. Each cell a picture covers holds a mark that
+//! Pictures that programs print in a terminal: SIXEL, iTerm2's own way, and Kitty's (`kitty`). Each cell a picture covers holds a mark that
 //! says which part of which picture belongs there, so pictures scroll, wrap and go like letters do.
 use std::sync::{Arc, Mutex};
 
@@ -14,6 +14,7 @@ type Fitted = Option<(i32, i32, Arc<Vec<u8>>)>;
 pub struct Pic { pub w: u32, pub h: u32, px: Arc<Vec<u8>>, pub show: (f32, f32), pub cell: (f32, f32), fitted: Mutex<Fitted> }
 impl Pic {
     pub fn new(w: u32, h: u32, px: Vec<u8>, show: (f32, f32)) -> Pic { Pic { w, h, px: Arc::new(px), show, cell: (1.0, 1.0), fitted: Mutex::new(None) } }
+    pub fn of(w: u32, h: u32, px: Arc<Vec<u8>>, show: (f32, f32)) -> Pic { Pic { w, h, px, show, cell: (1.0, 1.0), fitted: Mutex::new(None) } }
     pub fn weight(&self) -> usize { self.px.len() }
     /// As it is painted where a cell is so large: its width, height and points.
     pub fn at(&self, cw: i32, ch: i32) -> (i32, i32, Arc<Vec<u8>>) {
@@ -24,16 +25,17 @@ impl Pic {
     }
 }
 
-pub enum Bit { Text(String), Sixel(String), Iip(String), Ask(Vec<u32>), Cell, Area }
-#[derive(PartialEq)] enum Open { Sixel, Iip }
+pub enum Bit { Text(String), Sixel(String), Iip(String), Kitty(String), Ask(Vec<u32>), Cell, Area }
+#[derive(PartialEq)] enum Open { Sixel, Iip, Kitty }
 /// Reads along with a terminal's output and takes out what is about pictures.
-pub struct Graph { hold: String, open: Option<Open>, too_long: bool, pub colours: u32, pub scrolls: bool }
-impl Default for Graph { fn default() -> Graph { Graph { hold: String::new(), open: None, too_long: false, colours: 256, scrolls: true } } }
-enum Found { No, More, Sixel(usize), Iip(usize), Ask(usize, Vec<u32>), Cell(usize), Area(usize), Mode(bool), Reset }
+pub struct Graph { hold: String, open: Option<Open>, too_long: bool, pub colours: u32, pub scrolls: bool, pub kitty: crate::kitty::Kitty }
+impl Default for Graph { fn default() -> Graph { Graph { hold: String::new(), open: None, too_long: false, colours: 256, scrolls: true, kitty: Default::default() } } }
+enum Found { No, More, Sixel(usize), Iip(usize), Kitty, Ask(usize, Vec<u32>), Cell(usize), Area(usize), Mode(bool), Reset }
 fn look(b: &[u8]) -> Found {
     match b.get(1) {
         None => Found::More, Some(b'c') => Found::Reset,
         Some(b'P') => { let n = 2 + b[2..].iter().take_while(|c| c.is_ascii_digit() || **c == b';').count(); match b.get(n) { None if n < 40 => Found::More, Some(b'q') => Found::Sixel(n + 1), _ => Found::No } }
+        Some(b'_') => match b.get(2) { None => Found::More, Some(b'G') => Found::Kitty, _ => Found::No },
         Some(b']') => { let k = b"1337;"; let n = (b.len() - 2).min(k.len()); if b[2..2 + n] != k[..n] { Found::No } else if n < k.len() { Found::More } else { Found::Iip(7) } }
         Some(b'[') => {
             let own = b.get(2) == Some(&b'?'); let from = 2 + own as usize; let n = from + b[from.min(b.len())..].iter().take_while(|c| c.is_ascii_digit() || **c == b';').count();
@@ -67,7 +69,7 @@ impl Graph {
                     Found::No => {} Found::More => { cut(&mut out, 0); self.hold = t[i..].into(); return out; }
                     Found::Mode(on) => self.scrolls = on, Found::Reset => (self.colours, self.scrolls) = (256, true),
                     Found::Ask(n, p) => { cut(&mut out, n); out.push(Bit::Ask(p)); } Found::Cell(n) => { cut(&mut out, n); out.push(Bit::Cell); } Found::Area(n) => { cut(&mut out, n); out.push(Bit::Area); }
-                    Found::Sixel(n) => { cut(&mut out, n); self.open = Some(Open::Sixel); again = true; break; } Found::Iip(n) => { cut(&mut out, n); self.open = Some(Open::Iip); again = true; break; }
+                    Found::Sixel(n) => { cut(&mut out, n); self.open = Some(Open::Sixel); again = true; break; } Found::Iip(n) => { cut(&mut out, n); self.open = Some(Open::Iip); again = true; break; } Found::Kitty => { cut(&mut out, 3); self.open = Some(Open::Kitty); again = true; break; }
                 }
             }
             if again { t = &t[text..]; continue; }
@@ -75,7 +77,7 @@ impl Graph {
         }
     }
     fn keep(&mut self, t: &str) { if self.hold.len() + t.len() > MOST { self.too_long = true; self.hold = String::new(); } if !self.too_long { self.hold += t; } }
-    fn shut(&mut self, out: &mut Vec<Bit>, good: bool) { let d = std::mem::take(&mut self.hold); let o = self.open.take(); if std::mem::take(&mut self.too_long) || !good { return; } out.push(match o { Some(Open::Sixel) => Bit::Sixel(d), _ => Bit::Iip(d) }); }
+    fn shut(&mut self, out: &mut Vec<Bit>, good: bool) { let d = std::mem::take(&mut self.hold); let o = self.open.take(); if std::mem::take(&mut self.too_long) || !good { return; } out.push(match o { Some(Open::Sixel) => Bit::Sixel(d), Some(Open::Kitty) => Bit::Kitty(d), _ => Bit::Iip(d) }); }
     /// The answer to a question about what pictures there can be. `area` is the terminal's in the window's own pixels.
     pub fn answer(&mut self, p: &[u32], area: (f32, f32)) -> Option<String> {
         let (a, b) = (*p.first()?, *p.get(1)?);
@@ -118,7 +120,7 @@ pub fn sixel(d: &str, limit: u32) -> Option<Pic> {
 /// `cell` and `area`: of the terminal, in the window's own pixels.
 pub fn iip(d: &str, cell: (f32, f32), area: (f32, f32)) -> Option<Pic> {
     let (head, body) = d.strip_prefix("File=")?.split_once(':')?; let get = |k: &str| head.split(';').filter_map(|p| p.split_once('=')).find(|p| p.0 == k).map(|p| p.1); if get("inline") != Some("1") { return None; }
-    let body: String = body.chars().filter(|c| !c.is_ascii_whitespace()).collect(); let b = tv_core::util::unb64(&body)?; let p = crate::pics::decode(&b)?; let (w, h) = (p.w as f32, p.h as f32); if w < 1.0 || h < 1.0 { return None; }
+    let body: String = body.chars().filter(|c| !c.is_ascii_whitespace()).collect(); let b = tv_core::util::unb64_loose(&body)?; let p = crate::pics::decode(&b)?; let (w, h) = (p.w as f32, p.h as f32); if w < 1.0 || h < 1.0 { return None; }
     let dim = |v: Option<&str>, all: f32, one: f32| -> f32 { let v = v.unwrap_or("auto"); if let Some(n) = v.strip_suffix('%') { n.parse::<f32>().map_or(0.0, |n| n * all / 100.0) } else if let Some(n) = v.strip_suffix("px") { n.parse().unwrap_or(0.0) } else { v.parse::<f32>().map_or(0.0, |n| n * one) } };
     let (a, z) = (dim(get("width"), area.0, cell.0), dim(get("height"), area.1, cell.1)); let keep = get("preserveAspectRatio") != Some("0");
     let show = if a <= 0.0 && z <= 0.0 { let s = (area.0 / w).min((area.1 - cell.1) / h).min(1.0); (w * s, h * s) } else if a > 0.0 { if !keep && z > 0.0 { (a, z) } else { (a, h * a / w) } } else { (w * z / h, z) };
@@ -128,9 +130,9 @@ pub fn iip(d: &str, cell: (f32, f32), area: (f32, f32)) -> Option<Pic> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn said(l: Vec<Bit>) -> String { l.into_iter().map(|b| match b { Bit::Text(t) => t, Bit::Sixel(d) => format!("<S {d}>"), Bit::Iip(d) => format!("<I {d}>"), Bit::Ask(p) => format!("<A {p:?}>"), Bit::Cell => "<C>".into(), Bit::Area => "<W>".into() }).collect() }
+    fn said(l: Vec<Bit>) -> String { l.into_iter().map(|b| match b { Bit::Text(t) => t, Bit::Sixel(d) => format!("<S {d}>"), Bit::Iip(d) => format!("<I {d}>"), Bit::Kitty(d) => format!("<K {d}>"), Bit::Ask(p) => format!("<A {p:?}>"), Bit::Cell => "<C>".into(), Bit::Area => "<W>".into() }).collect() }
     #[test] fn finds_them_however_they_are_cut() {
-        let t = "a\x1b[31mb\x1bP0;1q#1~~\x1b\\c\x1b]1337;File=inline=1:QUJD\x07d\x1b]0;t\x07\x1b[?2;1S\x1b[16te\x1bP$qm\x1b\\\x1b[0m"; let want = "a\x1b[31mb<S #1~~>c<I File=inline=1:QUJD>d\x1b]0;t\x07<A [2, 1]><C>e\x1bP$qm\x1b\\\x1b[0m";
+        let t = "a\x1b[31mb\x1bP0;1q#1~~\x1b\\c\x1b]1337;File=inline=1:QUJD\x07\x1b_Ga=T;AA\x1b\\d\x1b]0;t\x07\x1b[?2;1S\x1b[16te\x1bP$qm\x1b\\\x1b[0m"; let want = "a\x1b[31mb<S #1~~>c<I File=inline=1:QUJD><K a=T;AA>d\x1b]0;t\x07<A [2, 1]><C>e\x1bP$qm\x1b\\\x1b[0m";
         for n in 1..t.len() { let mut g = Graph::default(); let l: Vec<Bit> = t.as_bytes().chunks(n).flat_map(|c| g.split(std::str::from_utf8(c).unwrap())).collect(); assert_eq!(said(l), want, "{n}"); }
         let g = Graph::default(); assert!(g.plain("x\x1b[1;31my\x1b]0;hi\x07") && !g.plain("x\x1bPq~\x1b\\") && !g.plain("x\x1b"));
     }

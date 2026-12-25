@@ -72,7 +72,7 @@ pub struct App {
     /// When the last terminal of a workspace started anew because its shell had ended, and how often in a row.
     reborn: Option<(Instant, u32)>, /// Until when every pane shows its number; and the tabs closed last.
     pub numbers: Option<Instant>, pub gone: Vec<crate::panes::Gone>, /// Terminals that called and weren't looked at yet; what is known of those that are watched; what was looked for in copy mode.
-    pub alerts: Vec<String>, pub watched: HashMap<String, crate::alerts::Watch>, pub watch_at: Option<Instant>, pub sought: String,
+    pub alerts: Vec<String>, pub progress: HashMap<String, crate::progress::At>, pub watched: HashMap<String, crate::alerts::Watch>, pub watch_at: Option<Instant>, pub sought: String,
     /** The last thing used was a key: what has the keyboard shows it. */ pub keyed: bool,
     pub panes: Vec<Pane>, pub sashes: Vec<Sash>, pub hits: Vec<(Rect, Hit)>, pub hover: Hit, pub menu: Option<Menu>, /** What was clicked to open it: another click there only closes it. */ menu_by: Hit, pub dialog: Option<Dialog>, pub find: Option<Find>, pub past: Option<Drawer>, pub sheet: Option<Box<dyn crate::sheet::Sheet>>, pub toasts: crate::toasts::Toasts, pub backs: Vec<std::rc::Rc<crate::back::Back>>, pub zooms: HashMap<String, (i32, Type)>, pub picked: Vec<String>, chosen: std::collections::BTreeSet<String>, pub pics: crate::pics::Pics, pub front: Vec<String>, pub recent: Vec<String>, pub unnoted: std::collections::HashSet<String>, pub drop_half: Option<(String, Half)>, pub lane_at: Option<(String, bool, Rect)>, pub said: Said, pub side_top: i32, pub side_tall: i32, pub side_spot: Option<crate::side::Spot>,
     /// The page that has the whole screen (a video, say).
@@ -104,7 +104,7 @@ impl App {
         let (theme, now) = (crate::theme::of(&Value::Null), Instant::now());
         let ty = Type { size: 14.0, w: 8, h: 19, base: 15, px: 1 };
         let look = Look { scrollback: 10000, cursor: CursorShape::Block, blink: true };
-        let mut a = App { keyed: false, reborn: None, numbers: None, gone: vec![], alerts: vec![], watched: HashMap::new(), watch_at: None, sought: String::new(), beside: HashMap::new(), extras: HashMap::new(), cuts: HashMap::new(), inner: None, panel_w: crate::panel::width(), unpacked: Default::default(), chats: HashMap::new(), chat_mode: String::new(), limits: Default::default(), shelf: crate::shelf::Shelf::new(), updates: Default::default(), pulls: HashMap::new(), checks: HashMap::new(), checks_at: None, switching: None, sweep: None, spins: vec![], spin_at: now, lists: HashMap::new(), agents: Default::default(), closed: vec![], fonts: Fonts::new(), theme, model: Model::default(), set: Value::Null, scale: 1.0, size: (1200, 684), ty, look, panes: vec![], sashes: vec![], hits: vec![], hover: Hit::None, menu: None, menu_by: Hit::None, dialog: None, find: None, past: None, sheet: None, toasts: Default::default(), backs: vec![], zooms: HashMap::new(), picked: vec![], chosen: Default::default(), pics: Default::default(), front: vec![], recent: vec![], unnoted: Default::default(), drop_half: None, lane_at: None, said: Said::default(), side_top: 0, side_tall: 0, side_spot: None,
+        let mut a = App { keyed: false, reborn: None, numbers: None, gone: vec![], alerts: vec![], progress: HashMap::new(), watched: HashMap::new(), watch_at: None, sought: String::new(), beside: HashMap::new(), extras: HashMap::new(), cuts: HashMap::new(), inner: None, panel_w: crate::panel::width(), unpacked: Default::default(), chats: HashMap::new(), chat_mode: String::new(), limits: Default::default(), shelf: crate::shelf::Shelf::new(), updates: Default::default(), pulls: HashMap::new(), checks: HashMap::new(), checks_at: None, switching: None, sweep: None, spins: vec![], spin_at: now, lists: HashMap::new(), agents: Default::default(), closed: vec![], fonts: Fonts::new(), theme, model: Model::default(), set: Value::Null, scale: 1.0, size: (1200, 684), ty, look, panes: vec![], sashes: vec![], hits: vec![], hover: Hit::None, menu: None, menu_by: Hit::None, dialog: None, find: None, past: None, sheet: None, toasts: Default::default(), backs: vec![], zooms: HashMap::new(), picked: vec![], chosen: Default::default(), pics: Default::default(), front: vec![], recent: vec![], unnoted: Default::default(), drop_half: None, lane_at: None, said: Said::default(), side_top: 0, side_tall: 0, side_spot: None,
             focused: true, maximized: false, hidden: false, side: true, peek: false, #[cfg(windows)] homes: HashMap::new(), working: HashMap::new(), cli: HashMap::new(), dictate: Default::default(), blocks: Default::default(), refer: None, refer_at: None, last_agent: HashMap::new(), askers: HashMap::new(), room: Default::default(), phoned: HashMap::new(), lift: None, dropped_note: None, attach_on: None, drop_on: None, voice: None, files_over: false, text_over: false, side_w: 200.0, blink_on: true, caret_at: now, typed: now, writes: vec![], motion: Default::default(), near: false, top: false, soft: false, repaint: false, hold: None, reels: vec![], areas: vec![], low: 0, scroll_at: (-1, -1), spot: None, beam: None, beams: false, pops: vec![], popped: vec![], hand: None, tugs: false, grown: false, again_at: 0, all: true, again: false, window: None, quit: false, end_all: false, drop_at: None, slid: HashMap::new(), logos: Default::default(), running: HashMap::new(), programs_at: None,
             engine_get: None, tip: None, tip_at: None, hint: None, tip_warm: now, drops: vec![], drop_by: None, wayland: false, covers: vec![], keys_at: now, keys_gone: false, clicked_page: false, filled: None, tried: None, says: Default::default(), web: Web::default(), over: HashMap::new(), asks: HashMap::new(), ask_at: None, secrets: vec![], under: None, ended: Default::default(), bar: None, web_at: String::new(), docks: HashMap::new(), dock: web::dock(), tick_at: now,
             scanned: None, mouse: (-1, -1), mods: ModifiersState::empty(), drag: None, clicks: (now, (0, 0), 0), wheel: 0.0, state_seen: seen(), save_at: None, tick: false };
@@ -679,7 +679,7 @@ impl App {
         true
     }
     /// How large a cell of a terminal is, before the screen's scale.
-    fn cell_of(&self, id: &str) -> (f32, f32) { let y = self.ty_of(id); (y.w as f32 / self.scale, y.h as f32 / self.scale) }
+    fn cell_of(&self, id: &str) -> (f32, f32) { let y = self.ty_of(id); let c = (y.w as f32 / self.scale, y.h as f32 / self.scale); terms::CELL.store((c.0.round() as u32) << 16 | c.1.round() as u32, SeqCst); c }
     pub fn grid(&self, a: Rect, ty: Type) -> Size { Size { cols: ((a.w - self.z(16.0) - self.z(14.0)) / ty.w).clamp(2, 1000) as usize, rows: ((a.h - self.z(8.0)) / ty.h).clamp(1, 1000) as usize } }
     /// A tab's terminal, started when it is first looked at.
     pub fn show(&self, t: &Tab, size: Size) -> Arc<Tv> {
@@ -986,7 +986,7 @@ impl App {
         if BUSY.swap(true, SeqCst) { self.programs_at = Some(Instant::now() + Duration::from_millis(50)); return; } self.programs_at = None;
         let ids: Vec<String> = self.model.ws.iter().flat_map(|w| w.tabs().into_iter().map(|t| t.id.clone())).collect();
         std::thread::spawn(move || {
-            let mut l = vec![]; for id in ids { let r = terms::running(&id); let n = r["name"].as_str().filter(|n| r["running"] == true && !n.trim().is_empty() && !SHELLS.contains(&n.trim().to_lowercase().as_str())).map(str::to_owned);
+            let mut l = vec![]; for id in ids { let r = terms::running(&id); /* A program that is gone without a word: so is its progress. */ if r["running"] != true { if let Some(v) = term::get(&id) { v.prog.store(0, SeqCst); } } let n = r["name"].as_str().filter(|n| r["running"] == true && !n.trim().is_empty() && !SHELLS.contains(&n.trim().to_lowercase().as_str())).map(str::to_owned);
                 let at = if cfg!(windows) && n.is_none() { terms::folder(&id).map(|d| short(&d.display().to_string())) } else { None }; if n.is_some() || at.is_some() { l.push((id, n, at)); } }
             BUSY.store(false, SeqCst); crate::tell(crate::Ev::Programs(l));
         });
@@ -997,7 +997,7 @@ impl App {
         if !now.is_empty() { self.programs_soon(1000); }
         for (t, n) in &now { if let Some(a) = crate::cli::agent_of(n) { self.last_agent.insert(t.clone(), a); } }
         #[cfg(windows)] self.follow(l.into_iter().filter_map(|x| Some((x.0, x.2?))).collect());
-        if now != self.running { self.running = now; self.all = true; } if !self.cli.is_empty() { self.cli_watch(); }
+        self.progress_look(); if now != self.running { self.running = now; self.all = true; } if !self.cli.is_empty() { self.cli_watch(); }
         let l = self.running.iter().filter(|(t, n)| crate::cli::agent_of(n).is_some() && !crate::tty::has(t)).map(|x| x.0.clone()).collect(); self.ask_look(l);
     }
     /// Some consoles of Windows keep to themselves that the shell is at its prompt: then the folder is looked at, as long as the tab is named after it.

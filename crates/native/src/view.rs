@@ -313,7 +313,7 @@ fn chrome(a: &mut App, cv: &mut Canvas) {
     // Groups
     let (now, act) = (a.model.now().cloned(), a.owner());
     let mut logos = std::mem::take(&mut a.logos);
-    let mut slides = vec![];
+    let mut slides = vec![]; let mut turns = vec![];
     let agent = |id: &str| a.running.get(id).filter(|p| crate::logos::agent(p).is_some()); let flips: std::collections::HashMap<String, u8> = a.panes.iter().filter(|p| !p.float && !p.sub).filter_map(|p| Some((p.group.clone(), a.flips(p.tab.as_ref()?)))).collect();
     let sz = 13.0 * k;
     for p in a.panes.iter().filter(|p| !p.float && !p.sub) {
@@ -328,7 +328,7 @@ fn chrome(a: &mut App, cv: &mut Canvas) {
         let flip = flips.get(&g.id).copied().unwrap_or(0); let aw = if small { z(73.0) } else { z(169.0) } + if flip > 0 { z(32.0) } else { 0 };
         let tabs = Rect { w: (head.w - aw).max(0), ..head };
         let was = cv.clip; cv.clip = tabs;
-        let widths: Vec<i32> = g.tabs.iter().map(|x| if !g.on_bar(x) { 0 } else { (cv.width(&crate::veil::tab(x), MEDIUM, sz) + z(12.0) + z(34.0) + if agent(&x.id).is_some() || !x.plain() { z(20.0) } else { 0 } + if x.is("locked") { z(21.0) } else { 0 }).clamp(z(100.0), z(220.0)) }).collect();
+        let widths: Vec<i32> = g.tabs.iter().map(|x| if !g.on_bar(x) { 0 } else { (cv.width(&crate::veil::tab(x), MEDIUM, sz) + z(12.0) + z(34.0) + if agent(&x.id).is_some() || !x.plain() { z(20.0) } else { 0 } + if x.is("locked") { z(21.0) } else { 0 } + if a.progress.contains_key(&x.id) { z(20.0) } else { 0 }).clamp(z(100.0), z(220.0)) }).collect();
         // The button of a group stands before its first tab.
         let chips: Vec<i32> = g.tabs.iter().enumerate().map(|(i, x)| match x.lane().filter(|l| i == 0 || g.tabs[i - 1].lane() != Some(l)).and_then(|l| Some((l, g.lane(l)?))) { Some((l, v)) => crate::groups::chip_width(cv, v, g.tabs.iter().filter(|t| t.lane() == Some(l)).count(), k), None => 0 }).collect();
         let total: i32 = widths.iter().chain(&chips).sum();
@@ -379,6 +379,7 @@ fn chrome(a: &mut App, cv: &mut Canvas) {
                 if let Some((i, c)) = b { let q = Rect::new(ty + z(7.5), y + z(7.5), z(11.0), z(11.0)); cv.round(q, 5.5 * k, if on || hot { if on { t.active } else { t.hover } } else { hb }, 1.0, 2.0); cv.icon(q.x as f32 + 5.5 * k, q.y as f32 + 5.5 * k, crate::icons::icon(i), 10.0 * k, c, false); } }
             else if icon != 0 { cv.icon(tx as f32 + 7.0 * k, r.y as f32 + 15.0 * k, icon, 14.0 * k, c, false); tx += z(20.0); }
             else if let Some(l) = agent(&tab.id).and_then(|p| logos.get(p, z(13.0))) { let ink = a.agent_in(&tab.id).map_or(c, |h| a.agents.ink(h, c)); cv.logo(tx, r.y + z(9.0), z(13.0), l, ink); tx += z(20.0); }
+            if let Some(p) = a.progress.get(&tab.id) { let g = if on { t.bg } else if hot { ground } else { hb }; crate::progress::ring(cv, tx as f32 + 6.5 * k, r.y as f32 + 15.5 * k, k, *p, &t, g); if p.how == crate::progress::How::Unknown { let q = Rect::new(tx, r.y + z(9.0), z(13.0), z(13.0)); if q.cut(&tabs) == q { turns.push((q, g, t.accent)); } } tx += z(20.0); }
             cv.fit(tx, r.y + z(19.0), r.x + r.w - tx - z(34.0), &crate::veil::tab(tab), if on { MEDIUM } else { REGULAR }, sz, c);
             hits.push((r.cut(&tabs), Hit::Tab(tab.id.clone())));
             if let Some(mute) = loud {
@@ -425,7 +426,7 @@ fn chrome(a: &mut App, cv: &mut Canvas) {
         for (i, (icon, hit)) in l.into_iter().enumerate() { button(cv, &mut hits, Rect::new(ax + z(7.0) + z(32.0 * i as f32), head.y + z(1.5), z(28.0), z(28.0)), icon, 15.0, false, false, hit, soft(t.muted, hb)); }
     }
     a.logos = logos;
-    a.slid = slides.into_iter().collect();
+    a.spins.extend(turns); a.slid = slides.into_iter().collect();
     for (i, s) in a.sashes.iter().enumerate() { cv.fill(s.rect, if hov == Hit::Sash(i) { t.accent } else { t.line }); hits.push((s.rect, Hit::Sash(i))); }
     // The panes' own hits come first: what is above them wins.
     hits.append(&mut a.hits); a.hits = hits;

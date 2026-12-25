@@ -60,9 +60,10 @@ fn ready(l: &mut [libc::pollfd], wait: i32) -> i32 {
 }
 fn pollfd(fd: RawFd, events: i16) -> libc::pollfd { libc::pollfd { fd, events, revents: 0 } }
 
+fn size_of(cols: u16, rows: u16) -> libc::winsize { let c = crate::terms::CELL.load(Relaxed); let n = |a: u32, b: u16| (a * b as u32).min(u16::MAX as u32) as u16; libc::winsize { ws_row: rows, ws_col: cols, ws_xpixel: n(c >> 16, cols), ws_ypixel: n(c & 0xffff, rows) } }
 fn open(cols: u16, rows: u16) -> io::Result<(OwnedFd, OwnedFd)> {
     let (mut m, mut s) = (0, 0);
-    let mut size = libc::winsize { ws_row: rows, ws_col: cols, ws_xpixel: 0, ws_ypixel: 0 };
+    let mut size = size_of(cols, rows);
     unsafe {
         let mut t: libc::termios = std::mem::zeroed();
         t.c_iflag = libc::ICRNL | libc::IXON | libc::IXANY | libc::IMAXBEL | libc::BRKINT | libc::IUTF8;
@@ -143,7 +144,7 @@ impl Pty {
         if cols == 0 || rows == 0 { return; }
         self.cols.store(cols.into(), Relaxed);
         self.rows.store(rows.into(), Relaxed);
-        let size = libc::winsize { ws_row: rows, ws_col: cols, ws_xpixel: 0, ws_ypixel: 0 };
+        let size = size_of(cols, rows);
         unsafe { libc::ioctl(self.master.as_raw_fd(), libc::TIOCSWINSZ, &size); }
     }
     /// Hang up, as closing a terminal window does. Nothing more is delivered.

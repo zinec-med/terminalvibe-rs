@@ -2,7 +2,7 @@
 //! The complete app (chats, web tabs, tasks, settings) is `terminalvibe-desktop`; both use the same saved workspaces.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 #[cfg(test)] mod speed;
-mod keep; mod sound; mod snapshot; mod panes; mod alerts; mod says; mod marks; mod review;
+mod keep; mod kitty; mod progress; mod sound; mod snapshot; mod panes; mod alerts; mod says; mod marks; mod review;
 mod app; mod field; mod ask; mod back; mod chat; mod chatmore; mod chatmenu; mod viewer; mod annotate; mod chatview; mod checks; mod schedule; mod snooze; mod speak; mod goals; mod held; mod room; mod skill; mod sources; mod login; mod cli; mod element; 
 mod dictate; mod addmodel; mod getweb; mod hear; mod whisper; mod blocks; mod code; mod driver; mod hands; mod hl; mod remote; mod pointer; mod ask_page; mod secret; mod graph; mod refs; mod phone; mod qr; #[cfg(windows)] mod caption; #[cfg(windows)] mod droptarget; #[cfg(target_os = "linux")] #[path = "dropx.rs"] mod droptarget; 
 
@@ -156,7 +156,7 @@ impl ApplicationHandler<Ev> for Main {
         self.app.size = (s.width as i32, s.height as i32);
         if let Some(s) = w.current_monitor().or(m.clone()).map(|m| m.size()).filter(|s| s.width > 0 && s.height > 0) { driver::SCREEN.store((s.width as u64) << 32 | s.height as u64, std::sync::atomic::Ordering::Relaxed); }
         if let Some(r) = w.current_monitor().or(m).and_then(|m| m.refresh_rate_millihertz()).filter(|r| *r > 20_000) { self.app.motion.frame = Duration::from_micros((1_000_000_000 / r as u64).clamp(if cfg!(windows) { 4_000 } else { 6_900 }, 16_700)); }
-        #[cfg(windows)] caption::watch(&w); #[cfg(any(windows, target_os = "linux"))] droptarget::watch(&w);
+        #[cfg(windows)] caption::watch(&w); #[cfg(windows)] progress::bar::WINDOW.store(hwnd(&w).unwrap_or(0), Relaxed); #[cfg(any(windows, target_os = "linux"))] droptarget::watch(&w);
         #[cfg(target_os = "linux")] keep_still(&w);
         self.app.web.host = { use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle}; match w.window_handle().map(|h| h.as_raw()) { #[cfg(windows)] Ok(RawWindowHandle::Win32(h)) => h.hwnd.get() as u64, #[cfg(target_os = "linux")] Ok(RawWindowHandle::Xlib(h)) => h.window as u64, _ => 0 } };
         if direct() { self.app.web.slots = slot::Slots::new(&w); }
@@ -167,7 +167,7 @@ impl ApplicationHandler<Ev> for Main {
     fn user_event(&mut self, el: &ActiveEventLoop, e: Ev) {
         let _s = Stall::of("event");
         match e {
-            Ev::News => { WOKEN.store(false, SeqCst); self.app.titles(); self.app.programs_soon(500); if self.app.refer_at.is_some() { self.app.refer_look(true); } }
+            Ev::News => { WOKEN.store(false, SeqCst); self.app.titles(); self.app.progress_look(); self.app.programs_soon(500); if self.app.refer_at.is_some() { self.app.refer_look(true); } }
             Ev::Exit(id, code) => self.app.exited(&id, &code),
             #[cfg(any(windows, target_os = "linux"))] Ev::Drag(d) => self.app.dragged_in(d),
             Ev::Pasted(to, t) => self.app.pasted(&to, &t),

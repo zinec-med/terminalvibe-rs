@@ -88,7 +88,8 @@ pub fn side(a: &App, cv: &mut Canvas, hits: &mut Vec<(Rect, Hit)>, logos: &mut c
             match logos.get(p, z(12.0)) { Some(l) => cv.logo(x, y + z(3.0), z(12.0), l, t.muted), None => cv.icon(x as f32 + 6.0 * k, y as f32 + 9.0 * k, TERMINAL, 12.0 * k, t.muted, false) }
             let mut x = x + z(18.0);
             if *n > 1 { x += cv.text(x, y + z(13.0), &n.to_string(), MEDIUM, 12.0 * k, t.dim) + z(6.0); }
-            cv.fit(x, y + z(13.0), r.x + r.w - z(10.0) - x, crate::logos::agent(p).unwrap_or(p), REGULAR, 12.0 * k, t.muted);
+            let mut end = r.x + r.w - z(10.0); if let Some(p) = a.progress_of(&ws.tabs(), p) { let s = format!("{}%", p.n); let w = cv.width(&s, REGULAR, 11.5 * k); cv.text(end - w, y + z(13.0), &s, REGULAR, 11.5 * k, crate::progress::tint(p, t)); end -= w + z(8.0); }
+            cv.fit(x, y + z(13.0), end - x, crate::logos::agent(p).unwrap_or(p), REGULAR, 12.0 * k, t.muted);
         }
         if let Some(at @ (-1 | 1)) = into { line(cv, r, at); }
         hits.push((r.cut(&clip), hit));

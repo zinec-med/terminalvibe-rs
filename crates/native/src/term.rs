@@ -42,11 +42,11 @@ impl Dimensions for Size { fn total_lines(&self) -> usize { self.rows } fn scree
 
 pub struct Screen { /** The number of the line where a prompt began that is not marked yet. */ pub asked: Option<i64>, /** When Enter was pressed at the prompt, and what the last command ended with. */ pub began: i64, pub code: i32, /** How the last command ended, and how long it took. */ pub ran: (i32, i64), pub term: Term<Said>, parser: Processor, pub size: Size, veil: std::cell::RefCell<crate::veil::Seen>,
     /// How large a cell is, in the window's own pixels; the pictures that are there, the oldest first; and whether the last one is new on the screen.
-    pub cell: (f32, f32), pics: Vec<(u32, Arc<crate::graph::Pic>)>, last_pic: u32, fresh: bool, /** The rows that show as marked, and the marks in them. */ lit: Option<(SelectionRange, i32)>,
+    pub cell: (f32, f32), pics: Vec<(u32, Arc<crate::graph::Pic>)>, last_pic: u32, /** Which of them have a name of their own: the picture, its name, its place's, and its layer. */ named: Vec<(u32, u32, u32, i32)>, /** Those that letters in the text hold. */ held: Vec<(u32, u32, Arc<crate::graph::Pic>)>, fresh: bool, /** The rows that show as marked, and the marks in them. */ lit: Option<(SelectionRange, i32)>,
     /// What was pasted here; and the cells that are underlined, as the mouse is over a link: a line's number, from and to.
     pub pasted: crate::refs::Pasted, pub marked: Vec<(i64, usize, usize)> }
 pub struct Tv { pub screen: FairMutex<Screen>, /// The size its program knows, and when it was told: what it draws then is shown once it is done.
-    pub told: std::sync::atomic::AtomicU32, pub quiet: std::sync::atomic::AtomicI64, pub news: AtomicBool, pub at: std::sync::atomic::AtomicI64, queue: Mutex<(bool, VecDeque<String>)>, graph: Mutex<crate::graph::Graph>, pub title: Arc<Mutex<Option<String>>>, /** The end of what came last: a mark can come in two pieces. */ tail: Mutex<String> }
+    pub told: std::sync::atomic::AtomicU32, pub quiet: std::sync::atomic::AtomicI64, pub news: AtomicBool, pub at: std::sync::atomic::AtomicI64, /** How far its program is, as `progress::At` packs it. */ pub prog: std::sync::atomic::AtomicU32, queue: Mutex<(bool, VecDeque<String>)>, graph: Mutex<crate::graph::Graph>, pub title: Arc<Mutex<Option<String>>>, /** The end of what came last: a mark can come in two pieces. */ tail: Mutex<String> }
 static ALL: LazyLock<RwLock<HashMap<String, Arc<Tv>>>> = LazyLock::new(Default::default);
 pub fn get(id: &str) -> Option<Arc<Tv>> { ALL.read().unwrap().get(id).cloned() }
 /// The window may have changed its size while the program was starting: tell it the one it has now.
@@ -57,7 +57,7 @@ pub struct Look { pub scrollback: usize, pub cursor: CursorShape, pub blink: boo
 pub fn open(id: &str, size: Size, look: &Look) -> Arc<Tv> {
     let title = Arc::new(Mutex::new(None));
     let c = Config { scrolling_history: look.scrollback, default_cursor_style: CursorStyle { shape: look.cursor, blinking: look.blink }, osc52: Osc52::Disabled, ..Default::default() };
-    let t = Arc::new(Tv { told: Default::default(), tail: Default::default(), quiet: Default::default(), screen: FairMutex::new(Screen { asked: None, began: 0, code: 0, ran: (0, 0), term: Term::new(c, &size, Said { id: id.into(), title: title.clone() }), parser: Processor::new(), size, veil: Default::default(), cell: (8.0, 17.0), pics: vec![], last_pic: 0, fresh: false, lit: None, pasted: Default::default(), marked: vec![] }), news: AtomicBool::new(true), at: Default::default(), queue: Default::default(), graph: Default::default(), title });
+    let t = Arc::new(Tv { told: Default::default(), tail: Default::default(), quiet: Default::default(), screen: FairMutex::new(Screen { asked: None, began: 0, code: 0, ran: (0, 0), term: Term::new(c, &size, Said { id: id.into(), title: title.clone() }), parser: Processor::new(), size, veil: Default::default(), cell: (8.0, 17.0), pics: vec![], last_pic: 0, named: vec![], held: vec![], fresh: false, lit: None, pasted: Default::default(), marked: vec![] }), news: AtomicBool::new(true), at: Default::default(), prog: Default::default(), queue: Default::default(), graph: Default::default(), title });
     ALL.write().unwrap().insert(id.into(), t.clone());
     t
 }
@@ -103,6 +103,7 @@ impl Tv {
             let (cell, area) = { let s = self.screen.lock(); (s.cell, (s.cell.0 * s.size.cols as f32, s.cell.1 * s.size.rows as f32)) }; let tell = |t: String| terms::write(id, t.as_bytes());
             match b {
                 Bit::Text(t) => self.say(id, &t), Bit::Sixel(d) => if let Some(p) = crate::graph::sixel(&d, g.colours) { self.screen.lock().picture(p, g.scrolls); }, Bit::Iip(d) => if let Some(p) = crate::graph::iip(&d, cell, area) { self.screen.lock().picture(p, g.scrolls); },
+                Bit::Kitty(d) => for x in g.kitty.take(&d, cell) { use crate::kitty::Do; match x { Do::Put(p) => self.screen.lock().put(p), Do::Gone(w) => self.screen.lock().gone(w), Do::Say(t) => if !MUTE.get() { tell(t) } } },
                 Bit::Ask(p) => if let Some(t) = g.answer(&p, area) { tell(t); }, Bit::Cell => tell(format!("\x1b[6;{:.0};{:.0}t", cell.1, cell.0)), Bit::Area => tell(format!("\x1b[4;{:.0};{:.0}t", area.1, area.0)),
             }
         }
@@ -112,18 +113,49 @@ impl Tv {
         let mut left = text; while !left.is_empty() { let mut n = left.len().min(16 << 10); while !left.is_char_boundary(n) { n -= 1; } let part; (part, left) = left.split_at(n); let mut s = self.screen.lock(); let s = &mut *s; s.feed(part); crate::phone::heard(id, part); }
         // At its prompt a shell's tab is named after the folder it is in, whatever the last program or the shell called itself.
         let mut tail = self.tail.lock().unwrap(); let seen = tail.len(); tail.push_str(text); if at_prompt(&tail) && tail.rfind(PROMPT).is_some_and(|i| i + PROMPT.len() > seen) { if let Some(d) = terms::folder(id) { *self.title.lock().unwrap() = Some(d.display().to_string()); } }
-        let mut i = tail.len().saturating_sub(PROMPT.len() - 1); while !tail.is_char_boundary(i) { i += 1; } tail.drain(..i);
+        use crate::progress::{said, At}; if !MUTE.get() && tail.contains("\x1b]") { let was = At::unpack(self.prog.load(Relaxed)); if let Some(p) = said(&tail, seen, PROMPT, was) { self.prog.store(At::pack(p), Relaxed); } }
+        let mut i = tail.len().saturating_sub(15); while !tail.is_char_boundary(i) { i += 1; } tail.drain(..i);
     }
 }
+/// A cell without the piece of a picture that is over it.
+fn bare(x: &Cell) -> Cell { let mut n = Cell { c: x.c, fg: x.fg, bg: x.bg, flags: x.flags, extra: None }; n.set_hyperlink(x.hyperlink()); n }
+/// Which picture a holder's color names.
+fn holds(c: Color, high: i32) -> u32 { (high as u32) << 24 | match c { Color::Spec(c) => (c.r as u32) << 16 | (c.g as u32) << 8 | c.b as u32, Color::Indexed(n) => n as u32, Color::Named(n) => n as u32 & 255 } }
 impl Screen {
+    fn cells(p: &crate::graph::Pic) -> (usize, usize) { let n = |a: f32, b: f32| ((a / b - 0.01).ceil() as usize).max(1); (n(p.show.0, p.cell.0), n(p.show.1, p.cell.1)) }
+    /// One that has a name, over what is written there.
+    fn put(&mut self, p: crate::kitty::Put) {
+        use alacritty_terminal::vte::ansi::Handler;
+        if self.parser.sync_bytes_count() > 0 { self.parser.stop_sync(&mut self.term); } let mut pic = p.pic; pic.cell = self.cell;
+        if p.held { self.held.retain(|h| (h.0, h.1) != (p.id, p.place)); if self.held.len() > 255 { self.held.remove(0); } self.held.push((p.id, p.place, Arc::new(pic))); self.fresh = true; return; }
+        // The same place again: it moves.
+        if p.place != 0 { self.gone(crate::kitty::Gone::One(p.id, p.place)); } let (cols, rows) = Self::cells(&pic); let id = self.room_for(pic); self.named.retain(|n| n.0 != id); self.named.push((id, p.id, p.place, p.layer));
+        let at = self.term.grid().cursor.point; let from = at.column.0; let end = (from + cols).min(self.size.cols);
+        for r in 0..rows {
+            let l = if p.stay { at.line + r } else { self.term.grid().cursor.point.line }; if l.0 >= self.size.rows as i32 { break; }
+            for c in from..end { let mut x = bare(&self.term.grid()[l][Column(c)]); for m in crate::graph::mark(id, r as u32, (c - from) as u32) { x.push_zerowidth(m); } self.term.grid_mut()[l][Column(c)] = x; }
+            if !p.stay && r + 1 < rows { self.term.linefeed(); }
+        }
+        if !p.stay { self.term.goto_col(end.min(self.size.cols - 1)); } self.fresh = true;
+    }
+    /// Those that go: their letters are seen again.
+    fn gone(&mut self, g: crate::kitty::Gone) {
+        use crate::kitty::Gone::*; let cur = self.term.grid().cursor.point; let one = |id: u32, place: u32, i: u32, p: u32| i == id && (place == 0 || p == place);
+        match g { One(i, p) => self.held.retain(|h| !one(i, p, h.0, h.1)), Range(a, b) => self.held.retain(|h| h.0 < a || h.0 > b), _ => {} }
+        let ids: Vec<u32> = match g {
+            One(i, p) => self.named.iter().filter(|n| one(i, p, n.1, n.2)).map(|n| n.0).collect(), Range(a, b) => self.named.iter().filter(|n| (a..=b).contains(&n.1)).map(|n| n.0).collect(), Layer(z) => self.named.iter().filter(|n| n.3 == z).map(|n| n.0).collect(),
+            _ => { let at = |y: i32, c: usize| match g { Cursor => (y, c) == (cur.line.0, cur.column.0), Cell(cx, cy, _) => (y + 1, c + 1) == (cy as i32, cx as usize), Column(x) => c + 1 == x as usize, Row(r) => y + 1 == r as i32, _ => true };
+                let g_ = self.term.grid(); let mut l: Vec<u32> = (0..self.size.rows as i32).flat_map(|y| (0..self.size.cols).map(move |c| (y, c))).filter(|(y, c)| at(*y, *c)).filter_map(|(y, c)| crate::graph::marked(g_[Line(y)][alacritty_terminal::index::Column(c)].zerowidth()).map(|m| m.0)).collect(); l.sort(); l.dedup(); l.retain(|i| self.named.iter().any(|n| n.0 == *i && !matches!(g, Cell(_, _, Some(z)) if z != n.3))); l }
+        };
+        if ids.is_empty() { return; } let mut l = self.term.topmost_line(); let last = self.term.bottommost_line();
+        while l <= last { for c in 0..self.size.cols { let x = &self.term.grid()[l][alacritty_terminal::index::Column(c)]; if x.extra.is_some() && crate::graph::marked(x.zerowidth()).is_some_and(|m| ids.contains(&m.0)) { let x = bare(x); self.term.grid_mut()[l][alacritty_terminal::index::Column(c)] = x; } } l += 1i32; }
+        self.pics.retain(|p| !ids.contains(&p.0)); self.named.retain(|n| !ids.contains(&n.0)); self.fresh = true;
+    }
     /// A picture where the cursor is: its cells are marked, and the cursor ends on its last line.
     fn picture(&mut self, mut p: crate::graph::Pic, scrolls: bool) {
         use alacritty_terminal::vte::ansi::Handler;
         if self.parser.sync_bytes_count() > 0 { self.parser.stop_sync(&mut self.term); }
-        p.cell = self.cell; let (cols, rows) = ((p.show.0 / p.cell.0).ceil() as usize, (p.show.1 / p.cell.1).ceil() as usize); let id = self.last_pic + 1; self.last_pic = id % 0xfff;
-        // At most 32 MB of them: the oldest go. And those no cell shows any more.
-        let mut sum: usize = p.weight() + self.pics.iter().map(|p| p.1.weight()).sum::<usize>(); if sum > 4 << 20 && !self.pics.is_empty() { let g = self.term.grid(); let mut used = std::collections::HashSet::new(); let mut l = self.term.topmost_line(); while l <= self.term.bottommost_line() { for c in 0..self.size.cols { let x = &g[l][Column(c)]; if x.extra.is_some() { used.extend(crate::graph::marked(x.zerowidth()).map(|m| m.0)); } } l += 1i32; } self.pics.retain(|p| used.contains(&p.0) || { sum -= p.1.weight(); false }); }
-        while sum > 32 << 20 && !self.pics.is_empty() { sum -= self.pics.remove(0).1.weight(); } self.pics.retain(|p| p.0 != id); self.pics.push((id, Arc::new(p)));
+        p.cell = self.cell; let (cols, rows) = Self::cells(&p); let id = self.room_for(p);
         let at = self.term.grid().cursor.point; let from = if scrolls { at.column.0 } else { 0 }; let bg = self.term.grid().cursor.template.bg;
         for r in 0..rows {
             let l = if scrolls { self.term.grid().cursor.point.line } else { Line(r as i32) };
@@ -131,6 +163,13 @@ impl Screen {
             if scrolls { if r + 1 < rows { self.term.linefeed(); } } else if r + 1 >= self.size.rows { break; }
         }
         self.fresh = true;
+    }
+    /// Its number, once it is kept.
+    fn room_for(&mut self, p: crate::graph::Pic) -> u32 {
+        let id = self.last_pic + 1; self.last_pic = id % 0xfff;
+        // At most 32 MB of them: the oldest go. And those no cell shows any more.
+        let mut sum: usize = p.weight() + self.pics.iter().map(|p| p.1.weight()).sum::<usize>(); if sum > 4 << 20 && !self.pics.is_empty() { let g = self.term.grid(); let mut used = std::collections::HashSet::new(); let mut l = self.term.topmost_line(); while l <= self.term.bottommost_line() { for c in 0..self.size.cols { let x = &g[l][Column(c)]; if x.extra.is_some() { used.extend(crate::graph::marked(x.zerowidth()).map(|m| m.0)); } } l += 1i32; } self.pics.retain(|p| used.contains(&p.0) || { sum -= p.1.weight(); false }); }
+        while sum > 32 << 20 && !self.pics.is_empty() { sum -= self.pics.remove(0).1.weight(); } self.pics.retain(|p| p.0 != id); self.pics.push((id, Arc::new(p))); let pics = &self.pics; self.named.retain(|n| n.0 != id && pics.iter().any(|p| p.0 == n.0)); id
     }
     /// Text for the screen. Where it says that a prompt begins, that line is remembered.
     fn feed(&mut self, mut t: &str) {
@@ -161,7 +200,7 @@ impl Screen {
         let mut s = Selection::new(SelectionType::Simple, a, Side::Left); s.update(b, Side::Right);
         self.term.selection = Some(s);
     }
-    pub fn copy(&self) -> Option<String> { self.term.selection_to_string().map(|t| if t.contains(crate::graph::is_mark) { t.replace(crate::graph::is_mark, "") } else { t }).filter(|t| !t.is_empty()) }
+    pub fn copy(&self) -> Option<String> { self.term.selection_to_string().map(|t| if t.contains(crate::graph::is_mark) { t.replace(crate::graph::is_mark, "") } else { t }).map(|t| if t.contains(crate::kitty::HOLDER) { crate::kitty::without(&t) } else { t }).filter(|t| !t.is_empty()) }
     /// A line's number, counted from the first that is kept.
     pub fn nth(&self, l: Line) -> i64 { self.term.grid().history_size() as i64 + l.0 as i64 }
     /// A line's letters and the cells they are in.
@@ -312,7 +351,7 @@ pub fn paint(cv: &mut Canvas, s: &Screen, t: &Theme, ty: Type, area: Rect, x: i3
             if f.intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER) { continue; }
             let w = if f.contains(Flags::WIDE_CHAR) { 2 * ty.w } else { ty.w };
             let here = Rect::new(cx, top, w, ty.h).cut(&area);
-            if cell.c != ' ' && cell.c != '\t' && !drawn(cv, cell.c, Rect::new(cx, top, w, ty.h), here, *fg, ty.px) {
+            if cell.c != ' ' && cell.c != '\t' && cell.c != crate::kitty::HOLDER && !drawn(cv, cell.c, Rect::new(cx, top, w, ty.h), here, *fg, ty.px) {
                 cv.letter(cx, top + ty.base, cell.c, f.contains(Flags::BOLD), f.contains(Flags::ITALIC), ty.size, *fg, strip);
                 for z in cell.zerowidth().into_iter().flatten().filter(|z| !matches!(**z, '\u{200d}' | '\u{fe00}'..='\u{fe0f}') && !crate::graph::is_mark(**z)) { cv.letter(cx, top + ty.base, *z, false, false, ty.size, *fg, strip); }
             }
@@ -335,6 +374,10 @@ pub fn paint(cv: &mut Canvas, s: &Screen, t: &Theme, ty: Type, area: Rect, x: i3
             }
         }
         if !s.pics.is_empty() { for c in 0..s.size.cols { let e = &row[Column(c)]; if e.extra.is_none() { continue; } let Some((id, pr, pc)) = crate::graph::marked(e.zerowidth()) else { continue }; let Some(p) = s.pics.iter().find(|p| p.0 == id) else { continue }; let (pw, _, px) = p.1.at(ty.w, ty.h); cv.tile(Rect::new(x + c as i32 * ty.w, top, ty.w, ty.h), &area, &px, pw, pc * ty.w, pr * ty.h); } }
+        if !s.held.is_empty() { let mut left: Option<(usize, Color, (i32, i32, i32))> = None; for c in 0..s.size.cols {
+            let e = &row[Column(c)]; if e.c != crate::kitty::HOLDER { continue; } let at = crate::kitty::held(e.zerowidth().unwrap_or(&[]), left.filter(|l| l.0 + 1 == c && l.1 == e.fg).map(|l| l.2)); left = Some((c, e.fg, at)); let id = holds(e.fg, at.2); let place = e.underline_color().map_or(0, |c| holds(c, 0));
+            if let Some(p) = s.held.iter().rev().find(|h| h.0 == id && (place == 0 || h.1 == place)) { let (pw, ph, px) = p.2.at(ty.w, ty.h); if at.1 * ty.w < pw && at.0 * ty.h < ph { cv.tile(Rect::new(x + c as i32 * ty.w, top, ty.w, ty.h), &area, &px, pw, at.1 * ty.w, at.0 * ty.h); } }
+        } }
         if crate::veil::on() { let was = cv.clip; cv.clip = strip.cut(&was); for m in s.private(l) { if !m.3 { let r = Rect::new(x + m.0 as i32 * ty.w, top, (m.1 - m.0) as i32 * ty.w, ty.h); for (i, c) in line.iter().enumerate().take(m.1).skip(m.0) { cv.fill(Rect { x: x + i as i32 * ty.w, w: ty.w, ..r }, c.1); } cv.hush(Rect { y: r.y + ty.px, h: r.h - 2 * ty.px, ..r }, ty.size, line.get(m.0).map_or(t.fg, |c| c.0), (true, true), r.x); } } cv.clip = was; }
     }
 }

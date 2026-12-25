@@ -243,6 +243,8 @@ pub fn write(id: &str, data: &[u8]) {
     t.pty.write(data);
 }
 pub fn ack(id: &str, n: usize) { if let Some(p) = pty_of(id) { p.ack(n); } }
+/// How large a cell is on the screen: programs that show pictures ask the system for it.
+pub static CELL: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 pub fn resize(id: &str, cols: u16, rows: u16) { if let Some(p) = pty_of(id) { p.resize(cols, rows); } }
 pub fn close(id: &str) {
     crate::secrets::revoke_pane(id);
