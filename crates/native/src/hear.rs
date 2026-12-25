@@ -41,7 +41,7 @@ impl Gain {
     fn speaks(&self, s: &[i16]) -> bool { loud(s) > self.hush() }
 }
 struct Run { n: u64, kind: Kind, stop: Arc<AtomicBool>, done: String, told: (String, String) }
-struct Hear { tx: Sender<In>, rx: Receiver<In>, later: std::collections::VecDeque<In>, vosk: Option<(String, vosk::Model)>, whisper: Option<crate::whisper::Whisper>, run: Option<Run> }
+struct Hear { tx: Sender<In>, rx: Receiver<In>, later: std::collections::VecDeque<In>, vosk: Option<(String, vosk::Model)>, whisper: Option<(String, crate::whisper::Whisper)>, run: Option<Run> }
 fn loud(s: &[i16]) -> f32 { (s.iter().map(|v| (*v as f32 / 32768.0).powi(2)).sum::<f32>() / s.len().max(1) as f32).sqrt() }
 fn join(a: &mut String, b: &str) { let b = b.trim(); if b.is_empty() { return; } if !a.is_empty() { a.push(' '); } a.push_str(b); }
 impl Run { fn tell(&mut self, part: &str) { if self.told.0 != self.done || self.told.1 != part { self.told = (self.done.clone(), part.into()); say(self.n, json!({ "is": "text", "done": self.done, "part": part })); } } }
@@ -63,12 +63,13 @@ impl Hear {
     /// Err: whether there is no microphone to be had, and why it failed.
     fn start(&mut self, n: u64, v: &Value) -> Result<(), (bool, String)> {
         let (name, label) = (v["name"].as_str().unwrap_or(""), v["label"].as_str().unwrap_or("")); let mut mic = mic::Mic::open().map_err(|e| (true, e))?;
+        // One model at a time is in memory.
         let kind = match v["kind"].as_str().unwrap_or("") {
             "vosk" => {
-                if self.vosk.as_ref().is_none_or(|m| m.0 != name) { self.vosk = None; self.vosk = Some((name.into(), vosk::Model::load(name).map_err(|e| (false, if e.is_empty() { format!("The {label} speech model failed to load.") } else { e }))?)); }
+                self.whisper = None; if self.vosk.as_ref().is_none_or(|m| m.0 != name) { self.vosk = None; self.vosk = Some((name.into(), vosk::Model::load(name).map_err(|e| (false, if e.is_empty() { format!("The {label} speech model failed to load.") } else { e }))?)); }
                 Kind::Vosk(self.vosk.as_ref().unwrap().1.listen().ok_or((false, "The speech engine failed to start.".to_owned()))?)
             }
-            "whisper" => { if self.whisper.is_none() { self.whisper = Some(crate::whisper::Whisper::load().map_err(|e| (false, e))?); } self.whisper.as_mut().unwrap().fresh(); Kind::Whisper { parts: vec![], quiet: 0.0, voiced: 0 } }
+            "whisper" => { self.vosk = None; if self.whisper.as_ref().is_none_or(|m| m.0 != name) { self.whisper = None; self.whisper = Some((name.into(), crate::whisper::Whisper::load(name).map_err(|e| (false, e))?)); } self.whisper.as_mut().unwrap().1.fresh(); Kind::Whisper { parts: vec![], quiet: 0.0, voiced: 0 } }
             _ => Kind::Level,
         };
         // Loading takes a while: it may not be wanted any more.
@@ -94,7 +95,7 @@ impl Hear {
     fn part(&mut self) {
         let (Some(r), Some(w)) = (&mut self.run, &mut self.whisper) else { return }; let Kind::Whisper { parts, quiet, voiced } = &mut r.kind else { return }; let all = std::mem::take(parts); *quiet = 0.0;
         // Shorter is a click.
-        if std::mem::take(voiced) < 3 || all.len() < 6400 { return; } if let Ok(t) = w.write_down(&all) { join(&mut r.done, &t); r.tell(""); }
+        if std::mem::take(voiced) < 3 || all.len() < 6400 { return; } if let Ok(t) = w.1.write_down(&all) { join(&mut r.done, &t); r.tell(""); }
     }
     fn over(&mut self, bad: Option<String>) {
         if self.run.as_ref().is_some_and(|r| matches!(r.kind, Kind::Whisper { .. })) { self.part(); } let Some(mut r) = self.run.take() else { return };

@@ -18,7 +18,7 @@ pub mod git; pub mod opens;
 pub mod words;
 pub mod work; pub mod checks;
 pub mod host;
-pub mod http;
+pub mod http; pub mod hub;
 pub mod net;
 pub mod notify;
 pub mod opencode;
