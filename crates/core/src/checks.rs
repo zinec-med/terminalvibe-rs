@@ -5,7 +5,7 @@ use serde_json::{json, Value};
 use std::path::Path;
 use std::time::Duration;
 
-fn gh(cwd: &Path, args: &[&str], secs: u64) -> Res<String> {
+pub(crate) fn gh(cwd: &Path, args: &[&str], secs: u64) -> Res<String> {
     let r = run("gh", args, Some(cwd), Some(&gh_env()), Duration::from_secs(secs));
     if r.ok { return Ok(r.text()); }
     Err(if r.missing { "Install the GitHub CLI (gh) to use pull requests.".into() } else if r.timed_out { "The GitHub request timed out.".into() } else { r.err.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("The GitHub request failed.").to_owned() })

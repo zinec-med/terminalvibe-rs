@@ -446,8 +446,10 @@ impl App {
         let tab = id.to_owned(); std::thread::spawn(move || { let r = job.run(); tell(match r { Ok(()) => Ev::Chat(tab, "sent", json!({ "id": m["id"], "resume": m["resume"], "queued": queued, "context": context.is_some() })), Err(e) => Ev::Chat(tab, "failed", json!({ "message": m, "steer": steer, "queued": queued, "error": e })) }); });
         self.redraw_chat(id); self.all = true;
     }
+    /// Who writes small things for a chat, titles above all: what Settings say, or the chat's own agent.
+    pub fn quick(&self, id: &str) -> (String, Value) { let s = self.set["threadSettings"]["titles"].as_str().unwrap_or(""); let (h, m) = s.split_once('|').unwrap_or((s, "")); if self.agents.known(h) { (h.into(), if m.is_empty() { Value::Null } else { json!(m) }) } else { (self.pick_of(id).harness, Value::Null) } }
     pub fn auto_title(&mut self, id: &str, text: &str, force: bool) {
-        let s = self.set["threadSettings"]["titles"].as_str().unwrap_or("").to_owned(); if s == "off" && !force { return; } let (h, m) = s.split_once('|').map_or((s.as_str(), ""), |x| x); let h = if self.agents.known(h) { h.to_owned() } else { self.pick_of(id).harness }; let (m, t, was) = (if m.is_empty() { Value::Null } else { json!(m) }, text.to_owned(), self.chat_of(id)["title"].clone());
+        if self.set["threadSettings"]["titles"] == "off" && !force { return; } let (h, m) = self.quick(id); let (t, was) = (text.to_owned(), self.chat_of(id)["title"].clone());
         if let Some(c) = self.chats.get_mut(id) { c.titling = true; } later(id, "title", move || json!({ "was": was, "title": tv_core::agentcli::title(&h, &t, &m, &tv_core::util::env()) }));
     }
     pub fn stop_chat(&mut self, id: &str) {

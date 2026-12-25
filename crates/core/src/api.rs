@@ -153,6 +153,9 @@ pub fn call(ch: &str, raw: &[Box<RawValue>]) -> Res<String> {
         "git:undo-turn" => dir(a(0)).map_or_else(nothing, |d| git::undo_turn(&d, s(1), s(2), &strings(a(3)))),
         "git:work" => dir(a(0)).map_or(null, |d| crate::work::work(&d, s(1))),
         "git:act" => dir(a(0)).map_or_else(nothing, |d| crate::work::act(&d, a(1))),
+        "git:write" => dir(a(0)).map_or_else(nothing, |d| crate::words::write(&d, s(1), s(2), a(3), &env())),
+        "git:review" => dir(a(0)).map_or_else(nothing, |d| crate::words::review(&d, s(1), s(2), a(3), s(4), &env())),
+        "git:review-stop" => { crate::words::stop(s(0)); null }
         "git:worktree-add" => dir(a(0)).map_or_else(nothing, |d| git::worktree_add(&d)),
         "git:pull" => dir(a(0)).map_or(null, |d| crate::checks::pull(&d)),
         "git:pull-logs" => dir(a(0)).map_or(null, |d| crate::checks::logs(&d, a(1))),

@@ -51,14 +51,20 @@ fn base(root: &Path) -> Option<(String, String)> {
 /// What changed: `scope` "git" is what isn't committed, "base" all that the branch adds to the one it came from.
 pub fn work(cwd: &Path, scope: &str) -> Value {
     let Some((root, dir)) = repo(cwd) else { return json!({ "error": "This folder is not in a Git repository." }) };
-    let new = new_files(&root); let own = with_new(&root, &dir, &new); let e = own.as_ref().map(|o| &o.1); let head = once(&root, &["rev-parse", "--verify", "-q", "HEAD"], None).ok; let mut out = vec![]; let mut from = String::new();
+    let new = new_files(&root); let own = with_new(&root, &dir, &new); let e = own.as_ref().map(|o| &o.1); let head = once(&root, &["rev-parse", "--verify", "-q", "HEAD"], None).ok; let mut out = vec![]; let mut from = String::new(); let mut own_n = Value::Null;
     let mut put = |d: Result<Vec<u8>, String>, staged: bool| -> Result<(), String> { out.extend(files(&d?).into_iter().filter_map(|f| told(&root, f, staged, &new))); Ok(()) };
-    let r = if scope == "base" { match base(&root) { Some((b, at)) => { from = b; put(diff(&root, &[&at], e), false) } None => Err("No main branch to compare with was found.".into()) } } else { put(diff(&root, &["--cached"], None), true).and_then(|_| put(diff(&root, &[], e), false)) };
+    let r = if scope == "base" { match base(&root) { Some((b, at)) => { from = b; own_n = count(&root, &at).into(); put(diff(&root, &[&at], e), false) } None => Err("No main branch to compare with was found.".into()) } } else { put(diff(&root, &["--cached"], None), true).and_then(|_| put(diff(&root, &[], e), false)) };
     if let Err(e) = r { return json!({ "error": e }); }
     // New ones that were too big or too many to look into.
     for p in &new { let p = show(&root.join(p)); if !out.iter().any(|f| f["path"] == p.as_str()) && out.len() < 2000 { out.push(json!({ "path": p, "add": 0, "del": 0, "patch": "(a new file, too big or one of too many to show)", "staged": false, "made": true, "new": true, "sums": [] })); } }
-    let up = once(&root, &["rev-list", "--count", "@{upstream}..HEAD"], None); let mut v = json!({ "files": out, "branch": crate::git::branch(&show(&root)), "base": from, "ahead": up.out.trim().parse::<i64>().unwrap_or(0), "up": up.ok, "head": head, "remote": remote(&root) }); let s = hash(v.to_string().as_bytes()); v["sum"] = s.into(); v
+    let up = once(&root, &["rev-list", "--count", "@{upstream}..HEAD"], None); let mut v = json!({ "files": out, "branch": crate::git::branch(&show(&root)), "base": from, "ahead": up.out.trim().parse::<i64>().unwrap_or(0), "up": up.ok, "head": head, "remote": remote(&root), "own": own_n }); if scope == "base" { v["dirty"] = once(&root, &["status", "--porcelain", "-z", "--no-renames", "--untracked-files=all"], None).out.split('\0').filter(|l| !l.is_empty()).count().into(); } let s = hash(v.to_string().as_bytes()); v["sum"] = s.into(); v
 }
+/// What the branch has committed since it left the one it came from: `at` is where, `own` how many commits, `dirty` how many files aren't committed.
+pub fn added(root: &Path) -> Value {
+    let Some((b, at)) = base(root) else { return json!({ "error": "No main branch to compare with was found." }) };
+    match diff(root, &[&at, "HEAD"], None) { Ok(d) => json!({ "files": files(&d).into_iter().filter_map(|f| told(root, f, false, &[])).collect::<Vec<_>>(), "base": b, "at": at, "own": count(root, &at) }), Err(e) => json!({ "error": e }) }
+}
+fn count(root: &Path, at: &str) -> i64 { once(root, &["rev-list", "--count", &format!("{at}..HEAD")], None).out.trim().parse().unwrap_or(0) }
 fn remote(root: &Path) -> bool { !once(root, &["remote"], None).out.trim().is_empty() }
 /// Takes something in, out or back. `do`: stage, unstage, revert (a file, or its part `sum`), stage-all, unstage-all, commit, push, restore.
 pub fn act(cwd: &Path, v: &Value) -> Value {
@@ -66,8 +72,9 @@ pub fn act(cwd: &Path, v: &Value) -> Value {
     let good = |r: crate::git::Git| if r.ok { json!({ "ok": true }) } else { err(&r.error) }; let has_head = || once(&root, &["rev-parse", "--verify", "-q", "HEAD"], None).ok; let what = v["do"].as_str().unwrap_or("");
     let long = |a: &[&str]| { let mut e = env(); e.insert("GIT_TERMINAL_PROMPT".into(), "0".into()); let r = run("git", a, Some(&root), Some(&e), Duration::from_secs(180)); if r.ok { json!({ "ok": true }) } else { let all = format!("{}\n{}", String::from_utf8_lossy(&r.out), r.err); let l: Vec<&str> = all.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with("hint:")).collect(); err(&if r.timed_out { "Git took too long.".into() } else { l[l.len().saturating_sub(3)..].join("\n") }) } };
     match what {
+        "pull-new" => return crate::words::create(&root, v),
         "stage-all" => return good(once(&root, &["add", "-A"], None)), "unstage-all" => return good(if has_head() { once(&root, &["reset", "-q"], None) } else { once(&root, &["rm", "-r", "-q", "--cached", "."], None) }),
-        "commit" => { let m = v["text"].as_str().unwrap_or("").trim(); if m.is_empty() { return err("Write a message first."); } if v["all"] == true { let r = once(&root, &["add", "-A"], None); if !r.ok { return err(&r.error); } } let mut r = long(&["commit", "-m", m]); if r["ok"] == true { r["id"] = once(&root, &["rev-parse", "--short", "HEAD"], None).out.trim().into(); } return r; }
+        "commit" => { let m = v["text"].as_str().unwrap_or("").trim(); if m.is_empty() { return err("Write a message first."); } if v["all"] == true { let r = once(&root, &["add", "-A"], None); if !r.ok { return err(&r.error); } } let mut r = long(&["commit", "-m", m]); if r["error"].as_str().is_some_and(|e| e.contains("user.email") || e.contains("auto-detect email")) { return err("Git doesn't know who you are yet. In a terminal: git config --global user.name \"Your name\", and the same with user.email."); } if r["ok"] == true { r["id"] = once(&root, &["rev-parse", "--short", "HEAD"], None).out.trim().into(); } return r; }
         "push" => { let Some(b) = crate::git::branch(&show(&root)) else { return err("No branch to push.") }; if !remote(&root) { return err("This repository has no remote to push to."); } return if once(&root, &["rev-parse", "--verify", "-q", "@{upstream}"], None).ok { long(&["push"]) } else { let l = once(&root, &["remote"], None).out; let to = if l.lines().any(|r| r == "origin") { "origin" } else { l.lines().next().unwrap_or("origin").trim() }; long(&["push", "-u", to, &b]) }; }
         _ => {}
     }

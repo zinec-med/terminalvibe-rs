@@ -261,17 +261,27 @@ pub fn limits(fresh: bool, base: &Env) -> Value {
 /// From its first message, by the small model of the agent the chat uses (so on that agent's own plan) or the one
 /// picked in Settings. Run outside any project, so that no CLAUDE.md is loaded.
 pub fn title(harness: &str, message: &str, model: &Value, base: &Env) -> Value {
-    if message.trim().is_empty() || !re!(r"^[\w-]{1,40}$").is_match(harness) { return Value::Null; }
-    let pick = model.as_str().filter(|m| *m != "default" && !m.starts_with('-') && re!(r"^[\w.:/@+#-]{1,160}$").is_match(m)); // a name, never a flag
+    if message.trim().is_empty() { return Value::Null; }
     let prompt = format!("Write a 3-6 word title for a coding chat that starts with the message below. Reply with the title only: no quotes, no trailing period.\n\nMessage:\n{}", message.chars().take(2000).collect::<String>());
+    json!(answer(harness, &prompt, model, base).and_then(|t| title_of(&t)))
+}
+/// What an agent's small model says to one question, without tools, outside any project.
+pub fn answer(harness: &str, prompt: &str, model: &Value, base: &Env) -> Option<String> { question(harness, prompt, model, base, None, |_| {}).ok() }
+/// The same. With a folder it is asked there, may read its files, and takes its time.
+pub fn question(harness: &str, prompt: &str, model: &Value, base: &Env, at: Option<&std::path::Path>, told: impl FnOnce(i32)) -> Res<String> {
+    if !re!(r"^[\w-]{1,40}$").is_match(harness) { return Err("Unknown agent".into()); }
+    let pick = model.as_str().filter(|m| *m != "default" && !m.starts_with('-') && re!(r"^[\w.:/@+#-]{1,160}$").is_match(m)); // a name, never a flag
     let mut env = providers::env_for(harness, base.clone());
-    let Some(bin) = providers::detect_one(if harness == "antigravity" { "agy" } else { harness }, &env) else { return Value::Null };
-    let tmp = std::env::temp_dir();
+    let Some(bin) = providers::detect_one(if harness == "antigravity" { "agy" } else { harness }, &env) else { return Err("The agent isn't installed.".into()) };
+    let tmp = at.map_or_else(std::env::temp_dir, Into::into);
     let with = |flag: &'static str| pick.map(|p| vec![flag, p]).unwrap_or_default();
     let (small, glued, dir) = (std::cell::OnceCell::new(), format!("--prompt={prompt}"), show(&tmp));
     let mut json_kind = "";
     let mut file = None;
     let args: Vec<&str> = match harness {
+        "claude" if at.is_some() => [vec!["-p", "--output-format", "text"], with("--model"), vec!["--tools", "Read,Grep,Glob", "--no-session-persistence", &prompt]].concat(),
+        "codex" if at.is_some() => [vec!["exec", "--ephemeral", "--skip-git-repo-check", "-s", "read-only"], with("-m"), vec![&prompt]].concat(),
+        "antigravity" if at.is_some() => [vec!["-p", "--output-format", "text", "--mode", "plan", "--disable-slash-commands"], with("--model"), vec![&prompt]].concat(),
         "claude" => vec!["-p", "--output-format", "text", "--model", pick.unwrap_or("haiku"), "--effort", "low", "--tools", "", "--no-session-persistence", "--setting-sources", "", &prompt],
         "codex" => {
             let m = small.get_or_init(|| pick.map(str::to_owned).or_else(|| {
@@ -295,13 +305,14 @@ pub fn title(harness: &str, message: &str, model: &Value, base: &Env) -> Value {
         "amp" => vec!["-x", &prompt],
         "qwen" => [vec!["-p", &*prompt], with("--model")].concat(),
         "aider" => [vec!["--message", &prompt, "--no-auto-commits", "--no-git", "--yes-always"], with("--model")].concat(),
-        _ => return Value::Null,
+        _ => return Err("This agent can't be asked this way.".into()),
     };
-    let o = run(&bin, &args, Some(&tmp), Some(&env), Duration::from_secs(60));
+    let o = run_told(&bin, &args, Some(&tmp), Some(&env), Duration::from_secs(if at.is_some() { 900 } else { 90 }), told);
     if let Some(f) = file { let _ = std::fs::remove_file(f); }
-    json!(title_of(&if o.ok { o.text() } else { String::new() }, json_kind))
+    if o.ok { Ok(said(&o.text(), json_kind)) } else if o.timed_out { Err("It took too long.".into()) } else { let t = said(&format!("{}\n{}", o.text(), o.err), ""); Err(t.lines().rev().map(str::trim).find(|l| !l.is_empty()).unwrap_or("The agent ended without an answer.").chars().take(300).collect()) }
 }
-fn title_of(raw: &str, kind: &str) -> Option<String> {
+/// The words in what an agent wrote.
+fn said(raw: &str, kind: &str) -> String {
     let mut said = String::new();
     if !kind.is_empty() {
         for e in raw.lines().filter(|l| l.trim_start().starts_with('{')).filter_map(|l| serde_json::from_str::<Value>(l.trim()).ok()) {
@@ -313,7 +324,9 @@ fn title_of(raw: &str, kind: &str) -> Option<String> {
             };
         }
     }
-    let out = re!(r"\x1b\[[0-9;]*[A-Za-z]").replace_all(if said.trim().is_empty() { raw } else { &said }, "").into_owned();
+    re!(r"\x1b\[[0-9;]*[A-Za-z]").replace_all(if said.trim().is_empty() { raw } else { &said }, "").into_owned()
+}
+fn title_of(out: &str) -> Option<String> {
     let l = out.trim().lines().map(str::trim).filter(|l| !l.is_empty()).last()?;
     let quote = |c: char| matches!(c, '"' | '\'' | '`' | '*') || c.is_whitespace();
     let t = l.trim_start_matches(|c| quote(c) || c == '#').trim_end_matches(|c| quote(c) || c == '.');
@@ -366,10 +379,10 @@ mod tests {
     }
     #[test]
     fn titles() {
-        assert_eq!(title_of("\x1b[1mthinking\x1b[0m\n\n \"Fix the login page.\" \n", "").as_deref(), Some("Fix the login page"));
-        assert_eq!(title_of("{\"type\":\"text\",\"part\":{\"text\":\"Add \"}}\nnoise\n{\"type\":\"text\",\"part\":{\"text\":\"tests\"}}", "opencode").as_deref(), Some("Add tests"));
-        assert_eq!(title_of("{\"type\":\"model.streaming\",\"payload\":{\"kind\":\"text_delta\",\"delta\":\"## Hi\"}}", "zcode").as_deref(), Some("Hi"));
-        assert_eq!(title_of(&"x".repeat(81), ""), None);
+        assert_eq!(title_of(&said("\x1b[1mthinking\x1b[0m\n\n \"Fix the login page.\" \n", "")).as_deref(), Some("Fix the login page"));
+        assert_eq!(title_of(&said("{\"type\":\"text\",\"part\":{\"text\":\"Add \"}}\nnoise\n{\"type\":\"text\",\"part\":{\"text\":\"tests\"}}", "opencode")).as_deref(), Some("Add tests"));
+        assert_eq!(title_of(&said("{\"type\":\"model.streaming\",\"payload\":{\"kind\":\"text_delta\",\"delta\":\"## Hi\"}}", "zcode")).as_deref(), Some("Hi"));
+        assert_eq!(title_of(&said(&"x".repeat(81), "")), None);
     }
     #[cfg(unix)]
     #[test]
