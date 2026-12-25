@@ -24,6 +24,7 @@ Agents were tried with stand-ins that speak their protocols, not with real accou
 - `/fork` goes on in a copy of the thread: `/fork try it another way`
 - Edit from an earlier message, reply to an answer, suggested next prompt, read replies aloud
 - Threads: pin, unread, snooze (also until the limit resets), move to another project, drop files on them, drop a folder on a sidebar
+- Dictation with a speech model of your choice from Hugging Face (Whisper as ONNX, or Vosk): give its name or link, choose the size
 - MCP servers in the settings; keys for model and effort; all shortcuts on one page (Ctrl+/)
 
 ## Pages and the app
