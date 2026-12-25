@@ -101,7 +101,7 @@ impl App {
     pub fn tab_mut(&mut self, id: &str) -> Option<&mut Tab> { if self.extras.contains_key(id) { return self.extras.get_mut(id); } self.model.ws.iter_mut().find_map(|w| w.holder(id)).and_then(|g| g.tabs.iter_mut().find(|t| t.id == id)) }
     fn files_shown(&self, host: &str) -> Option<String> { let b = self.beside.get(host)?; match &b.pages.get(b.at)?.kind { Kind::Files(f) => f.media(), _ => None } }
     /// The panel shown for a chat: its own, not that of a side chat in it.
-    fn panel_host(&self, id: &str) -> String { self.host_of(id).unwrap_or_else(|| id.into()) }
+    pub fn panel_host(&self, id: &str) -> String { self.host_of(id).unwrap_or_else(|| id.into()) }
     /// Give the keyboard to something beside or under a chat, and show it. False: it isn't there.
     pub fn focus_inside(&mut self, id: &str) -> bool {
         let Some(h) = self.host_of(id) else { return false }; let here = self.owner().as_deref() == Some(&h); let was = self.inside().map(|i| i.1.to_owned());
@@ -188,6 +188,7 @@ impl App {
     /// The changes a comment's chip is about, at its line. False: no reply changed that file.
     pub fn open_changes_at(&mut self, id: &str, path: &str, line: usize, key: &str) -> bool {
         let same = |a: &str, b: &str| { let n = |s: &str| format!("/{}", s.replace('\\', "/").trim_start_matches('/')); let (a, b) = (n(a), n(b)); a == b || a.ends_with(&b) || b.ends_with(&a) };
+        if key == "git" || key == "base" { if !self.in_git(id) { return false; } let h = self.panel_host(id); let page = format!("d:{key}"); if !self.beside.get(&h).is_some_and(|b| b.pages.iter().any(|p| p.key == page)) { self.open_work(id, key); } else if let Some(i) = self.beside[&h].pages.iter().position(|p| p.key == page) { self.show_page(&h, i); } if let Some(b) = self.beside.get_mut(&h) { if let Some(Kind::Diff(d)) = b.pages.get_mut(b.at).map(|p| &mut p.kind) { d.seek(&|p| same(p, path), line); } } return true; }
         let Some(c) = self.chats.get(id) else { return false }; let mut l: Vec<(&String, &Vec<Value>)> = c.laid.turns.iter().map(|(k, v)| (k, &v.1)).filter(|v| v.1.iter().any(|f| same(st(f, "path"), path))).collect(); l.sort_by_key(|v| std::cmp::Reverse(turn_no(v.0)));
         let all = if key == "all" { Some(self.all_changes(id)) } else { None };
         let covers = |f: &Value| line > 0 && crate::diffs::covers(f, line);
@@ -284,7 +285,7 @@ impl App {
             (MouseButton::Left, Part::TermX(i)) | (MouseButton::Middle, Part::Term(i) | Part::TermX(i)) => if let Some(t) = self.beside.get(h).and_then(|b| b.terms.get(i).cloned()) { self.ask_close_term(&t); },
             (MouseButton::Right, Part::Term(i) | Part::TermX(i)) => if let Some(t) = self.beside.get(h).and_then(|b| b.terms.get(i).cloned()) { self.low_tab_menu(h, &t); },
             (MouseButton::Left, Part::More) => self.new_low(h, None, None), (MouseButton::Right, Part::More | Part::TermStrip) => self.shell_menu(h), (MouseButton::Left, Part::Hide) => self.toggle_low(h),
-            (MouseButton::Left, Part::Start(i)) => { mine(self); match i { 0 => { self.side_chat(h, "", vec![]); } 1 => self.open_files(h, None), 2 => self.web_page(h, "", None, false), _ => { let f = self.all_changes(h); self.open_changes(h, "all", &f); } } }
+            (MouseButton::Left, Part::Start(i)) => { mine(self); match i { 0 => { self.side_chat(h, "", vec![]); } 1 => self.open_files(h, None), 2 => self.web_page(h, "", None, false), 4 => self.open_work(h, "git"), _ => { let f = self.all_changes(h); self.open_changes(h, "all", &f); } } }
             (MouseButton::Left, Part::El(i)) => { mine(self); let words = self.page(h, None, |v, a| { v.click(a, h, i, n); v.words() }); if words == Some(true) && self.drag.is_none() { self.drag = Some(Drag::Beside(h.into(), 5, 0)); } }
             (MouseButton::Right, Part::El(i)) => { mine(self); self.page(h, None, |v, a| v.right(a, h, i)); }
             (MouseButton::Back, Part::El(_) | Part::Ground) => self.page_does(h, "up", "", None), (_, Part::Ground | Part::Strip | Part::El(_)) => mine(self), _ => {}
@@ -373,7 +374,7 @@ impl App {
         match k {
             "show" => self.show_page(h, i), "shut" => self.shut_page(h, i), "others" => { let n = self.beside.get(h).map_or(0, |b| b.pages.len()); for j in (0..n).rev() { if j != i { self.shut_page(h, j); } } } "rights" => { let n = self.beside.get(h).map_or(0, |b| b.pages.len()); for j in (i + 1..n).rev() { self.shut_page(h, j); } }
             "all" => { let n = self.beside.get(h).map_or(0, |b| b.pages.len()); for j in (0..n).rev() { if !matches!(self.beside[h].pages[j].kind, Kind::Side(_)) { self.shut_page(h, j); } } }
-            "copy" => crate::app::set_clip(v.into(), false), "reveal" => crate::chatmenu::reveal(v), "code" => { let p = json!(v); std::thread::spawn(move || api("shell:open-in-vscode", &[p])); }
+            "scope" => self.scope_is(v), "copy" => crate::app::set_clip(v.into(), false), "reveal" => crate::chatmenu::reveal(v), "code" => { let p = json!(v); std::thread::spawn(move || api("shell:open-in-vscode", &[p])); }
             "floatid" => { let v = v.to_owned(); self.web_out(h, &v, true); } "zin" => self.web.zoom(v, 1), "zout" => self.web.zoom(v, -1), "z0" => self.web.zoom(v, 0),
             "out" | "float" => { let Some(p) = self.beside.get(h).and_then(|b| b.pages.get(i)) else { return }; match &p.kind {
                 Kind::Side(t) => { let t = t.clone(); self.side_out(&t); }
@@ -476,6 +477,7 @@ fn low_head(a: &mut App, cv: &mut Canvas, u: &Ui, r: Rect) {
 /// What can be opened there, while nothing is.
 fn start(a: &mut App, cv: &mut Canvas, u: &Ui, r: Rect) {
     cv.fill(r, u.t.bg); u.hit(a, cv, r, Part::Ground); let mut l = vec![(0u8, "chat-circle-dots", "Side chat"), (1, "folder", "Files"), (2, "globe", "Web page")]; if a.chats.get(&u.host).is_some_and(|c| c.laid.turns.values().any(|v| !v.1.is_empty())) { l.push((3, "git-diff", "Changes")); }
+    if a.in_git(&u.host) { l.push((4, "git-branch", "Uncommitted changes")); }
     if a.chat_cwd(&u.host).is_empty() { l.retain(|x| x.0 != 1); } let w = u.z(280.0).min(r.w - u.z(48.0)); let h = u.z(32.0); let x = r.x + (r.w - w) / 2; let mut y = r.y + (r.h - h * l.len() as i32 - u.z(2.0) * (l.len() as i32 - 1)) / 2;
     for (i, ic, name) in l { let b = Rect::new(x, y, w, h); let hot = u.hot(a, Part::Start(i)); if hot { cv.round(b, 10.0 * u.k, u.t.hover, 1.0, 4.0); } cv.icon(b.x as f32 + 16.0 * u.k, b.y as f32 + 16.0 * u.k, icon(ic), 16.0 * u.k, if hot { u.t.fg } else { u.t.muted }, false); u.text(cv, b.x + u.z(32.0), b.y, 32.0, name, MEDIUM, 13.0, u.t.fg); u.hit(a, cv, b, Part::Start(i)); y += h + u.z(2.0); }
 }

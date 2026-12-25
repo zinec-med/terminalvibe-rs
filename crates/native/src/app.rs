@@ -52,7 +52,7 @@ pub struct Find { pub tab: String, pub field: Field, pub found: bool }
 #[derive(Clone, PartialEq, Debug, Default)]
 pub enum Act {
     /// The menu of the agents a chat can have, in a group.
-    Agents(String), /** A tab, and what its menu does with it. */ More(String, &'static str), #[default] Nothing, Go(String), AskWs, MakeWs, Pin(bool, String), Into(String, Option<String>), FolderFor(String), Lock(String), Profile(String), Path(File), Unback(File), Choose(File), Away(String, String), Join(String, Option<String>), Part(String), Float(String), DockTab(String), LaneName(String, String), Lane(String, String, Lane),
+    Agents(String), /** A tab, and what its menu does with it. */ More(String, &'static str), /** Changes that were taken back come again. */ Work(String), #[default] Nothing, Go(String), AskWs, MakeWs, Pin(bool, String), Into(String, Option<String>), FolderFor(String), Lock(String), Profile(String), Path(File), Unback(File), Choose(File), Away(String, String), Join(String, Option<String>), Part(String), Float(String), DockTab(String), LaneName(String, String), Lane(String, String, Lane),
     NewTab(String), NewIn(String), NewWs(Option<String>), Rename(String), RenameWs(String), RenameFolder(String), AddFolder, CloseTab(String), /** A locked tab was let go: what runs in it is still asked about. */ Unlocked(String), CloseMany(Vec<String>), CloseWs(String), DropFolder(String),
     SplitRight(String), SplitDown(String), Full(String), Copy(String), Paste(String), All(String), Clear(String), Find(String), Quit,
     NewWeb(String, String), Web(String, &'static str), Allowed, Word(String, String), PagePick(String, i64), CopyImage(String, String), CopyText(String), Outside(String), Inspect(String, i32, i32), Dock(String, &'static str), Untool(String), History(String), Forget, Complete, Sheet(String), SnippetName, Snippet(String), Chat(String, String), NewChat(String), Shelf(String, String), NewProject(String), Beside(String, String),
@@ -950,7 +950,7 @@ impl App {
             Act::Pin(folder, id) => self.pin(folder, &id),
             Act::Into(w, Some(f)) => { if self.model.put(false, &w, true, &f, 0) { self.touch(); } }
             Act::Into(w, None) => if let Some(o) = self.model.order.last().cloned() { if self.model.put(false, &w, o.0, &o.1, 1) { self.touch(); } },
-            Act::Lock(t) => self.lock(&t), Act::More(t, w) => self.more(&t, w),
+            Act::Lock(t) => self.lock(&t), Act::More(t, w) => self.more(&t, w), Act::Work(v) => self.work_back(&v),
             Act::Join(t, to) => self.join(&t, to), Act::Part(t) => self.part(&t), Act::Float(t) => self.float(&t), Act::DockTab(t) => self.dock_tab(&t),
             Act::Lane(b, id, what) => self.lane(&b, &id, what, sure), Act::LaneName(..) => {}
             Act::Profile(id) if config::read_meta()["active"] == id.as_str() => {}

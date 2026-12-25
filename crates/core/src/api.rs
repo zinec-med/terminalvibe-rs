@@ -151,6 +151,8 @@ pub fn call(ch: &str, raw: &[Box<RawValue>]) -> Res<String> {
         "git:snapshot" => json!(dir(a(0)).and_then(|d| git::snapshot(&d))),
         "git:turn-diff" => git::turn_diff(s(0), s(1), s(2)),
         "git:undo-turn" => dir(a(0)).map_or_else(nothing, |d| git::undo_turn(&d, s(1), s(2), &strings(a(3)))),
+        "git:work" => dir(a(0)).map_or(null, |d| crate::work::work(&d, s(1))),
+        "git:act" => dir(a(0)).map_or_else(nothing, |d| crate::work::act(&d, a(1))),
         "git:worktree-add" => dir(a(0)).map_or_else(nothing, |d| git::worktree_add(&d)),
         "git:pull-requests" => dir(a(0)).map_or(null, |d| git::pull_requests(&d)),
         "github:all-pull-requests" => git::all_pull_requests(a(0), s(1)),

@@ -14,7 +14,7 @@ pub mod mobile;
 pub mod page;
 pub mod pilot;
 pub mod flow;
-pub mod git;
+pub mod git; pub mod work;
 pub mod host;
 pub mod http;
 pub mod net;

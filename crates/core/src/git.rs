@@ -13,7 +13,7 @@ use std::time::Duration;
 #[derive(Clone)]
 pub struct Git { pub ok: bool, pub out: String, pub error: String }
 
-fn once(cwd: &Path, args: &[&str], env: Option<&Env>) -> Git {
+pub(crate) fn once(cwd: &Path, args: &[&str], env: Option<&Env>) -> Git {
     let r = run("git", args, Some(cwd), env, Duration::from_secs(15));
     let line = r.err.trim().lines().last().unwrap_or("").to_owned();
     let error = if r.ok { String::new() } else if !line.is_empty() { line } else if r.timed_out { "git took too long".into() } else if r.missing { "git is not installed".into() } else { format!("git {} failed", args.first().unwrap_or(&"")) };
@@ -38,7 +38,7 @@ pub fn git(cwd: &Path, args: &[&str]) -> Git {
 }
 
 /// The work tree holding `cwd` and its git folder, without starting git.
-fn repo(cwd: &Path) -> Option<(PathBuf, PathBuf)> {
+pub(crate) fn repo(cwd: &Path) -> Option<(PathBuf, PathBuf)> {
     let cwd = crate::util::real(cwd).ok()?;
     for dir in cwd.ancestors() {
         let dot = dir.join(".git");
@@ -130,7 +130,7 @@ pub fn turn_diff(cwd: &str, from: &str, to: &str) -> Value {
     if let Some(v) = crate::config::read_json(&file) { return v; }
     let Some((root, _)) = repo(&cwd) else { return Value::Null };
     // Line-ending-only changes are noise, not edits.
-    let d = git(&cwd, &["diff", "--no-color", "--no-ext-diff", "--no-renames", "--ignore-cr-at-eol", from, to]);
+    let d = git(&cwd, &["-c", "core.quotepath=off", "diff", "--no-color", "--no-ext-diff", "--no-renames", "--src-prefix=a/", "--dst-prefix=b/", "--ignore-cr-at-eol", from, to]);
     if !d.ok { return Value::Null; }
     let v = parse_diff(&root, &d.out);
     let text = v.to_string();
@@ -149,7 +149,7 @@ pub fn undo_turn(cwd: &Path, from: &str, to: &str, paths: &[String]) -> Value {
         let Some(rel) = p.strip_prefix(&root).ok().or_else(|| p.strip_prefix(cwd.ancestors().find(|a| crate::util::real(a).is_ok_and(|c| c == root))?).ok()) else { return err("A file is outside the repository.") };
         specs.push(format!(":(top,literal){}", rel.display()));
     }
-    let mut args = vec!["diff", "--binary", "--no-color", "--no-ext-diff", "--no-renames", from, to, "--"];
+    let mut args = vec!["diff", "--binary", "--no-color", "--no-ext-diff", "--no-renames", "--src-prefix=a/", "--dst-prefix=b/", from, to, "--"];
     args.extend(specs.iter().map(String::as_str));
     let d = run("git", &args, Some(&root), None, Duration::from_secs(15)); // bytes: a patch need not be UTF-8
     if !d.ok { return err(d.err.trim().lines().last().unwrap_or("git diff failed")); }
@@ -337,13 +337,14 @@ mod tests {
         assert_eq!(branch(&show(&d.join("sub"))).unwrap(), "main");
         let from = snapshot(&d).unwrap();
         fs::write(d.join("a.txt"), "one\nTWO\n").unwrap();
-        fs::write(d.join("new file.txt"), "n\n").unwrap();
+        fs::write(d.join("new file.txt"), "n\n").unwrap(); fs::write(d.join("été.txt"), "n\n").unwrap();
         let st = status(&d.join("sub"));
-        assert_eq!(st, json!({ show(&d.join("a.txt")): "M", show(&d.join("new file.txt")): "U" }));
+        assert_eq!(st, json!({ show(&d.join("a.txt")): "M", show(&d.join("new file.txt")): "U", show(&d.join("été.txt")): "U" }));
         let to = snapshot(&d).unwrap();
         assert!(once(&d, &["diff", "--cached", "--quiet"], None).ok, "staging area untouched");
         let v = turn_diff(&show(&d), &from, &to);
         assert_eq!((v[0]["add"].as_u64(), v[0]["del"].as_u64(), v[0]["patch"].as_str()), (Some(1), Some(1), Some("@@ -1,2 +1,2 @@\n one\n-two\n+TWO")));
+        assert_eq!(v.as_array().unwrap().iter().map(|f| f["path"].as_str().unwrap().to_owned()).collect::<Vec<_>>(), ["a.txt", "new file.txt", "été.txt"].map(|n| show(&d.join(n))));
         assert_eq!(undo_turn(&d, &from, &to, &["/etc/passwd".into()])["error"], "A file is outside the repository.");
         assert_eq!(undo_turn(&d, &from, &to, &[show(&d.join("a.txt")), show(&d.join("new file.txt"))]), json!({"ok":true}));
         assert_eq!(fs::read_to_string(d.join("a.txt")).unwrap(), "one\ntwo\n");
