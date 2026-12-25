@@ -169,6 +169,7 @@ impl Web {
     pub fn say(&mut self, id: &str, what: &str, mut v: Value) {
         if what == "cdp" && v["send"]["id"].as_u64().is_some_and(|n| n >= crate::hands::OURS) { if let Some(p) = self.pages.get_mut(id) { p.steered = Some(Instant::now()); } }
         v["do"] = what.into(); v["page"] = id.into();
+        if crate::glass::near() && matches!(what, "move" | "press" | "wheel" | "key" | "type") { v["far"] = true.into(); }
         let Some(e) = &mut self.engine else { return };
         let mut t = v.to_string(); t.push('\n');
         if e.line.write_all(t.as_bytes()).is_err() { eprintln!("[web] the browser engine doesn't answer"); }

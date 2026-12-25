@@ -13,6 +13,8 @@ pub struct Tool { pub id: String, pub name: String, title: String, pub input: Op
 #[derive(Default)]
 pub struct State {
     pub record: bool, full: bool, replaying: bool,
+    /// Whether it takes pictures, and those that go with the next message.
+    pub sees: bool, pub pictures: Vec<Value>,
     config: Vec<Value>, applied: Map<String, Value>, models: Vec<String>, window: f64,
     skills: Option<Vec<Skill>>, listed: Arc<(Mutex<bool>, Condvar)>,
     said: Option<(&'static str, String)>, pub tools: Vec<Tool>,
@@ -70,6 +72,7 @@ pub fn start(s: &Shared, st: Start) -> Res<Value> {
     }
     launch(s, &file, args, &st.cwd(), &st.env, message)?;
     let hi = rpc(s, "initialize", json!({ "protocolVersion": 1, "clientCapabilities": { "fs": { "readTextFile": false, "writeTextFile": false }, "terminal": false }, "clientInfo": { "name": "terminalvibe", "title": "TerminalVibe", "version": env!("CARGO_PKG_VERSION") } }), None)?;
+    lock(s).acp.sees = hi["agentCapabilities"]["promptCapabilities"]["image"] == true;
     // An agent that refuses our subagent tool still opens the session without it.
     let can = &hi["agentCapabilities"]["mcpCapabilities"]; let all: Vec<Value> = st.mcp.iter().filter(|m| m["type"].as_str().is_none_or(|t| can[t] == true)).cloned().collect();
     let open = |method: &str, id: Option<&str>| {
@@ -237,6 +240,7 @@ fn update(c: &mut Core, u: &Value) {
         _ => {}
     }
     if c.acp.replaying { return; }
+    match kind { "agent_message_chunk" => c.word(u["content"]["text"].as_str().unwrap_or("")), "tool_call" => c.word("\n"), _ => {} }
     match kind {
         "agent_message_chunk" | "agent_thought_chunk" => say(c, if kind == "agent_message_chunk" { "assistant" } else { "thinking" }, if u["content"]["type"] == "text" { u["content"]["text"].as_str().unwrap_or("") } else { "" }),
         "tool_call" | "tool_call_update" => { if kind == "tool_call" { flush(c); } tool_update(c, u) }
@@ -330,7 +334,7 @@ pub fn send(c: &mut Core, text: String, steer: bool) {
 }
 fn turn(s: &Shared, msg: &str, rev: u64, me: &AtomicBool) -> Res<Option<String>> {
     apply(s);
-    let refs = if msg.trim_start().starts_with('/') { vec![] } else { skill_refs(msg) };
+    let refs = if msg.trim_start().starts_with('/') { vec![] } else { refs(s, msg) };
     let mut prompt = msg.to_owned();
     if !refs.is_empty() {
         let native = list_skills(s);
@@ -339,8 +343,10 @@ fn turn(s: &Shared, msg: &str, rev: u64, me: &AtomicBool) -> Res<Option<String>>
         prompt = as_command(msg, &refs, &complete::dedupe([native.clone(), own.clone()].concat()));
         if !agy { let extra: Vec<&str> = refs.into_iter().filter(|r| has(&native, r).is_none()).collect(); prompt = with_paths(prompt, &extra, &own); }
     }
-    let id = { let c = lock(s); if !c.alive || rev != c.rev || me.load(Relaxed) { return Ok(None); } c.id.clone() };
-    let r = rpc(s, "session/prompt", json!({ "sessionId": id, "prompt": [{ "type": "text", "text": prompt }] }), None)?;
+    let (id, pictures) = { let mut c = lock(s); if !c.alive || rev != c.rev || me.load(Relaxed) { return Ok(None); } (c.id.clone(), std::mem::take(&mut c.acp.pictures)) };
+    let mut blocks = vec![json!({ "type": "text", "text": prompt })];
+    if lock(s).acp.sees { blocks.extend(pictures.iter().map(|p| json!({ "type": "image", "mimeType": p["mediaType"], "data": p["data"] }))); }
+    let r = rpc(s, "session/prompt", json!({ "sessionId": id, "prompt": blocks }), None)?;
     let n = |k: &str| r["usage"][k].as_f64().unwrap_or(0.0);
     let num = crate::transcript::num;
     let (input, read, write, out) = (n("inputTokens"), n("cachedReadTokens"), n("cachedWriteTokens"), n("outputTokens"));

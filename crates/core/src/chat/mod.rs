@@ -11,7 +11,7 @@ pub mod opencode_api;
 pub mod tools;
 pub mod zcode;
 use crate::sys::libc;
-use crate::transcript::truthy;
+use crate::transcript::{text, truthy};
 use crate::util::*;
 use crate::{complete, host, providers, shells, terms};
 use complete::Skill;
@@ -108,6 +108,7 @@ type Cancel = Box<dyn FnOnce(&mut Core) + Send>;
 pub struct Ask { id: String, pub request: Value, pub tool: bool, done: Done, pub cancel: Option<Cancel> }
 pub type Shared = Arc<Mutex<Core>>;
 type Emit = Arc<dyn Fn(Value) + Send + Sync>;
+pub type Ear = Arc<dyn Fn(&str) + Send + Sync>;
 type Job = Box<dyn FnOnce(&Shared) + Send>;
 /// What a session is started with.
 #[derive(Clone, Default)]
@@ -119,6 +120,8 @@ impl Start {
 #[derive(Default)]
 pub struct Core {
     pub key: String, pub harness: String, emit: Option<Emit>, me: Weak<Mutex<Core>>,
+    /// Hears the agent's words as they are written.
+    ear: Option<Ear>,
     silent: bool, stopped: bool, pub alive: bool, pub busy: bool, compacting: bool, dead: Option<String>,
     pub id: Option<String>, pub cwd: String, pub env: Arc<Env>, pub options: Value,
     asks: Vec<Ask>, seq: u64, pending: HashMap<u64, Sender<Res<Value>>>, rpc: u64,
@@ -139,6 +142,7 @@ impl Core {
         if let Value::Object(d) = data { o.extend(d); }
         e(o.into());
     }
+    pub fn word(&self, t: &str) { if let Some(e) = self.ear.as_ref().filter(|_| !self.silent && !t.is_empty()) { e(t); } }
     pub fn opened(&mut self, id: &str) { self.id = Some(id.into()); self.say("session", json!({ "sessionId": id })); }
     pub fn write(&self, v: &Value) { if let Some(t) = self.tx.as_ref().filter(|_| self.alive) { let _ = t.send(format!("{v}\n")); } }
     /// The agent is summarizing its context, asked to or on its own.
@@ -267,6 +271,8 @@ pub fn launch(s: &Shared, file: &str, args: Vec<String>, cwd: &str, env: &Env, o
 }
 
 // ── $skill names in a message ──
+/// The skills a message names. What an aside is shown comes from web pages: it names none.
+fn refs<'a>(s: &Shared, t: &'a str) -> Vec<&'a str> { if lock(s).ear.is_some() { vec![] } else { skill_refs(t) } }
 /// The names after a `$`, where they stand as words of their own.
 pub fn skill_refs(t: &str) -> Vec<&str> {
     let (mut out, mut i) = (vec![], 0);
@@ -294,6 +300,62 @@ pub fn with_paths(text: String, refs: &[&str], l: &[Skill]) -> String {
     if n.is_empty() { text } else { format!("{text}\n\n(Read and follow the skill{} {}.)", if n.len() > 1 { "s" } else { "" }, n.join(", ")) }
 }
 pub fn is_compact(t: &str) -> bool { t.trim() == "/compact" }
+
+// ── A session that is no chat ──
+/// How a turn of it ended.
+pub type Over = Arc<dyn Fn(Option<String>) + Send + Sync>;
+/// An agent that only answers: `system` is all it is told about itself, it gets no tools of ours, what it asks for is
+/// refused, and nothing is recorded. Its words go to `ear`, a turn's end to `over`.
+pub fn aside(harness: &str, bin: &str, cwd: &str, options: &Value, system: &str, ear: Ear, over: Over) -> Res<Shared> {
+    let me: Arc<Mutex<Weak<Mutex<Core>>>> = Default::default();
+    let to = me.clone();
+    let s = Core::new(&format!("aside-{}", random36(10)), harness, Some(Arc::new(move |v| match v["type"].as_str() {
+        Some("idle") => over(v["error"].as_str().map(Into::into)),
+        Some("exit") if v["midTurn"] == true => over(Some(v["error"].as_str().unwrap_or("The agent ended").into())),
+        // Off the lock it is told under.
+        Some("ask") => { let (s, id) = (to.lock().unwrap().upgrade(), text(&v["ask"]["id"])); std::thread::spawn(move || if let Some(s) = s { lock(&s).respond(&id, &Value::Bool(false)); }); }
+        _ => {}
+    })));
+    *me.lock().unwrap() = Arc::downgrade(&s);
+    lock(&s).ear = Some(ear);
+    let conf = providers::load()[harness].clone();
+    let run = || -> Res<Value> {
+        let mut st = if matches!(harness, "codex" | "antigravity" | "opencode" | "zcode") { Start { bin: bin.into(), env: providers::env_for(harness, shells::terminal_env(&env())), args: providers::args_for(harness), ..Default::default() } } else if truthy(&conf["source"]) { acp_start(harness, &conf, "aside", true)? } else { return Err("This agent can't be asked this way.".into()) };
+        st.env.insert("PWD".into(), cwd.into());
+        st.opts = json!({ "cwd": cwd, "options": options, "aside": system });
+        match harness { "codex" => codex::start(&s, st), "opencode" => opencode::start(&s, st), "zcode" => zcode::start(&s, st), _ => acp::start(&s, st) }
+    };
+    match run() { Ok(_) => Ok(s), Err(e) => { lock(&s).stop(); Err(if e.is_empty() { "Could not start the agent".into() } else { e }) } }
+}
+/// Its next message, with pictures ({ mediaType, data }) where the agent takes them.
+pub fn aside_send(s: &Shared, msg: String, pictures: &[Value]) {
+    let mut c = lock(s);
+    if !c.alive { let why = c.dead.clone(); return c.idle(Some(why.unwrap_or_else(|| "The agent ended".into()))); }
+    match &*c.harness.clone() {
+        "codex" => {
+            let files: Vec<Value> = pictures.iter().filter_map(|p| { use base64::Engine as _; let f = Path::new(&c.cwd).join(format!("look-{}.{}", random36(8), if p["mediaType"] == "image/png" { "png" } else { "jpg" })); std::fs::write(&f, base64::engine::general_purpose::STANDARD.decode(p["data"].as_str()?).ok()?).ok()?; Some(show(&f).into()) }).collect();
+            let job = codex::send(&mut c, msg, false, &json!(files));
+            drop(c);
+            let s = s.clone();
+            if let Ok(job) = job { std::thread::spawn(move || { let _ = job(&s); std::thread::sleep(Duration::from_secs(60)); for f in files { let _ = std::fs::remove_file(f.as_str().unwrap_or("")); } }); }
+        }
+        "opencode" => opencode::send(&mut c, msg, false, &json!(pictures)),
+        "zcode" => zcode::send(&mut c, msg, false),
+        _ => { c.acp.pictures = pictures.to_vec(); acp::send(&mut c, msg, false); }
+    }
+}
+/// Whether pictures reach it.
+pub fn aside_sees(s: &Shared) -> bool { let c = lock(s); match &*c.harness { "codex" | "opencode" => true, "zcode" => false, _ => c.acp.sees } }
+pub fn aside_interrupt(s: &Shared) { lock(s).interrupt(); }
+pub fn aside_pid(s: &Shared) -> Option<i32> { lock(s).proc.as_ref().map(|p| p.pid) }
+/// It is over, and leaves no session in the agent's own list where that can be had.
+pub fn aside_stop(s: Shared) {
+    std::thread::spawn(move || {
+        let gone = { let mut c = lock(&s); c.silent = true; let id = c.id.clone(); match &*c.harness { "opencode" => id.zip(c.oc.client.clone()), "codex" | "zcode" => None, _ => { if let Some(id) = id { drop(c.request("session/close", json!({ "sessionId": id }))); } None } } };
+        if let Some((id, cl)) = gone { cl.remove(&id); }
+        lock(&s).stop();
+    });
+}
 
 // ── The page's calls ──
 static SESSIONS: LazyLock<Mutex<HashMap<String, Shared>>> = LazyLock::new(Default::default);

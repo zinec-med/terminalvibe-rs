@@ -9,7 +9,7 @@ use std::collections::HashSet;
 const START: Duration = Duration::from_secs(30);
 #[derive(Default)]
 pub struct State {
-    client: Option<Arc<Client>>,
+    pub client: Option<Arc<Client>>,
     user: HashSet<String>, parts: Vec<(String, &'static str, String, String)>, tools: Vec<(String, Value)>,
     done_tools: HashSet<String>, done_parts: HashSet<String>, started: HashSet<String>, shaped: HashSet<String>,
     children: HashSet<String>, // subagents' sessions: their steps go to transcripts of their own
@@ -17,6 +17,8 @@ pub struct State {
     usage: HashSet<String>, cost: f64, limits: HashMap<String, f64>,
     error: Option<String>, status: bool, posting: bool, pending_idle: bool, aborted: bool, turn: u64,
     pub turn_ended: Option<Sender<()>>,
+    /// How much of each answer went to the session's ear.
+    heard: HashMap<String, usize>,
 }
 fn list(v: &Value) -> &[Value] { v.as_array().map_or(&[], Vec::as_slice) }
 
@@ -64,6 +66,8 @@ pub fn ask_config(content: &str) -> String {
 pub fn start(s: &Shared, st: Start) -> Res<Value> {
     let mut env = st.env.clone();
     let conf = ask_config(env.get("OPENCODE_CONFIG_CONTENT").map_or("", |c| c));
+    // One that only answers is offered no tool at all.
+    let conf = if st.str("aside").is_some() { let mut v: Value = serde_json::from_str(&conf).unwrap_or(json!({})); v["permission"] = v["permission"].as_object().map(|o| o.keys().map(|k| (k.clone(), "deny".into())).chain([("*".to_owned(), "deny".into())]).collect::<Map<_, _>>()).unwrap_or_default().into(); v.to_string() } else { conf };
     env.insert("OPENCODE_CONFIG_CONTENT".into(), conf);
     let cwd = if st.cwd().is_empty() { show(&home()) } else { st.cwd() };
     {
@@ -132,6 +136,8 @@ fn event(c: &mut Core, e: &Value) {
             if c.waiting == 0 { c.waiting = 1; c.work(); }
         }
         "message.part.updated" => part(c, &p["part"]),
+        // Newer ones tell only what was added.
+        "message.part.delta" if c.ear.is_some() && p["field"] == "text" => { let (id, d) = (text(&p["partID"]), p["delta"].as_str().unwrap_or("")); if c.oc.parts.iter().any(|x| x.0 == id && x.1 == "assistant") { c.word(d); *c.oc.heard.entry(id).or_default() += d.len(); } }
         "permission.asked" => permission(c, p),
         "question.asked" => questions(c, text(&p["id"]), Arc::new(p["questions"].clone()), 0, vec![]),
         "permission.replied" | "question.replied" | "question.rejected" => { let id = &p["requestID"]; c.close_asks(|a| a.request == *id); }
@@ -157,6 +163,7 @@ fn part(c: &mut Core, p: &Value) {
         k @ ("text" | "reasoning") => {
             if k == "text" && (truthy(&p["synthetic"]) || truthy(&p["ignored"])) { return; }
             let new = (id.clone(), if k == "text" { "assistant" } else { "thinking" }, text(&p["text"]), text(&p["sessionID"]));
+            if k == "text" && new.3 == c.id.as_deref().unwrap_or("") { let n = c.oc.heard.get(&id).copied().unwrap_or(0); if let Some(t) = new.2.get(n..) { c.word(t); c.oc.heard.insert(id.clone(), n + t.len()); } }
             match c.oc.parts.iter_mut().find(|x| x.0 == id) { Some(x) => *x = new, None => c.oc.parts.push(new) }
             if truthy(&p["time"]["end"]) { record_part(c, &id); }
         }
@@ -398,7 +405,7 @@ fn post(s: &Shared, msg: &str, mut parts: Vec<Value>) -> Res<()> {
         if &m[1] == "compact" { return cl.summarize(&id, model).and_then(done); }
         if complete::commands("opencode", &cwd, &env).iter().any(|c| c.get("custom").is_some_and(truthy) && c.get("name").is_some_and(|n| *n == m[1])) { return cl.command(&id, model, variant, agent, &m[1], m.get(2).map_or("", |a| a.as_str())).and_then(done); }
     }
-    let mut names = skill_refs(msg);
+    let mut names = refs(s, msg);
     if !names.is_empty() {
         let l = list_skills(s);
         let mut seen = HashSet::new();

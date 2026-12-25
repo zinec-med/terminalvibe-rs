@@ -126,6 +126,8 @@ fn told(v: Value) {
         "size" => { with(&id, |p| size(&v, p)); return; }
         "show" => { with(&id, |p| p.shown = v["on"] == true); if v["on"] != true { rests(id); } return; }
         "keys" => { let l = v["l"].as_array().into_iter().flatten().filter_map(|k| Some((k[0].as_u64()? as u32, k[1].as_str()?.to_owned()))).collect(); with(&id, |p| p.keys = l); return; }
+        // Its window hears of the mouse and the keys here by itself, but not of a phone's fingers.
+        "move" | "press" | "wheel" | "key" | "type" if v["far"] == true => return far(&id, &what, &v, k as f64),
         "move" | "press" | "wheel" | "key" | "unmenu" => return,
         _ => {}
     } }
@@ -180,6 +182,21 @@ fn told(v: Value) {
             watch(&id, &h); h.send_dev_tools_message(Some(m.to_string().as_bytes()));
         }
         _ => {}
+    }
+}
+/// What a phone does in a page that has a window of its own: the engine takes that for a mouse and a keyboard. `k`: how much further apart places are there.
+fn far(id: &str, what: &str, v: &Value, k: f64) {
+    let n = |c: &str| v[c].as_f64().unwrap_or(0.0); let m = v["m"].as_i64().unwrap_or(0); let bit = |b: i64| m >> b & 1; let up = v["up"] == true;
+    let mods = bit(3) | bit(2) << 1 | bit(7) << 2 | bit(1) << 3; let held = bit(4) | bit(6) << 1 | bit(5) << 2; let (x, y) = (n("x") * k, n("y") * k);
+    match what {
+        "type" => { order(id, "Input.insertText", json!({ "text": v["text"] })); }
+        "move" => { let (x, y) = if v["out"] == true { (-1.0, -1.0) } else { (x, y) }; order(id, "Input.dispatchMouseEvent", json!({ "type": "mouseMoved", "x": x, "y": y, "modifiers": mods, "buttons": held, "button": if held & 1 != 0 { "left" } else if held & 2 != 0 { "right" } else if held & 4 != 0 { "middle" } else { "none" } })); }
+        "press" => { order(id, "Input.dispatchMouseEvent", json!({ "type": if up { "mouseReleased" } else { "mousePressed" }, "x": x, "y": y, "modifiers": mods, "buttons": held, "button": match n("b") as i32 { 1 => "middle", 2 => "right", _ => "left" }, "clickCount": n("n").max(1.0) as i32 })); }
+        "wheel" => { order(id, "Input.dispatchMouseEvent", json!({ "type": "mouseWheel", "x": x, "y": y, "modifiers": mods, "deltaX": -n("dx") * k, "deltaY": -n("dy") * k })); }
+        _ => {
+            let t = v["text"].as_str().unwrap_or(""); let mut e = json!({ "type": if up { "keyUp" } else if t.is_empty() { "rawKeyDown" } else { "keyDown" }, "modifiers": mods, "windowsVirtualKeyCode": v["vk"], "nativeVirtualKeyCode": v["vk"], "key": v["key"], "code": v["name"], "autoRepeat": bit(13) == 1, "isKeypad": bit(9) == 1 });
+            if !up && !t.is_empty() { e["text"] = json!(t); e["unmodifiedText"] = json!(t); } order(id, "Input.dispatchKeyEvent", e);
+        }
     }
 }
 /// Whatever holds the end up: it must not stay behind and take memory.

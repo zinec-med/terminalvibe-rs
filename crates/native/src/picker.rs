@@ -15,6 +15,8 @@ use winit::event::KeyEvent;
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 
 pub const FAVS: &str = "tv-model-favs";
+/// In a chat's place: "Ask the browser", which has an agent and a model of its own.
+pub const PAGES: &str = "*pages";
 const RAIL: u32 = 10; const LEVEL: u32 = 200; const ROW: u32 = 1000; const STAR: u32 = 100_000;
 /// `from`: "" for the favorites, or an agent.
 pub struct Picker { chat: String, from: String, field: Field, favs: Vec<String>, rows: Vec<(String, Model)>, top: i32, at: Option<usize>, list: Rect }
@@ -46,13 +48,14 @@ impl Picker {
 }
 impl Sheet for Picker {
     fn picks(&self, chat: &str) -> bool { self.chat == chat }
+    fn searching(&self) -> bool { true }
     fn paint(&mut self, a: &mut App, cv: &mut Canvas) {
         let p = Pen::of(a); let (t, k) = (p.t.clone(), p.k); let z = |v: f32| p.z(v); let one = p.one(); let clip = cv.clip; let (sw, sh) = a.size; let now = a.pick_of(&self.chat);
-        let chip = a.hits.iter().rev().find(|h| h.1 == Hit::Chat(self.chat.clone(), On::Btn("model"))).map_or(Rect::new(sw - z(20.0), sh - z(60.0), 0, 0), |h| h.0);
+        let chip = a.hits.iter().rev().find(|h| if self.chat == PAGES { matches!(h.1, Hit::Pilot(_, 4)) } else { h.1 == Hit::Chat(self.chat.clone(), On::Btn("model")) }).map_or(Rect::new(sw - z(20.0), sh - z(60.0), 0, 0), |h| h.0);
         let narrow = sw < z(560.0); let (w, h) = (z(560.0).min(sw - z(16.0)), z(400.0).min(sh - z(16.0))); let r = Rect::new((chip.x + chip.w - w).min(sw - w - z(8.0)).max(z(8.0)), (chip.y - z(8.0) - h).max(z(8.0)), w, h);
         let ground = mix(t.bg, t.fg, 0.055); let hot = mix(ground, t.fg, 0.06); let dip = mix(t.bg, t.fg, 0.06); let line = mix(ground, t.fg, 0.09);
         a.hits.push((Rect::new(0, 0, sw, sh), Hit::Outside)); a.hits.push((r, Hit::Sheet(0))); cv.shadow(r, 19.0 * k, 32.0 * k, z(12.0), 0.35); cv.round(r, 19.0 * k, ground, 1.0, 4.0);
-        let foot = z(48.0); let (x0, y0, bottom) = (r.x + one, r.y + one, r.y + r.h - foot); let rail = z(52.0); let side = if narrow { 0 } else { z(190.0) }; let mid = r.x + r.w - one - side;
+        let pages = self.chat == PAGES; let (fast, ultra) = a.agents.can(&now); let (fast, ultra) = (fast && !(pages && now.harness == "claude"), ultra && !pages); let foot = if pages && !fast { one } else { z(48.0) }; let (x0, y0, bottom) = (r.x + one, r.y + one, r.y + r.h - foot); let rail = z(52.0); let side = if narrow { 0 } else { z(190.0) }; let mid = r.x + r.w - one - side;
         for x in [x0 + rail - one, mid] { if x < r.x + r.w - one { cv.fill(Rect::new(x, y0, one, bottom - y0), line); } } cv.fill(Rect::new(x0, bottom, r.w - 2 * one, one), line);
         // The agents.
         let mut y = y0 + z(8.0); let ids: Vec<String> = std::iter::once(String::new()).chain(a.agents.offered()).collect();
@@ -90,10 +93,10 @@ impl Sheet for Picker {
             }
         }
         // Speed, Ultracode, and what it may do.
-        let (fast, ultra) = a.agents.can(&now); let y = bottom + one + z(8.5); let mut x = r.x + z(11.0);
+        let y = bottom + one + z(8.5); let mut x = r.x + z(11.0);
         if fast { let (a1, b1) = (cv.width("Standard", MEDIUM, 12.5 * k) + z(20.0), cv.width("Fast", MEDIUM, 12.5 * k) + z(38.0)); let all = Rect::new(x, y, a1 + b1 + z(6.0), z(30.0)); cv.round(all, 13.0 * k, dip, 1.0, 4.0); for (i, (w, on)) in [(a1, !now.fast), (b1, now.fast)].into_iter().enumerate() { let b = Rect::new(all.x + z(2.0) + if i == 1 { a1 + z(2.0) } else { 0 }, y + z(2.0), w, z(26.0)); let part = 5 + i as u32; if on { cv.round(b, 10.0 * k, hot, 1.0, 4.0); } let c = if on || p.on(part) { t.fg } else { t.muted }; let mut tx = b.x + z(10.0); if i == 1 { cv.icon(tx as f32 + 6.5 * k, b.y as f32 + 13.0 * k, icon("lightning"), 13.0 * k, c, false); tx += z(18.0); } cv.text(tx, b.y + z(17.4), ["Standard", "Fast"][i], MEDIUM, 12.5 * k, c); a.hits.push((b, Hit::Sheet(part))); } x += all.w + z(8.0); }
         if ultra { let b = Rect::new(x, y, cv.width("Ultracode", MEDIUM, 12.5 * k) + z(40.0), z(30.0)); let c = if now.ultra { t.accent } else if p.on(7) { t.fg } else { t.muted }; cv.round(b, 13.0 * k, if now.ultra { mix(t.bg, t.accent, 0.16) } else { dip }, 1.0, 4.0); cv.icon(b.x as f32 + 17.0 * k, b.y as f32 + 15.0 * k, icon("infinity"), 14.0 * k, c, false); cv.text(b.x + z(30.0), b.y + z(19.4), "Ultracode", MEDIUM, 12.5 * k, c); a.hits.push((b, Hit::Sheet(7))); }
-        if let Some(q) = a.agents.access(&now.harness).iter().find(|x| x.0 == now.access) { let n = cv.width(q.1, REGULAR, 12.5 * k); let b = Rect::new(r.x + r.w - z(11.0) - n - z(58.0), y, n + z(58.0), z(30.0)); let c = if q.1 == "Full access" { t.error } else if p.on(8) { t.fg } else { t.muted }; if p.on(8) { cv.round(b, 10.0 * k, hot, 1.0, 4.0); } cv.icon(b.x as f32 + 15.0 * k, b.y as f32 + 15.0 * k, icon(q.2), 14.0 * k, c, false); cv.text(b.x + z(30.0), b.y + z(19.4), q.1, REGULAR, 12.5 * k, c); cv.icon((b.x + b.w) as f32 - 13.0 * k, b.y as f32 + 15.0 * k, icon("caret-up"), 10.0 * k, t.dim, false); a.hits.push((b, Hit::Sheet(8))); }
+        if let Some(q) = a.agents.access(&now.harness).iter().find(|x| x.0 == now.access && !pages) { let n = cv.width(q.1, REGULAR, 12.5 * k); let b = Rect::new(r.x + r.w - z(11.0) - n - z(58.0), y, n + z(58.0), z(30.0)); let c = if q.1 == "Full access" { t.error } else if p.on(8) { t.fg } else { t.muted }; if p.on(8) { cv.round(b, 10.0 * k, hot, 1.0, 4.0); } cv.icon(b.x as f32 + 15.0 * k, b.y as f32 + 15.0 * k, icon(q.2), 14.0 * k, c, false); cv.text(b.x + z(30.0), b.y + z(19.4), q.1, REGULAR, 12.5 * k, c); cv.icon((b.x + b.w) as f32 - 13.0 * k, b.y as f32 + 15.0 * k, icon("caret-up"), 10.0 * k, t.dim, false); a.hits.push((b, Hit::Sheet(8))); }
         p.edge(cv, r);
     }
     fn click(&mut self, a: &mut App, part: u32, _n: u8) -> bool {

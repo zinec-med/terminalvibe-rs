@@ -244,6 +244,7 @@ impl App {
         let r = f(c); self.touch(); Some(r)
     }
     pub fn chat_cwd(&self, id: &str) -> String {
+        if id == crate::picker::PAGES { return String::new(); }
         let (Some(t), c) = (self.tab(id), self.chat_of(id)) else { return self.thread_cwd(id) }; if yes(&c["scratch"]) { return st(&c, "cwd").into(); } if let Some(d) = c["cwd"].as_str().filter(|d| !d.is_empty()).or(t.str("cwd")) { return d.into(); }
         let w = self.model.ws.iter().find(|w| w.tab(id).is_some()); w.and_then(|w| w.raw.get("cwd").and_then(Value::as_str).filter(|c| !c.is_empty()).map(str::to_owned).or_else(|| w.tabs().iter().find_map(|t| t.str("cwd").map(str::to_owned)))).unwrap_or_default()
     }
@@ -398,8 +399,14 @@ impl App {
     pub fn end_agent(&mut self, id: &str) { if let Some(c) = self.chats.get_mut(id) { if c.live.take().is_some() { tell_sdk("chat-sdk:stop", &[json!(id)]); } } self.working.remove(id); }
 
     // ── What is chosen ──
-    pub fn pick_of(&self, id: &str) -> Pick { self.agents.pick(&self.chat_of(id)) }
+    /// Who works in pages: the one picked last, else Claude Code, else the first agent there is. Thinks little, to be quick.
+    fn asker(&self) -> Pick {
+        let there = self.agents.offered(); let own = tv_core::store::json("tv-page-pick").filter(|v| v["harness"].as_str().is_some_and(|h| there.iter().any(|x| x == h)));
+        let v = own.unwrap_or_else(|| if there.iter().any(|h| h == "claude") || there.is_empty() { json!({ "harness": "claude", "model": "sonnet", "effort": "low" }) } else { json!({ "harness": there[0], "model": "default", "effort": "low" }) }); let mut p = self.agents.pick(&json!({ "opts": v })); p.access.clear(); p.ultra = false; p
+    }
+    pub fn pick_of(&self, id: &str) -> Pick { if id == crate::picker::PAGES { return self.asker(); } self.agents.pick(&self.chat_of(id)) }
     pub fn set_pick(&mut self, id: &str, p: Pick) {
+        if id == crate::picker::PAGES { let p = self.agents.fix(p); tv_core::store::set_json("tv-page-pick", &json!({ "harness": p.harness, "model": p.model, "effort": p.effort, "fast": p.fast })); self.all = true; return; }
         let p = self.agents.fix(p); let old = self.chat_of(id)["opts"].clone(); let mut v = p.value(); for k in ["genui", "a2ui"] { if !old[k].is_null() { v[k] = old[k].clone(); } }
         tv_core::store::set_json("tv-chat-opts", &v); self.chat_set(id, |c| c["opts"] = v); let live = self.chats.get_mut(id).and_then(|c| c.live.as_mut()).filter(|l| l.harness == p.harness && l.harness == "claude" && l.cfg.as_ref().is_some_and(|c| c.access != p.access)).map(|l| l.cfg.as_mut().unwrap().access = p.access.clone()); if live.is_some() { tell_sdk("chat-sdk:set-access", &[json!(id), json!(p.access)]); }
         self.redraw_chat(id); self.all = true;

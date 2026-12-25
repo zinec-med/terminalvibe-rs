@@ -309,9 +309,38 @@ pub fn question(harness: &str, prompt: &str, model: &Value, base: &Env, at: Opti
         "aider" => [vec!["--message", &prompt, "--no-auto-commits", "--no-git", "--yes-always"], with("--model")].concat(),
         _ => return Err("This agent can't be asked this way.".into()),
     };
-    let o = run_told(&bin, &args, Some(&tmp), Some(&env), Duration::from_secs(if at.is_some() { 900 } else { 90 }), told);
+    let r = reply(&bin, &args, &tmp, &env, if at.is_some() { 900 } else { 90 }, json_kind, told);
     if let Some(f) = file { let _ = std::fs::remove_file(f); }
-    if o.ok { Ok(said(&o.text(), json_kind)) } else if o.timed_out { Err("It took too long.".into()) } else { let t = said(&format!("{}\n{}", o.text(), o.err), ""); Err(t.lines().rev().map(str::trim).find(|l| !l.is_empty()).unwrap_or("The agent ended without an answer.").chars().take(300).collect()) }
+    r
+}
+/// One question about text that anyone may have written, a web page: the agent gets no tools for it, or as few as it allows
+/// (Cursor may still read files), in an empty folder of its own.
+pub fn bare(harness: &str, prompt: &str, model: &str, base: &Env, at: &std::path::Path, told: impl FnOnce(i32)) -> Res<String> {
+    let env = providers::env_for(harness, base.clone());
+    let Some(bin) = providers::detect_one(harness, &env) else { return Err("The agent isn't installed.".into()) };
+    std::fs::create_dir_all(at).map_err(|e| e.to_string())?;
+    let rules = at.join(".amp-no-tools.json");
+    if harness == "amp" && !config::write_json(&rules, &json!({ "amp.permissions": [{ "tool": "*", "action": "reject" }] })) { return Err("Amp's rules could not be written.".into()); }
+    let args = bare_args(harness, prompt, model, &show(&rules)).ok_or("This agent can't be asked this way.")?;
+    reply(&bin, &args.iter().map(String::as_str).collect::<Vec<_>>(), at, &env, 180, "", told)
+}
+fn bare_args(harness: &str, prompt: &str, model: &str, rules: &str) -> Option<Vec<String>> {
+    let l: &[&str] = match harness {
+        "cursor-agent" => &["-p", "--output-format", "text", "--mode", "ask", "--trust"],
+        "copilot" => &["--silent", "--available-tools=none", "--disable-builtin-mcps", "--no-custom-instructions"],
+        "amp" => &["--settings-file", rules],
+        "qwen" => &["--approval-mode", "default", "--exclude-tools", "run_shell_command,read_file,read_many_files,write_file,edit,notebook_edit,glob,grep_search,list_directory,web_fetch,web_search,agent,task,skill,save_memory"],
+        "aider" => &["--chat-mode", "ask", "--no-suggest-shell-commands", "--no-detect-urls", "--no-git", "--no-auto-commits", "--no-check-update", "--no-show-model-warnings", "--no-pretty", "--no-stream", "--yes-always"],
+        _ => return None,
+    };
+    let mut l: Vec<String> = l.iter().map(|a| (*a).into()).collect();
+    if harness != "amp" && model != "default" && !model.starts_with('-') && re!(r"^[\w.:/@+#-]{1,160}$").is_match(model) { l.extend(["--model".into(), model.into()]); } // a name, never a flag
+    l.extend(match harness { "copilot" | "qwen" => Some("-p"), "amp" => Some("-x"), "aider" => Some("--message"), _ => None }.map(Into::into)); l.push(prompt.into());
+    Some(l)
+}
+fn reply(bin: &str, args: &[&str], at: &std::path::Path, env: &Env, secs: u64, kind: &str, told: impl FnOnce(i32)) -> Res<String> {
+    let o = run_told(bin, args, Some(at), Some(env), Duration::from_secs(secs), told);
+    if o.ok { Ok(said(&o.text(), kind)) } else if o.timed_out { Err("It took too long.".into()) } else { let t = said(&format!("{}\n{}", o.text(), o.err), ""); Err(t.lines().rev().map(str::trim).find(|l| !l.is_empty()).unwrap_or("The agent ended without an answer.").chars().take(300).collect()) }
 }
 /// The words in what an agent wrote.
 fn said(raw: &str, kind: &str) -> String {
@@ -389,6 +418,14 @@ mod tests {
         assert_eq!(title_of(&said(&"x".repeat(81), "")), None);
     }
     #[cfg(unix)]
+    #[test]
+    fn bare_questions() {
+        for h in ["cursor-agent", "copilot", "amp", "qwen", "aider"] {
+            let a = bare_args(h, "Page: hi", "x-1", "/r.json").unwrap(); assert_eq!(a.last().unwrap(), "Page: hi"); assert_eq!(a.iter().any(|a| a == "x-1"), h != "amp");
+            assert!(!bare_args(h, "p", "--yolo", "/r").unwrap().iter().any(|a| a == "--yolo"));
+        }
+        assert!(bare_args("claude", "p", "default", "").is_none());
+    }
     #[test]
     fn signing_in() {
         // A stand-in: prints the page, then takes or refuses the pasted code.

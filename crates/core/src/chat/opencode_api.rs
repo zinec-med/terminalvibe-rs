@@ -45,6 +45,7 @@ impl Client {
     pub fn create(&self) -> Res<String> { self.info(if self.v2 { self.api("POST", "/api/session", false, Some(json!({ "location": { "directory": self.cwd } })), None) } else { self.api("POST", "/session", true, None, None) }?) }
     pub fn get(&self, id: &str) -> Res<String> { self.info(self.api("GET", &self.at(id, ""), !self.v2, None, None)?) }
     pub fn fork(&self, id: &str) -> Res<String> { self.info(self.api("POST", &self.at(id, "/fork"), !self.v2, self.v2.then(|| json!({})), None)?) }
+    pub fn remove(&self, id: &str) { let _ = self.api("DELETE", &self.at(id, ""), !self.v2, None, Some(5)); }
     pub fn abort(&self, id: &str) { let _ = self.api("POST", &self.at(id, if self.v2 { "/interrupt" } else { "/abort" }), !self.v2, None, Some(30)); }
     /// In 2.x the model and agent belong to the session, not to a prompt.
     fn select(&self, id: &str, model: Option<(&str, &str)>, variant: Option<&str>, agent: Option<&str>) -> Res<()> {

@@ -1225,7 +1225,8 @@ async function actOnBrowserPage(doc, act = {}) {
           obs.observe(doc.documentElement || doc, { childList: true, subtree: true, attributes: true, attributeFilter: ['style', 'class', 'hidden', 'aria-hidden', 'disabled', 'aria-disabled', 'open'] });
         } catch {}
         let pollTicks = 0;
-        poll = setInterval(() => probe(++pollTicks % 5 === 0), 50);
+        const stops = win.__tvStops; // One more when the person stops the agent.
+        poll = setInterval(() => { if (win.__tvStops !== stops) finish({ found: false, acted: false, reason: 'Stopped', ...state() }); else probe(++pollTicks % 5 === 0); }, 50);
         timer = setTimeout(() => finish({ found: false, acted: false, reason: `Timed out after ${timeoutMs}ms waiting for target${gone ? ' to disappear' : ''}`, ...state() }), timeoutMs);
       });
     }

@@ -2,7 +2,7 @@
 //! open, gets the page pushed after every turn (first whole, then what changed) and answers in plain action lines, each of
 //! which runs while the next one is still being written. Used by delegate_task browser:true and by the browser's own
 //! command bar.
-use crate::chat::{spawn_group, Proc};
+use crate::chat::{self, spawn_group, Proc};
 use crate::transcript::{first, short as clip, text, truthy};
 use crate::util::*;
 use serde_json::{json, Map, Value};
@@ -10,7 +10,7 @@ use std::collections::{HashMap, VecDeque};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
 use std::sync::mpsc::{channel, Receiver, Sender};
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::{Arc, Condvar, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 const SYSTEM: &str = include_str!("../data/agents/pilot.txt");
@@ -154,31 +154,100 @@ fn human(it: &Act) -> String {
 // ── Claude Code as the brain: one headless process that stays up between turns and tasks ──
 enum Said { Text(String), End(Option<String>) }
 #[derive(Clone, Default)]
-pub struct How { pub bin: String, pub args: Vec<String>, pub env: Env, pub cwd: String, pub model: String, pub keep: bool }
+/// `harness`: "" is Claude Code. `effort`: "" is as little as it can, "default" the model's own.
+pub struct How { pub bin: String, pub args: Vec<String>, pub env: Env, pub cwd: String, pub model: String, pub keep: bool, pub harness: String, pub effort: String, pub tier: Value }
 type OnSession = Box<dyn Fn(&str) + Send + Sync>;
 pub struct Brain { how: How, on_session: Option<OnSession>, st: Mutex<Mind> }
 #[derive(Default)]
-struct Mind { proc: Option<Proc>, tx: Option<Sender<String>>, run: u64, used: f64, asked: bool, waiting: Option<Sender<Said>>, interrupted: bool }
+struct Mind { proc: Option<Proc>, other: Option<Arc<Other>>, pid: Option<i32>, sees: bool, tx: Option<Sender<String>>, run: u64, used: f64, asked: bool, waiting: Option<Sender<Said>>, interrupted: bool }
 /// It starts without the user's settings (hooks, plugins, instructions: slow, and none of it about the page), but another
 /// provider's address and key may be set there.
 fn settings_env(env: &Env) -> Env {
     let d = env.get("CLAUDE_CONFIG_DIR").filter(|d| !d.is_empty()).map(Into::into).unwrap_or_else(|| home().join(".claude"));
     crate::config::read_json(&d.join("settings.json")).and_then(|v| Some(v["env"].as_object()?.iter().filter_map(|(k, v)| Some((k.clone(), v.as_str().filter(|_| re!(r"^(ANTHROPIC_|CLAUDE_CODE_USE_|AWS_|CLOUD_ML_|HTTPS?_PROXY)").is_match(k))?.to_owned()))).collect())).unwrap_or_default()
 }
+/// An agent other than Claude Code, which takes a while to start.
+#[derive(Default)]
+struct Other { got: Mutex<Option<Res<chat::Shared>>>, bell: Condvar }
+impl Other { fn wait(&self) -> Res<chat::Shared> { self.bell.wait_while(self.got.lock().unwrap(), |g| g.is_none()).unwrap().clone().unwrap() } }
+/// What the others are told on top: they come with tools and manners of their own.
+const PLAIN: &str = "\n\nYou have no tools here, and need none: do not call any, do not read or write files. Your whole reply is action lines.";
+/// Agents that only answer one question at a time: they are shown everything again with each.
+fn single(h: &str) -> bool { matches!(h, "cursor-agent" | "copilot" | "amp" | "qwen" | "aider") }
 impl Brain {
-    pub fn new(mut how: How, on_session: Option<OnSession>) -> Arc<Brain> { if how.model.is_empty() { how.model = "sonnet".into(); } Arc::new(Brain { how, on_session, st: Default::default() }) }
-    pub fn pid(&self) -> Option<i32> { self.st.lock().unwrap().proc.as_ref().map(|p| p.pid) }
+    fn claude(&self) -> bool { matches!(&*self.how.harness, "" | "claude") }
+    pub fn forgets(&self) -> bool { single(&self.how.harness) }
+    /// Starts another agent, off this thread.
+    fn wake(self: &Arc<Self>, m: &mut Mind) {
+        if m.other.is_some() || self.forgets() { return; }
+        let o = Arc::new(Other::default());
+        (m.other, m.asked, m.used) = (Some(o.clone()), false, 0.0);
+        let (h, ear, over) = (self.how.clone(), Arc::downgrade(self), Arc::downgrade(self));
+        let mine = { let o = Arc::downgrade(&o); move |b: &Brain| { let m = b.st.lock().unwrap(); m.other.as_ref().is_some_and(|x| Arc::downgrade(x).ptr_eq(&o)) } };
+        let still = mine.clone();
+        let hears: chat::Ear = Arc::new(move |t| if let Some(b) = ear.upgrade().filter(|b| still(b)) { let mut m = b.st.lock().unwrap(); m.used += t.len() as f64 / 4.0; if let Some(w) = m.waiting.as_ref().filter(|_| !m.interrupted) { let _ = w.send(Said::Text(t.into())); } });
+        let ends: chat::Over = Arc::new(move |e| if let Some(b) = over.upgrade().filter(|b| mine(b)) { let mut m = b.st.lock().unwrap(); let e = e.filter(|_| !m.interrupted); if let Some(w) = m.waiting.take() { let _ = w.send(Said::End(e)); } });
+        let me = Arc::downgrade(self);
+        std::thread::spawn(move || {
+            let access = match &*h.harness { "zcode" => "plan", _ => "default" };
+            let r = chat::aside(&h.harness, &h.bin, &h.cwd, &json!({ "model": if h.model.is_empty() { "default" } else { &h.model }, "effort": if h.effort.is_empty() { "default" } else { &h.effort }, "access": access, "serviceTier": h.tier }), &format!("{SYSTEM}{PLAIN}"), hears, ends);
+            // Never the one lock inside the other: its words come under the session's.
+            let about = r.as_ref().ok().map(|s| (chat::aside_pid(s), chat::aside_sees(s)));
+            // Closed while it started?
+            let keep = me.upgrade().is_some_and(|b| { let mut m = b.st.lock().unwrap(); let mine = m.other.as_ref().is_some_and(|x| Arc::ptr_eq(x, &o)); if let (true, Some(x)) = (mine, about) { (m.pid, m.sees) = x; } if mine && r.is_err() { m.other = None; } mine });
+            if let (false, Ok(s)) = (keep, &r) { chat::aside_stop(s.clone()); }
+            *o.got.lock().unwrap() = Some(if keep { r } else { r.and(Err("Stopped".into())) });
+            o.bell.notify_all();
+        });
+    }
+    /// The same for the others: words and pictures apart, and what they are told first in front of it.
+    fn ask_other(self: &Arc<Self>, content: Value, tx: Sender<Said>) {
+        let (mut words, mut pictures) = (String::new(), vec![]);
+        match &content { Value::Array(l) => for b in l { if b["type"] == "image" { pictures.push(json!({ "mediaType": b["source"]["media_type"], "data": b["source"]["data"] })); } else { words += &text(&b["text"]); } }, c => words = text(c) }
+        let mut m = self.st.lock().unwrap();
+        self.wake(&mut m);
+        let (first, other) = (!m.asked, m.other.clone());
+        (m.asked, m.interrupted, m.waiting) = (true, false, Some(tx));
+        m.used += words.len() as f64 / 4.0;
+        m.run += 1;
+        let run = m.run;
+        drop(m);
+        let me = self.clone();
+        std::thread::spawn(move || {
+            // The word that ends this turn, unless something else has.
+            let end = |e: Option<String>| { let mut m = me.st.lock().unwrap(); if m.run != run { return; } let e = e.filter(|_| !m.interrupted); if let Some(w) = m.waiting.take() { let _ = w.send(Said::End(e)); } };
+            let Some(o) = other else {
+                if !pictures.is_empty() { words = format!("(You can't be shown pictures here: go by the text.)\n\n{words}"); }
+                let h = &me.how;
+                let told = |p: i32| { let mut m = me.st.lock().unwrap(); if m.run == run && !m.interrupted { m.pid = Some(p); } else { unsafe { crate::sys::libc::kill(p, crate::sys::libc::SIGTERM); } } };
+                let r = crate::agentcli::bare(&h.harness, &format!("{SYSTEM}{PLAIN}\n\n{words}"), &h.model, &h.env, std::path::Path::new(&h.cwd), told);
+                { let mut m = me.st.lock().unwrap(); if m.run != run { return; } m.pid = None; if let (Ok(t), Some(w), false) = (&r, &m.waiting, m.interrupted) { let _ = w.send(Said::Text(format!("{t}\n"))); } }
+                return end(r.err());
+            };
+            let s = match o.wait() { Ok(s) => s, Err(e) => return end(Some(e)) };
+            { let m = me.st.lock().unwrap(); if m.run != run || m.interrupted { drop(m); return end(None); } }
+            // Codex keeps its instructions apart.
+            if first && me.how.harness != "codex" { words = format!("{SYSTEM}{PLAIN}\n\n{words}"); }
+            if !pictures.is_empty() && !me.st.lock().unwrap().sees { pictures.clear(); words = format!("(This agent can't be shown pictures: go by the text.)\n\n{words}"); }
+            chat::aside_send(&s, words, &pictures);
+        });
+    }
+    pub fn new(mut how: How, on_session: Option<OnSession>) -> Arc<Brain> { if how.model.is_empty() && matches!(&*how.harness, "" | "claude") { how.model = "sonnet".into(); } Arc::new(Brain { how, on_session, st: Default::default() }) }
+    pub fn pid(&self) -> Option<i32> { let m = self.st.lock().unwrap(); m.proc.as_ref().map(|p| p.pid).or(m.pid) }
     pub fn warm(self: &Arc<Self>) -> Option<String> {
         let mut m = self.st.lock().unwrap();
         if m.proc.is_some() { return None; }
+        if !self.claude() { self.wake(&mut m); return None; }
         let h = &self.how;
         let mut args = h.args.clone();
         args.extend(["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages"].map(Into::into));
         if !h.keep { args.push("--no-session-persistence".into()); }
-        args.extend(["--strict-mcp-config", "--setting-sources", "", "--tools", "", "--model", &h.model, "--effort", "low", "--system-prompt", SYSTEM].map(Into::into));
+        args.extend(["--strict-mcp-config", "--setting-sources", "", "--tools", "", "--model", &h.model, "--system-prompt", SYSTEM].map(Into::into));
+        if h.effort != "default" { args.extend(["--effort".into(), if h.effort.is_empty() { "low".into() } else { h.effort.clone() }]); }
         let mut env = settings_env(&h.env);
         env.extend(h.env.clone());
-        env.extend([("CLAUDECODE".into(), String::new()), ("MAX_THINKING_TOKENS".into(), "0".into())]);
+        env.insert("CLAUDECODE".into(), String::new());
+        if matches!(&*h.effort, "" | "low") { env.insert("MAX_THINKING_TOKENS".into(), "0".into()); }
         m.run += 1;
         let (run, on, off) = (m.run, Arc::downgrade(self), Arc::downgrade(self));
         let line = move |l: &[u8]| if let (Some(b), Ok(e)) = (on.upgrade(), serde_json::from_slice::<Value>(l)) { b.event(run, &e); };
@@ -207,15 +276,27 @@ impl Brain {
     }
     fn ask(self: &Arc<Self>, content: Value) -> Receiver<Said> {
         let (tx, rx) = channel();
+        if !self.claude() { self.ask_other(content, tx); return rx; }
         if let Some(e) = self.warm() { let _ = tx.send(Said::End(Some(e))); return rx; }
         let mut m = self.st.lock().unwrap();
         (m.asked, m.interrupted, m.waiting) = (true, false, Some(tx));
         if let Some(t) = &m.tx { let _ = t.send(json!({ "type": "user", "message": { "role": "user", "content": content } }).to_string() + "\n"); }
         rx
     }
-    fn fresh(&self) -> bool { !self.st.lock().unwrap().asked }
-    pub fn interrupt(&self) {
+    fn fresh(&self) -> bool { self.forgets() || !self.st.lock().unwrap().asked }
+    pub fn interrupt(self: &Arc<Self>) {
         let mut m = self.st.lock().unwrap();
+        if !self.claude() {
+            if m.waiting.is_none() || m.interrupted { return; }
+            m.interrupted = true;
+            let (o, p, run, me) = (m.other.clone(), m.pid, m.run, self.clone());
+            drop(m);
+            if self.forgets() { if let Some(p) = p { unsafe { crate::sys::libc::kill(p, crate::sys::libc::SIGTERM); } } }
+            else if let Some(s) = o.and_then(|o| o.got.lock().unwrap().clone()).and_then(Result::ok) { chat::aside_interrupt(&s); }
+            // One that doesn't hear it is let go: the next question starts another.
+            std::thread::spawn(move || { std::thread::sleep(Duration::from_secs(3)); let stuck = { let m = me.st.lock().unwrap(); m.run == run && m.waiting.is_some() }; if stuck { me.close(); } });
+            return;
+        }
         if m.waiting.is_none() || m.proc.is_none() || m.interrupted { return; }
         m.interrupted = true;
         if let Some(t) = &m.tx { let _ = t.send(json!({ "type": "control_request", "request_id": format!("stop-{}", now_ms()), "request": { "subtype": "interrupt" } }).to_string() + "\n"); }
@@ -224,8 +305,13 @@ impl Brain {
         let mut m = self.st.lock().unwrap();
         if let Some(w) = m.waiting.take() { let _ = w.send(Said::End(Some("Stopped".into()))); }
         m.tx = None;
+        m.run += 1;
+        if let Some(p) = m.pid.take().filter(|_| self.forgets()) { unsafe { crate::sys::libc::kill(p, crate::sys::libc::SIGTERM); } }
         if let Some(p) = m.proc.take() { p.kill_group(); }
         m.asked = false; // the next one starts anew
+        let o = m.other.take();
+        drop(m);
+        if let Some(o) = o { if let Some(Ok(s)) = o.got.lock().unwrap().clone() { chat::aside_stop(s); } } // one that is starting sees that it is not wanted
     }
 }
 impl Drop for Brain { fn drop(&mut self) { self.close(); } }
@@ -237,7 +323,7 @@ pub struct Pilot { rpc: Rpc, pub brain: Arc<Brain>, pane: Value, tab: Value, on_
 #[derive(Default)]
 struct Mem { seen: Option<String>, url: Option<String>, scale: Option<f64>, in_place: bool, past: Vec<(String, String)> }
 #[derive(Default)]
-struct Turn { ran: u64, content: Value, failed: Option<String>, error: Option<String>, takeover: bool, done: Option<String>, ask: Option<String> }
+struct Turn { /** The lines it wrote. */ said: Vec<String>, /** Its words, when there was not one line to run among them. */ talk: Option<String>, ran: u64, content: Value, failed: Option<String>, error: Option<String>, takeover: bool, done: Option<String>, ask: Option<String> }
 #[derive(Default, Debug)]
 pub struct Outcome { pub ok: bool, pub report: String, pub turns: u64, pub steps: u64, pub ms: u64, pub stopped: bool, pub ask: bool, pub takeover: bool }
 impl Outcome {
@@ -293,9 +379,13 @@ impl Pilot {
         self.brain.warm(); // starts while the page is read
         let first = match url { Some(u) => self.open(json!({ "url": u })), None => { let mut r = read_opts(json!({})); r["browser"] = true.into(); self.call("read", r) } }.unwrap_or_else(|e| json!({ "accessible": false, "reason": e }));
         let fresh = self.brain.fresh();
+        let (mut goal, mut log): (String, Vec<String>) = (goal.into(), vec![]);
         let past: String = { let m = self.mem.lock().unwrap(); if fresh && !m.past.is_empty() { format!("Earlier in this session:\n{}\n\n", m.past.iter().map(|(g, r)| format!("- {} → {}", clip(g, 200), clip(r, 300))).collect::<Vec<_>>().join("\n")) } else { String::new() } };
         let mut content: Value = format!("{past}Goal: {goal}\n\n{}", self.show(&first, fresh)).into();
-        let mut failures = 0;
+        let mut failures = 0; let mut talked = false;
+        // One that forgets is told everything again: what it is to do, what it did, and the whole page.
+        let again = |goal: &str, log: &[String], page: &Value| -> Value { let t = format!("{past}Goal: {goal}\n\nYour lines so far, which have run:\n{}\n\n", log[log.len().saturating_sub(40)..].join("\n")); match page { Value::Array(l) => { let mut l = l.clone(); if let Some(b) = l.last_mut() { b["text"] = format!("{t}{}", text(&b["text"])).into(); } l.into() } p => format!("{t}{}", text(p)).into() } };
+        let forgets = self.brain.forgets();
         while o.turns < 40 {
             if self.stopped.load(SeqCst) { return stopped(o); }
             o.turns += 1;
@@ -303,12 +393,17 @@ impl Pilot {
             o.steps += t.ran;
             if self.stopped.load(SeqCst) { return stopped(o); }
             if let Some(e) = t.error { o.takeover = t.takeover; return end(o, false, e); }
-            if self.steered.swap(false, SeqCst) { content = format!("The person says: {}\n\n{}", std::mem::take(&mut *self.notes.lock().unwrap()).join("\n"), text(&t.content)).into(); continue; }
+            log.extend(t.said.iter().map(|l| clip(l, 300).to_string()));
+            if self.steered.swap(false, SeqCst) && forgets { goal += &format!("\nThe person adds, and it counts more: {}", std::mem::take(&mut *self.notes.lock().unwrap()).join("\n")); content = again(&goal, &log, &t.content); continue; }
+            if !forgets && self.steered.swap(false, SeqCst) { content = format!("The person says: {}\n\n{}", std::mem::take(&mut *self.notes.lock().unwrap()).join("\n"), text(&t.content)).into(); continue; }
             if let Some(a) = t.ask { o.ask = true; return end(o, true, a); }
             if let (Some(d), None) = (&t.done, &t.failed) { return end(o, true, d.clone()); }
+            // Told once that lines are wanted, it still only talks: then that is its answer.
+            if let Some(w) = &t.talk { if talked { return end(o, true, w.clone()); } }
+            talked = t.talk.is_some();
             failures = if t.failed.is_some() { failures + 1 } else { 0 };
             if failures >= 6 { return end(o, false, format!("It is stuck: {}", t.failed.unwrap())); }
-            content = t.content;
+            content = if forgets { again(&goal, &log, &t.content) } else { t.content };
         }
         end(o, false, "Not finished after 40 turns".into())
     }
@@ -342,11 +437,15 @@ impl Pilot {
         let mut q: VecDeque<Item> = VecDeque::new();
         let (mut buf, mut ended, mut last) = (String::new(), false, None::<String>); // last: an answer (done, ask) of several lines
         let (mut notes, mut pictures, mut dirty, mut snap): (Vec<String>, Vec<Value>, bool, Option<Value>) = (vec![], vec![], false, None);
+        // Others than Claude may talk between their lines: that is passed over, unless there is nothing else.
+        let (chatty, odd, said) = (!self.brain.claude(), std::cell::RefCell::new(None::<(String, String)>), std::cell::RefCell::new(vec![]));
         let mut hear = |s: Said, q: &mut VecDeque<Item>, last: &mut Option<String>, error: &mut Option<String>| -> bool {
             let mut take = |l: &str| {
                 if let Some(t) = last { t.push('\n'); t.push_str(l); return; }
                 let scale = self.mem.lock().unwrap().scale.unwrap_or(1.0);
                 let Some(act) = parse(l, scale) else { return };
+                if let Act::Bad(e) = &act { if chatty && (e.starts_with("unknown action") || e.starts_with("not an action")) { let mut o = odd.borrow_mut(); let o = o.get_or_insert_with(|| (e.clone(), String::new())); o.1 += l; o.1.push('\n'); return; } }
+                said.borrow_mut().push(l.trim().to_owned());
                 if let Act::Done(t) | Act::Ask(t) = &act { *last = Some(t.clone()); }
                 q.push_back(Item { act, line: l.trim().into(), again: false });
             };
@@ -378,12 +477,14 @@ impl Pilot {
         }
         if (o.error.is_some() || self.off()) && !ended { self.brain.interrupt(); }
         while !ended { ended = rx.recv().map_or(true, |s| hear(s, &mut q, &mut last, &mut o.error)); } // after a failure the rest was planned for a page that is not there
+        o.said = said.take();
         if o.error.is_some() || self.stopped.load(SeqCst) { return o; }
+        if let Some((e, talk)) = odd.take().filter(|_| o.said.is_empty() && o.failed.is_none() && !self.off()) { o.failed = Some(format!("{e}. Answer with action lines only")); o.talk = Some(talk.trim().to_owned()); }
         // Steps were sent while the model was still writing: see what became of them.
         let s = match snap.filter(|_| !dirty) { Some(s) => s, None => self.look(None).unwrap_or_else(|e| json!({ "accessible": false, "reason": e })) };
         let mut t: Vec<String> = o.failed.iter().map(|f| format!("FAILED {f}\nThe lines after it did not run.")).collect();
         t.extend(notes);
-        t.push(self.show(&s, false));
+        t.push(self.show(&s, self.brain.forgets()));
         o.content = t.into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join("\n\n").into();
         if !pictures.is_empty() { pictures.push(json!({ "type": "text", "text": o.content })); o.content = pictures.into(); }
         (self.on_event)(json!({ "type": "turn", "ran": o.ran, "failed": o.failed.as_deref().unwrap_or("") }));
@@ -492,24 +593,31 @@ impl Pilot {
 }
 
 // ── The command bar's pilots: one per page, kept warm between commands ──
-struct Bar { pilot: Arc<Pilot>, idle: Arc<AtomicU64> }
+struct Bar { pilot: Arc<Pilot>, idle: Arc<AtomicU64>, who: Value }
 static BARS: LazyLock<Mutex<HashMap<String, Bar>>> = LazyLock::new(Default::default);
 fn key(t: &Value) -> String { format!("{}/{}", text(&t["paneId"]), text(&t["tabId"])) }
-fn bar(at: &Value) -> Res<Arc<Pilot>> {
+/// `who`: { harness, model, effort, tier }, whose brain it is. None picked: Claude Code, or the first agent there is.
+fn bar(at: &Value, who: &Value) -> Res<Arc<Pilot>> {
     let mut all = BARS.lock().unwrap();
-    if !all.contains_key(&key(at)) {
-        let env = crate::providers::env_for("claude", crate::shells::terminal_env(&env()));
-        let bin = crate::providers::detect_one("claude", &env).ok_or("The browser companion needs Claude Code. Install it, or turn it on in Settings > Providers.")?;
+    let past = match all.get(&key(at)) { Some(b) if who.is_null() || b.who == *who || b.pilot.busy.load(SeqCst) => None, b => Some(b.map(|b| std::mem::take(&mut b.pilot.mem.lock().unwrap().past)).unwrap_or_default()) };
+    if let Some(past) = past {
+        let base = crate::shells::terminal_env(&env());
+        let bin = |h: &str| crate::providers::detect_one(if h == "antigravity" { "agy" } else { h }, &crate::providers::env_for(h, base.clone()));
+        let harness = who["harness"].as_str().filter(|h| !h.is_empty()).map(str::to_owned).or_else(|| ["claude", "codex", "opencode", "antigravity", "zcode", "cursor-agent", "copilot", "qwen", "amp", "aider"].into_iter().find(|h| bin(h).is_some()).map(Into::into)).ok_or("This needs an agent. Install one, or turn one on in Settings > Providers.")?;
+        let own = truthy(&crate::providers::load()[&harness]["source"]); // one that is started its own way
+        let file = if own { String::new() } else { bin(&harness).ok_or("This agent isn't installed, or is turned off in Settings > Providers.")? };
         let cwd = show(&config_dir().join("scratch/browser-task"));
         let _ = std::fs::create_dir_all(&cwd);
-        let mut env = env;
+        let mut env = if single(&harness) { base.clone() } else { crate::providers::env_for(&harness, base.clone()) };
         env.insert("PWD".into(), cwd.clone());
-        let brain = Brain::new(How { bin, args: crate::providers::args_for("claude"), env, cwd, ..Default::default() }, None);
+        let s = |k: &str| who[k].as_str().unwrap_or("").to_owned();
+        let brain = Brain::new(How { bin: file, args: crate::providers::args_for(&harness), env, cwd, model: s("model"), effort: s("effort"), tier: who["tier"].clone(), harness: harness.clone(), ..Default::default() }, None);
         // `as`: whose logo rides with the cursor.
-        let rpc: Rpc = Arc::new(|m, mut p| { p["as"] = "claude".into(); crate::control::dispatch(json!({ "method": m, "params": p })) });
+        let rpc: Rpc = Arc::new(move |m, mut p| { p["as"] = harness.clone().into(); crate::control::dispatch(json!({ "method": m, "params": p })) });
         let to = at.clone();
         let p = Pilot::new(rpc, brain, at["paneId"].clone(), at["tabId"].clone(), Box::new(move |e| crate::host::emit_all("browser:pilot-event", &json!([to, e]))));
-        all.insert(key(at), Bar { pilot: Arc::new(p), idle: Default::default() });
+        p.mem.lock().unwrap().past = past;
+        if let Some(b) = all.insert(key(at), Bar { pilot: Arc::new(p), idle: Default::default(), who: who.clone() }) { b.pilot.brain.close(); }
     }
     let b = &all[&key(at)];
     // After five idle minutes its memory is given back; the page's state stays known.
@@ -522,19 +630,20 @@ pub fn command(op: &str, target: &Value, said: &str) -> Res<Value> {
     if !target["paneId"].is_string() { return Err("No page".into()); }
     let mut at = json!({ "paneId": target["paneId"] });
     if target["tabId"].is_string() { at["tabId"] = target["tabId"].clone(); }
+    let who = &target["agent"];
     let known = || BARS.lock().unwrap().get(&key(&at)).map(|b| b.pilot.clone());
     let run = || -> Res<Value> {
         match op {
             "say" => {
-                let (p, t) = (bar(&at)?, said.chars().take(8000).collect::<String>());
+                let (p, t) = (bar(&at, who)?, said.chars().take(8000).collect::<String>());
                 if p.busy.load(SeqCst) { p.steer(&t); return Ok(json!({ "steered": true })); }
                 let r = p.run(&t, None)?;
                 p.remember(&t, &r.report);
                 if p.brain.st.lock().unwrap().used > 60000.0 { p.brain.close(); } // a long session gets slow: start over, with what was said
-                if known().is_some() { p.brain.warm(); let _ = bar(&at); }
+                if known().is_some() { p.brain.warm(); let _ = bar(&at, &Value::Null); }
                 return Ok(r.json());
             }
-            "warm" => { bar(&at)?.brain.warm(); }
+            "warm" => { bar(&at, who)?.brain.warm(); }
             "stop" => if let Some(p) = known().filter(|p| p.busy.load(SeqCst)) { p.stop(); },
             "close" => { let b = BARS.lock().unwrap().remove(&key(&at)); if let Some(b) = b { if b.pilot.busy.load(SeqCst) { b.pilot.stop(); } b.pilot.brain.close(); } }
             _ => {}

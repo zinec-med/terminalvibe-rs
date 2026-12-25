@@ -114,7 +114,7 @@ impl App {
     fn shelf_named(&mut self, keep: bool) { let Some((id, f)) = self.shelf.name.take() else { return }; self.shelf.typing = 0; self.all = true; let t: String = f.text.trim().chars().take(80).collect(); if keep && !t.is_empty() { self.thread_set(&id, |c| c["title"] = json!(t)); self.chat_label(&id); } }
     /// Change what is kept of a chat, open or closed.
     pub fn thread_set(&mut self, id: &str, f: impl FnOnce(&mut Value)) { if let Some(t) = self.closed.iter_mut().find(|t| t["id"] == id) { if !t["chat"].is_object() { t["chat"] = json!({}); } f(&mut t["chat"]); self.touch(); } else { self.chat_set(id, f); } self.all = true; }
-    pub fn thread_id(&self, key: &str) -> Option<String> { every(self).find(|e| e.0 == key || e.2["storeId"] == key).map(|e| e.0.to_owned()) }
+    pub fn thread_id(&self, key: &str) -> Option<String> { if key == crate::picker::PAGES { return Some(key.into()); } every(self).find(|e| e.0 == key || e.2["storeId"] == key).map(|e| e.0.to_owned()) }
     /// The side chats of a thread, the first one first: what they are known by, and their names.
     pub fn sides_of(&self, key: &str, busy: &dyn Fn(&str) -> bool) -> Vec<(String, String)> { let mut l: Vec<(i64, String, String)> = every(self).filter(|e| e.2["side"]["parentId"] == key && (said(e.2) || busy(e.0))).map(|e| (e.2["createdAt"].as_i64().unwrap_or(0), e.0.to_owned(), e.2["title"].as_str().filter(|t| !t.is_empty()).unwrap_or(e.1).to_owned())).collect(); l.sort_by_key(|x| x.0); l.into_iter().map(|x| (x.1, x.2)).collect() }
     /// Where it works, open or not.

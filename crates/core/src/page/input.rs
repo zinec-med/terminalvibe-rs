@@ -69,7 +69,7 @@ impl Page {
     }
     fn check(&self) -> Res<()> { if self.gone() { Err("Browser page was closed during input".into()) } else if self.aborted.load(SeqCst) > self.hands.lock().unwrap().started { Err(STOPPED.into()) } else { Ok(()) } }
     /// Stop now: let go of everything; what is running sees it before its next step.
-    pub(super) fn abort(&self) { self.aborted.store(now_ms(), SeqCst); self.release(); }
+    pub(super) fn abort(&self) { self.aborted.store(now_ms(), SeqCst); let _ = self.start(&Frame::default(), "void(window.__tvStops=(window.__tvStops||0)+1)", true); self.release(); }
     pub(super) fn aborted_since(&self, t: u64) -> bool { self.aborted.load(SeqCst) > t }
 
     // ── Single events ──

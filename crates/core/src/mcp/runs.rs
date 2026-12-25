@@ -317,7 +317,7 @@ pub fn delegate(a: &Value, request: &Value) -> Res<Arc<Run>> {
         run.set(json!({ "model": model }));
         let mut env = env.clone();
         env.insert("PWD".into(), cwd.clone());
-        let (me, how) = (run.clone(), How { bin: file.clone(), args: first.clone(), env, cwd: cwd.clone(), model, keep: true });
+        let (me, how) = (run.clone(), How { bin: file.clone(), args: first.clone(), env, cwd: cwd.clone(), model, keep: true, ..Default::default() });
         let on = Arc::downgrade(&run);
         let brain = Brain::new(how, Some(Box::new(move |s| if let Some(r) = on.upgrade() { if r.get("sessionId") != *s { r.set(json!({ "sessionId": s })); r.save(); } })));
         let (on, steps) = (Arc::downgrade(&run), Arc::new(AtomicU64::new(0)));
