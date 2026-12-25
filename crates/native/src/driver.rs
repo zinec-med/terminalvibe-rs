@@ -115,11 +115,20 @@ fn ready(dir: &Path) {
     }
     for n in ["Sessions", "Sessions_Encrypted"] { let _ = std::fs::remove_dir_all(dir.join("Default").join(n)); }
 }
+/// What it takes to have this browser draw in its window (see `drawn`), as found out before: for this version of it.
+pub fn draws(exe: &Path) -> u32 { let t = std::fs::read_to_string(profile(exe).with_extension("draws")).unwrap_or_default(); t.split_once(' ').filter(|t| t.0 == build(exe)).and_then(|t| t.1.trim().parse().ok()).unwrap_or(0) }
+pub fn drew(exe: &Path, way: u32) { let f = profile(exe).with_extension("draws"); if way == 0 { let _ = std::fs::remove_file(f); } else { let _ = std::fs::write(f, format!("{} {way}", build(exe))); } }
+/// Another one is there after each update.
+fn build(exe: &Path) -> String { std::fs::metadata(real(exe)).ok().map_or(String::new(), |m| format!("{}-{}", m.len(), m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |t| t.as_secs()))) }
+/// What it keeps only to draw and load faster: it makes that anew. (Damaged, it leaves pages blank: https://github.com/brave/brave-browser/issues/62762)
+fn undraw(dir: &Path) {
+    for n in ["Cache", "Code Cache", "GPUCache", "DawnGraphiteCache", "DawnWebGPUCache"] { let _ = std::fs::remove_dir_all(dir.join("Default").join(n)); } for n in ["GPUPersistentCache", "GraphiteDawnCache", "GrShaderCache", "ShaderCache"] { let _ = std::fs::remove_dir_all(dir.join(n)); }
+}
 /// Start it. `k`: the window's scale.
 /// `own`: its windows are to be in ours. `stage`: how often it has stopped before it said anything. The second time it gets only what it can't do without, from the third on an empty profile too.
-pub fn start(exe: &Path, k: f32, turn: u32, own_windows: bool, stage: u32) -> std::io::Result<(Child, Box<dyn Write + Send>)> {
+pub fn start(exe: &Path, k: f32, turn: u32, own_windows: bool, stage: u32, way: u32) -> std::io::Result<(Child, Box<dyn Write + Send>)> {
     let (theirs, to) = std::io::pipe()?; let (mut from, out) = std::io::pipe()?;
-    let mut c = tv_core::sys::command(real(exe)); let (dir, fresh) = anew(&profile(exe), stage); let (dir, lock) = own(dir)?; ready(&dir); WORDS.lock().unwrap().clear();
+    let mut c = tv_core::sys::command(real(exe)); let (dir, fresh) = anew(&profile(exe), stage); let (dir, lock) = own(dir)?; ready(&dir); if way == crate::drawn::FRESH { undraw(&dir); } WORDS.lock().unwrap().clear();
     #[cfg(unix)] unsafe {
         use std::os::{fd::AsRawFd, unix::process::CommandExt}; let (a, b) = (theirs.as_raw_fd(), out.as_raw_fd());
         c.pre_exec(move || { let (a, b) = (libc::fcntl(a, libc::F_DUPFD_CLOEXEC, 10), libc::fcntl(b, libc::F_DUPFD_CLOEXEC, 10)); if a < 0 || b < 0 || libc::dup2(a, 3) < 0 || libc::dup2(b, 4) < 0 { return Err(std::io::Error::last_os_error()); } Ok(()) });
@@ -133,6 +142,7 @@ pub fn start(exe: &Path, k: f32, turn: u32, own_windows: bool, stage: u32) -> st
     c.args(["--remote-debugging-pipe", "--no-first-run", "--no-default-browser-check", "--no-startup-window", "--disable-backgrounding-occluded-windows", "--hide-crash-restore-bubble"]);
     // On Windows some start themselves once more, and lose the line to us: as somebody else when this program is run by an administrator, or (Edge) to be rid of a compatibility mode.
     if cfg!(windows) { c.args(["--do-not-de-elevate", "--edge-skip-compat-layer-relaunch"]); }
+    if way == crate::drawn::PLAIN { c.arg("--disable-direct-composition"); }
     if stage > 0 { c.arg("--disable-features=BackForwardCache,CalculateNativeWinOcclusion,Translate"); }
     else {
         c.args(["--disable-component-update", "--disable-background-networking", "--disable-sync", "--disable-domain-reliability", "--no-pings", "--disable-extensions", "--disable-features=BackForwardCache,SpareRendererForSitePerProcess,AutofillServerCommunication,AimServerEligibilityEnabled,AimServerRequestOnStartupEnabled,AimEnabled,NetworkTimeServiceQuerying,PreconnectToSearch,OptimizationHints,MediaRouter,Translate,CalculateNativeWinOcclusion,PreloadTopChromeWebUI,InitialWebUI,WebUIReloadButton,WebUIOmniboxPopup",
@@ -343,6 +353,11 @@ impl Driver {
             d.ask("", "Browser.setWindowBounds", json!({ "windowId": n, "bounds": { "windowState": "fullscreen" } }), move |d, _| { let Some((w, h, direct)) = d.pages.get(&id).map(|p| (p.w, p.h, p.direct)) else { return }; if let Some(c) = &d.catcher { c.full(win, w, h); } d.say(&id, json!({ "is": "ready", "win": if direct { json!(win) } else { Value::Null } })); if !direct { d.cast(&id); } });
         });
     }
+    /// Its window shows nothing: out of the full screen and into it again, as if it had just come.
+    fn nudge(&mut self, id: &str) {
+        let (Some(n), Some(win)) = (self.taken.iter().find(|t| t.1 == id).map(|t| *t.0), self.pages.get(id).and_then(|p| p.win)) else { return }; let id = id.to_owned();
+        let to = move |s: &str| json!({ "windowId": n, "bounds": { "windowState": s } }); self.ask("", "Browser.setWindowBounds", to("normal"), move |d, _| d.ask("", "Browser.setWindowBounds", to("fullscreen"), move |d, _| if let (Some(c), Some((w, h))) = (&d.catcher, d.pages.get(&id).map(|p| (p.w, p.h))) { c.size(win, w - 1, h); c.full(win, w, h); }));
+    }
     /// What every page, and every frame that has a process of its own, is told at first.
     fn settle(&mut self, l: &str) {
         self.go(l, "Page.enable", json!({})); self.go(l, "Runtime.enable", json!({})); self.go(l, "Media.enable", json!({})); self.go(l, "Runtime.addBinding", json!({ "name": "__tv", "executionContextName": "terminalvibe" }));
@@ -440,7 +455,7 @@ impl Driver {
         if what == "press" && p.popup && !std::mem::replace(&mut p.here, true) { self.focus(&id); } let Some(p) = self.pages.get_mut(&id) else { return };
         let (r, zoom) = (p.k / self.k, p.zoom.max(0.01)); let (x, y) = (n("x") * r as f64, n("y") * r as f64); let m = v["m"].as_i64().unwrap_or(0); let mods = held(m);
         match &*what {
-            "size" => self.size(&id), "mute" => self.hush(&id, v["on"] == true), "focus" => self.focus(&id), "zoom" => self.zoomed(&id), "go" => self.open(&id, st(&v, "url")), "show" => { if p.shown && !self.own { self.go(&l, "Page.bringToFront", json!({})); } self.cast(&id); }
+            "size" => self.size(&id), "mute" => self.hush(&id, v["on"] == true), "nudge" => self.nudge(&id), "focus" => self.focus(&id), "zoom" => self.zoomed(&id), "go" => self.open(&id, st(&v, "url")), "show" => { if p.shown && !self.own { self.go(&l, "Page.bringToFront", json!({})); } self.cast(&id); }
             "close" => { p.closing = true; let (t, of, tools) = (p.frame.clone(), p.of.clone(), p.tools.take()); if let Some((_, page)) = tools { self.order(json!({ "do": "close", "page": page })); } if let Some(of) = of { if let Some((l, _)) = self.pages.get_mut(&of).and_then(|p| p.tools.take()) { self.lines.remove(&l); self.go("", "Target.detachFromTarget", json!({ "sessionId": l })); } } self.go("", "Target.closeTarget", json!({ "targetId": t })); }
             "back" | "forward" => if let Some(e) = if what == "back" { p.back } else { p.forward } { self.go(&l, "Page.navigateToHistoryEntry", json!({ "entryId": e })); },
             "reload" => self.go(&l, "Page.reload", json!({})), "fresh" => self.go(&l, "Page.reload", json!({ "ignoreCache": true })), "stop" => self.go(&l, "Page.stopLoading", json!({})), "unfill" => self.go(&l, "Runtime.evaluate", json!({ "expression": "document.fullscreenElement && document.exitFullscreen()" })),
