@@ -34,12 +34,12 @@ fn length(s: u64) -> String { match s { 0 => String::new(), s if s < 60 => forma
 
 /// The desktop's message. A click on it leads to the tab. Where there is none, it is said in the window.
 #[cfg(target_os = "macos")]
-fn show(tab: String, title: String, body: String) {
+pub fn show(tab: String, title: String, body: String) {
     // Through the system's script runner, which can't say that it was clicked: the tab's own mark shows where it was.
     std::thread::spawn(move || { let ok = std::process::Command::new("/usr/bin/osascript").args(["-e", "on run a", "-e", "display notification (item 2 of a) with title (item 1 of a)", "-e", "end run", "--", &title, &body]).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status().is_ok_and(|s| s.success()); if !ok { tell(Ev::Said(tab, title, body)); } });
 }
 #[cfg(target_os = "linux")]
-fn show(tab: String, title: String, body: String) {
+pub fn show(tab: String, title: String, body: String) {
     std::thread::spawn(move || {
         let safe = body.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
         // An older notify-send knows no actions; without a server both fail.
@@ -52,7 +52,7 @@ fn show(tab: String, title: String, body: String) {
 }
 /// Windows: an icon in the tray for as long as its message is up.
 #[cfg(windows)]
-fn show(tab: String, title: String, body: String) {
+pub fn show(tab: String, title: String, body: String) {
     use std::cell::RefCell;
     use windows_sys::Win32::{Foundation::*, System::LibraryLoader::GetModuleHandleW, UI::{Shell::*, WindowsAndMessaging::*}};
     thread_local! { static TAB: RefCell<String> = RefCell::default(); }
@@ -83,12 +83,15 @@ impl App {
         let (id, agent) = (v["id"].as_str().unwrap_or(""), v["kind"] == "agent"); let since = if agent { self.working.remove(id) } else { None }; if agent { let i = id.to_owned(); self.agent_rests(&i); }
         let Some((title, ws)) = self.model.of_tab(id).and_then(|w| Some((w.tab(id)?.label().to_owned(), w.label().to_owned()))) else { return };
         if !self.seen(id) && agent && v["completed"] == true && self.is_chat(id) { self.chat_set(id, |c| { c["unseenCompletion"] = serde_json::json!(true); c.as_object_mut().map(|c| c.remove("unseenError")); }); self.all = true; }
-        if self.seen(id) || !crate::settings::value(self, "notifyOnCommandFinish").as_bool().unwrap_or(true) { return; }
+        let seen = self.seen(id); if !seen && !self.is_chat(id) { self.call(id, None); }
+        if seen || !crate::settings::value(self, "notifyOnCommandFinish").as_bool().unwrap_or(true) { return; }
         if crate::settings::value(self, "notificationSound") != false { play(Sound::Done); }
         let name = v["name"].as_str().filter(|n| !n.is_empty()); let low = name.unwrap_or("").to_lowercase(); let full = |n: &str| crate::agents::all(&Value::Null).into_iter().find(|g| g.id == n || g.bin == n).map(|g| g.name);
         let who = if agent { full(&low).or_else(|| ["claude", "codex"].into_iter().find(|a| low.starts_with(a)).and_then(full)).or(name.map(str::to_owned)).unwrap_or("The agent".into()) } else { name.unwrap_or("Command").to_owned() };
         let done = v["completed"].as_bool().unwrap_or(agent); let what = if agent && !done { "stopped" } else { "finished" };
-        show(id.into(), title, format!("{who} {what}{} · {ws}", length(since.map_or(0, |s: Instant| s.elapsed().as_secs()))));
+        // The shell may have said how it went.
+        let (code, took) = if agent { (0, 0) } else { crate::term::get(id).map_or((0, 0), |v| v.screen.lock().ran) }; let what = if code != 0 { format!("failed with code {code}") } else { what.into() };
+        show(id.into(), title, format!("{who} {what}{} · {ws}", length(since.map_or(took.max(0) as u64 / 1000, |s: Instant| s.elapsed().as_secs()))));
     }
     /// To a tab, wherever it is, with the window in front.
     pub fn go_to(&mut self, id: &str) {

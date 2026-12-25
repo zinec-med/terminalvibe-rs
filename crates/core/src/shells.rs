@@ -251,11 +251,12 @@ pub fn terminal_env(base: &Env) -> Env {
 // Windows can't be asked for PowerShell's folder: it tells it after each prompt. Given as an argument, because script files
 // can be forbidden; profiles still load, and the user's prompt runs first so that it sees $?.
 #[cfg(windows)]
-const POWERSHELL: &str = "$__tvPrompt=$function:prompt;function global:prompt{$p=& $__tvPrompt;[Console]::Write([char]27+']7;file:///'+[uri]::EscapeDataString((Get-Location -PSProvider FileSystem).ProviderPath)+[char]7+[char]27+']133;A'+[char]7);$p}";
+const POWERSHELL: &str = "$__tvPrompt=$function:prompt;$global:__tvLast=0;function global:prompt{$ok=$?;$n=$global:LASTEXITCODE;$h=(Get-History -Count 1).Id;$d='';if($h -and $h -ne $global:__tvLast){$global:__tvLast=$h;$c=0;if(!$ok){$c=1;if($n){$c=$n}};$d=[char]27+']133;D;'+$c+[char]7};if(!$ok){Write-Error '' -ErrorAction Ignore};$p=& $__tvPrompt;[Console]::Write($d+[char]27+']7;file:///'+[uri]::EscapeDataString((Get-Location -PSProvider FileSystem).ProviderPath)+[char]7+[char]27+']133;A'+[char]7);$global:LASTEXITCODE=$n;$p}";
 // WSL's shells tell a Windows path, so that a new tab of any shell can start there.
 #[cfg(windows)]
-const WSL_CWD: &str = r##"  local dir
-  dir="$(wslpath -w "$PWD" 2>/dev/null)" && printf "\e]7;file:///%s\a" "${dir//\%/%25}"
+const WSL_DIR: &str = "  local dir\n  dir=\"$(wslpath -w \"$PWD\" 2>/dev/null)\"\n";
+#[cfg(windows)]
+const WSL_TELL: &str = r##"  [ -z "$dir" ] || printf "\e]7;file:///%s\a" "${dir//\%/%25}"
 "##;
 #[cfg(windows)]
 const WSL_LOGIN: &str = "[ ! -r /etc/profile ] || source /etc/profile\nif [ -r ~/.bash_profile ]; then source ~/.bash_profile; elif [ -r ~/.bash_login ]; then source ~/.bash_login; elif [ -r ~/.profile ]; then source ~/.profile; fi\n";
@@ -268,15 +269,21 @@ fn windows_files(kind: &str) -> Vec<(&'static str, String)> {
     let cut = |t: &str, from: &str, to: &str, new: &str| { let i = t.find(from).unwrap(); let j = i + t[i..].find(to).unwrap(); format!("{}{new}{}", &t[..i], &t[j..]) };
     let report = "  printf \"\\e]133;A";
     if kind == "bash" { return vec![("bashrc", format!("source /etc/profile\n{}", BASHRC.replacen("dir=\"$PWD\"", "dir=\"/$(pwd -W)\"", 1)))]; }
-    let rc = cut(&cut(BASHRC, "# Inter", "__terminal", WSL_LOGIN), "  local", report, WSL_CWD);
-    vec![("bashrc", rc), (".zshenv", format!("unset ZDOTDIR\n{ZSHENV}export ZDOTDIR=\"$TV_WSL_DIR\"\n")), (".zprofile", ZPROFILE.into()), (".zshrc", cut(ZSHRC, "  printf", report, WSL_CWD))]
+    let rc = cut(&cut(&cut(BASHRC, "# Inter", "__terminal", WSL_LOGIN), "  local dir", "  [ -z", WSL_DIR), "  printf \"\\e]7", report, WSL_TELL);
+    vec![("bashrc", rc), (".zshenv", format!("unset ZDOTDIR\n{ZSHENV}export ZDOTDIR=\"$TV_WSL_DIR\"\n")), (".zprofile", ZPROFILE.into()), (".zshrc", cut(ZSHRC, "  printf \"\\e]7", report, &format!("{WSL_DIR}{WSL_TELL}")))]
 }
 const BASHRC: &str = r##"# Interactive tabs load bashrc once; login profiles may source it again.
 [ ! -r ~/.bashrc ] || source ~/.bashrc
+# What a command ended with. PS0 is only used for a line that has one.
+PS0="${PS0-}"'${PWD:$((__terminal_vibe_ran=1)):0}'
 __terminal_vibe_cwd() {
+  local code=$?
   local dir="$PWD"
+  [ -z "${__terminal_vibe_ran-}" ] || printf "\e]133;D;%s\a" "$code"
+  __terminal_vibe_ran=
   printf "\e]7;file://%s%s\a" "${HOSTNAME:-localhost}" "${dir// /%20}"
   printf "\e]133;A\a"
+  return "$code"
 }
 if [[ $(declare -p PROMPT_COMMAND 2>/dev/null) == "declare -a "* ]]; then
   PROMPT_COMMAND=(__terminal_vibe_cwd "${PROMPT_COMMAND[@]}")
@@ -300,11 +307,16 @@ fi
 [[ $functions[compinit] != *__terminal_vibe_zdotdir* ]] || { unfunction compinit; autoload -Uz compinit }
 unset __terminal_vibe_zdotdir_set __terminal_vibe_zdotdir
 [[ ! -r ${ZDOTDIR:-$HOME}/.zshrc ]] || source "${ZDOTDIR:-$HOME}/.zshrc"
+__terminal_vibe_ran() { typeset -g __terminal_vibe_ran=1 }
 __terminal_vibe_cwd() {
+  local code=$?
+  [[ -z ${__terminal_vibe_ran-} ]] || printf "\e]133;D;%s\a" $code
+  __terminal_vibe_ran=
   printf "\e]7;file://${HOST:-localhost}${PWD}\a"
   printf "\e]133;A\a"
 }
-precmd_functions+=(__terminal_vibe_cwd)
+precmd_functions=(__terminal_vibe_cwd $precmd_functions)
+preexec_functions+=(__terminal_vibe_ran)
 "##;
 
 #[derive(Default)]

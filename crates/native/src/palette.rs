@@ -11,13 +11,13 @@ use std::time::{Duration, Instant};
 use winit::event::KeyEvent;
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 
-#[derive(Clone, Copy, PartialEq)] pub enum Mode { Tabs, Threads, Commands, Snippets, History, Projects }
+#[derive(Clone, Copy, PartialEq)] pub enum Mode { Tabs, Threads, Commands, Snippets, History, Projects, Clips }
 use Mode::*;
 const MODES: [(Mode, &str, &str); 5] = [(Tabs, "Tabs", "Search tabs…"), (Threads, "Threads", "Search inside all threads…"), (Commands, "Commands", "Type a command…"), (Snippets, "Snippets", "Search snippets… (Ctrl+Enter runs)"), (History, "History", "Search browser history…")];
 const BACK: u32 = 2; const MODE: u32 = 10; const FIND: u32 = 1; const ROW: u32 = 100; // a row has two: itself, and its bin
 
 #[derive(Clone)]
-enum Run { Key(&'static str), Settings, NewWs, Mode(Mode), Tab(String, String), Ws(String), Snippet(usize), NewSnippet, Page(String), Forget, Thread(String), In(Option<String>), Folder, NewProject(String) }
+enum Run { Key(&'static str), Settings, NewWs, Mode(Mode), Tab(String, String), Ws(String), Snippet(usize), NewSnippet, Page(String), Forget, Thread(String), In(Option<String>), Folder, NewProject(String), Clip(usize) }
 struct Row { sub: String, was: (String, String), cwd: Option<String>, label: String, meta: String, code: bool, icon: &'static str, search: String, run: Run, del: Option<usize>, last: bool }
 impl Row {
     fn new(label: impl Into<String>, icon: &'static str, run: Run) -> Row { let label = label.into(); Row { sub: String::new(), was: Default::default(), cwd: None, search: label.clone(), label, meta: String::new(), code: false, icon, run, del: None, last: false } }
@@ -52,6 +52,7 @@ impl Palette {
                 let d = a.model.now().and_then(|w| w.raw.get("cwd").and_then(Value::as_str)).unwrap_or("").trim_end_matches(['/', '\\']).to_owned(); let up = d.rfind(['/', '\\']).map_or(String::new(), |i| d[..i].to_owned());
                 l.push(Row { last: true, sub: "Start a new Git repository from a name".into(), ..Row::new("New project", "folder-git", Run::NewProject(up)) }); l
             }
+            Clips => crate::marks::clips().into_iter().enumerate().map(|(i, t)| { let one = t.split_whitespace().collect::<Vec<_>>().join(" "); let n = t.trim_end().lines().count(); Row { del: Some(i), search: one.chars().take(4000).collect(), ..Row::new(one.chars().take(200).collect::<String>(), "clipboard-text", Run::Clip(i)).meta(if n > 1 { format!("{n} lines") } else { String::new() }, false) } }).collect(),
             Commands => {
                 let k = |l: &str, key: &'static str, i| Row::new(l, i, Run::Key(key)).meta(a.key_label(key), true);
                 let streamer = format!("Streamer mode: {}", if a.set["streamer"]["enabled"] == true { "Turn off" } else { "Turn on" });
@@ -59,7 +60,7 @@ impl Palette {
                     k("Go to tab…", "tabSearch", "browsers"), Row::new("Search all threads…", "chats-circle", Run::Mode(Threads)), k("Snippets…", "snippets", "lightning"), Row::new("Browser history…", "clock-counter-clockwise", Run::Mode(History)), k("Next tab", "nextTab", "arrow-right"), k("Move tab right", "moveTabRight", "arrow-line-right"),
                     k("Move tab left", "moveTabLeft", "arrow-left"), k("Previous tab", "prevTab", "arrow-left"), k("Next workspace", "nextWorkspace", "caret-double-down"), k("Previous workspace", "prevWorkspace", "caret-double-up"), k("Maximize / restore tab", "maximizeTab", "arrows-out"), k("Toggle sidebar", "toggleSidebar", "sidebar-simple"),
                     k("Switch profile…", "profiles", "user-switch"), Row::new("New workspace", "folder-plus", Run::NewWs), k(&streamer, "streamerMode", "eye-slash"), Row::new("Open settings", "gear", Run::Settings)];
-                for (key, icon) in [("reopenTab", "arrow-counter-clockwise"), ("typeAll", "keyboard"), ("paneNumbers", "list-ordered"), ("nextLayout", "layout-grid"), ("spreadPanes", "equal"), ("layoutColumns", "columns"), ("layoutRows", "rows"), ("layoutMainLeft", "sidebar-simple"), ("layoutMainTop", "square-split-vertical"), ("layoutTiled", "squares-four"), ("swapNext", "arrow-left-right"), ("swapPrev", "arrow-left-right"), ("rotatePanes", "arrows-clockwise"), ("lastPane", "arrow-u-up-left"), ("lastTab", "arrow-u-up-left"), ("growLeft", "arrow-left-to-line"), ("growRight", "arrow-right-to-line"), ("growUp", "arrow-up-to-line"), ("growDown", "arrow-down-to-line")] { if let Some(s) = crate::SHORTCUTS.iter().find(|s| s.0 == key) { l.push(k(s.2, key, icon)); } }
+                for (key, icon) in [("reopenTab", "arrow-counter-clockwise"), ("typeAll", "keyboard"), ("paneNumbers", "list-ordered"), ("nextLayout", "layout-grid"), ("spreadPanes", "equal"), ("layoutColumns", "columns"), ("layoutRows", "rows"), ("layoutMainLeft", "sidebar-simple"), ("layoutMainTop", "square-split-vertical"), ("layoutTiled", "squares-four"), ("swapNext", "arrow-left-right"), ("swapPrev", "arrow-left-right"), ("rotatePanes", "arrows-clockwise"), ("prevPrompt", "arrow-up"), ("nextPrompt", "arrow-down-to-line"), ("copyOutput", "copy"), ("copyMode", "text-aa"), ("pasteHistory", "clipboard-text"), ("restartTerminal", "arrow-clockwise"), ("saveOutput", "download-simple"), ("logOutput", "file-text"), ("watchTalk", "bell"), ("watchHush", "bell"), ("nextAlert", "bell"), ("lastPane", "arrow-u-up-left"), ("lastTab", "arrow-u-up-left"), ("growLeft", "arrow-left-to-line"), ("growRight", "arrow-right-to-line"), ("growUp", "arrow-up-to-line"), ("growDown", "arrow-down-to-line")] { if let Some(s) = crate::SHORTCUTS.iter().find(|s| s.0 == key) { l.push(k(s.2, key, icon)); } }
                 l.extend(a.model.ws.iter().map(|w| Row::new(format!("Workspace: {}", w.label()), "squares-four", Run::Ws(w.id.clone()))));
                 l
             }
@@ -84,7 +85,7 @@ impl Palette {
     fn look(&mut self) {
         let q = &self.field.text;
         let mut l: Vec<(u32, usize)> = self.all.iter().enumerate().filter_map(|(i, r)| Some((if r.last { if !q.is_empty() && self.mode != Projects { return None; } 1_000_000_000 } else if q.is_empty() { 0 } else { score(q, &r.search)? }, i))).collect();
-        if matches!(self.mode, History | Projects | Threads) { l.sort(); } else { l.sort_by_cached_key(|x| (x.0, self.all[x.1].label.to_lowercase(), x.1)); }
+        if matches!(self.mode, History | Projects | Threads | Clips) { l.sort(); } else { l.sort_by_cached_key(|x| (x.0, self.all[x.1].label.to_lowercase(), x.1)); }
         self.list = l.into_iter().map(|x| x.1).collect(); (self.sel, self.top) = (0, 0);
     }
     fn to(&mut self, a: &App, m: Mode) { self.mode = m; self.gather(a); self.seek(); }
@@ -101,6 +102,7 @@ impl Palette {
             Run::Mode(m) => { self.field = Field::default(); self.to(a, m); return true; }
             Run::Tab(w, t) => { a.go(&w); a.focus(&t); } Run::Ws(w) => a.go(&w),
             Run::Snippet(i) => if let (Some(c), Some((t, _))) = (snippets().get(i).and_then(|s| s["cmd"].as_str().map(str::to_owned)), a.active_tv()) { a.pasted(&t, &c); if ctrl { a.send(&t, b"\r"); } },
+            Run::Clip(i) => if let Some(t) = crate::marks::clips().get(i) { let to = a.active().map(|t| if a.is_chat(&t) { format!("chat:{t}") } else if a.web.page(&t).is_some() { format!("page:{t}") } else { t }); if let Some(to) = to { crate::app::tell_paste(to, t.clone()); } },
             Run::NewSnippet => a.prompt("Snippet name", "", Act::SnippetName),
             Run::Page(u) => match a.active().filter(|t| a.web.page(t).is_some()) { Some(t) => a.navigate(&t, &u), None => a.new_web(None, &u, None) },
             Run::Forget => a.act(Act::Forget, false), Run::Thread(id) => { a.open_thread(&id); let q = self.field.text.trim().to_owned(); if self.mode == Threads && !q.is_empty() { a.find_there(q); } } Run::In(d) => { a.chat_in(d); } Run::Folder => crate::files::choose(crate::ask::File::Project),
@@ -110,7 +112,7 @@ impl Palette {
     }
     fn drop(&mut self, a: &App, i: usize) {
         let Some(n) = self.list.get(i).and_then(|i| self.all[*i].del) else { return };
-        if self.mode == Snippets { let mut l = snippets(); l.remove(n); keep(l); } else { let mut l = crate::web::history(); if n < l.len() { l.remove(n); } crate::web::save_history(l); }
+        if self.mode == Clips { crate::marks::unclip(n); } else if self.mode == Snippets { let mut l = snippets(); l.remove(n); keep(l); } else { let mut l = crate::web::history(); if n < l.len() { l.remove(n); } crate::web::save_history(l); }
         self.gather(a);
     }
 }
@@ -143,7 +145,7 @@ impl Sheet for Palette {
         let y = r.y + if pro { one } else { z(49.0) };
         cv.icon(r.x as f32 + if pro { 29.0 } else { 25.0 } * k, y as f32 + if pro { 26.0 } else { 25.5 } * k, if pro { icon("arrow-left") } else { SEARCH }, 16.0 * k, if pro && p.on(BACK) { t.fg } else { t.dim }, false);
         let (x, fw) = (r.x + z(if pro { 51.0 } else { 43.0 }), r.w - z(if pro { 68.0 } else { 60.0 }));
-        if self.field.text.is_empty() { cv.text(x, y + z(31.0), MODES.iter().find(|m| m.0 == self.mode).map_or("Search projects…", |m| m.2), REGULAR, 14.0 * k, t.dim); }
+        if self.field.text.is_empty() { cv.text(x, y + z(31.0), MODES.iter().find(|m| m.0 == self.mode).map_or(if self.mode == Clips { "Paste something copied before…" } else { "Search projects…" }, |m| m.2), REGULAR, 14.0 * k, t.dim); }
         field(cv, &self.field, x, y + z(31.0), fw, 14.0 * k, &t, k);
         a.hits.push((Rect::new(r.x, y, r.w, z(52.0)), crate::app::Hit::Sheet(FIND)));
         if pro { a.hits.push((Rect::new(r.x + z(17.0), y + z(14.0), z(24.0), z(24.0)), crate::app::Hit::Sheet(BACK))); } else { cv.fill(Rect::new(r.x, y + z(52.0) - one, r.w, one), t.line); }
@@ -152,7 +154,7 @@ impl Sheet for Palette {
         if std::mem::take(&mut self.follow) { let at: i32 = self.list[..self.sel.min(self.list.len())].iter().map(|i| h(&self.all[*i])).sum::<i32>() + lead; let n = self.list.get(self.sel).map_or(0, |i| h(&self.all[*i])); if self.sel == 0 { self.top = 0; } else if at + z(6.0) < self.top { self.top = at + z(6.0); } else if at + n + z(6.0) > self.top + room { self.top = at + n + z(6.0) - room; } }
         self.top = self.top.clamp(0, self.tall);
         if self.list.is_empty() {
-            let l = if self.mode == Threads && self.seeking { "Searching threads…" } else if !self.field.text.is_empty() { "No matches. Try a different search or category." } else { match self.mode { Tabs => "No open tabs. Open a terminal to get started.", Threads => "No threads yet.", _ => "Nothing here yet." } };
+            let l = if self.mode == Threads && self.seeking { "Searching threads…" } else if !self.field.text.is_empty() { "No matches. Try a different search or category." } else { match self.mode { Tabs => "No open tabs. Open a terminal to get started.", Threads => "No threads yet.", Clips => "Nothing was copied here yet.", _ => "Nothing here yet." } };
             let lw = cv.width(l, REGULAR, 13.0 * k); cv.text(r.x + (r.w - lw) / 2, list.y + z(52.0), l, REGULAR, 13.0 * k, t.dim);
         }
         let all = cv.clip; cv.clip = list.cut(&all);
@@ -186,7 +188,7 @@ impl Sheet for Palette {
         let key = |cv: &mut Canvas, x: i32, l: &str| { let kw = (l.chars().count() as f32 * 6.6 * k) as i32 + z(12.0).max(z(20.0) - (l.chars().count() as f32 * 6.6 * k) as i32); let b = Rect::new(x, f.y + z(9.0), kw, z(20.0)); cv.round(b, 6.0 * k, mix(t.bg, t.fg, 0.1), 1.0, 4.0); cv.frame(b, 6.0 * k, k, t.border); mono(cv, x + (kw - (l.chars().count() as f32 * 6.6 * k) as i32) / 2, b.y + z(13.8), kw, l, 11.0 * k, t.muted); kw };
         let (base, sz) = (f.y + z(23.2), 12.0 * k);
         let mut x = f.x + z(16.0);
-        x += key(cv, x, "↑") + z(6.0); x += key(cv, x, "↓") + z(6.0); x += cv.text(x, base, "Navigate", REGULAR, sz, t.dim) + z(6.0); x += key(cv, x, "Enter") + z(9.0); cv.text(x, base, if pro { "Select" } else { "Open" }, REGULAR, sz, t.dim);
+        x += key(cv, x, "↑") + z(6.0); x += key(cv, x, "↓") + z(6.0); x += cv.text(x, base, "Navigate", REGULAR, sz, t.dim) + z(6.0); x += key(cv, x, "Enter") + z(9.0); cv.text(x, base, if pro { "Select" } else if self.mode == Clips { "Paste" } else { "Open" }, REGULAR, sz, t.dim);
         let cw = cv.width("Close", REGULAR, sz); let x = f.x + f.w - z(16.0) - cw; cv.text(x, base, "Close", REGULAR, sz, t.dim); key(cv, x - z(6.0) - z(31.8), "Esc");
         cv.clip = was; p.edge(cv, r);
     }

@@ -97,7 +97,7 @@ pub fn pane(a: &mut App, cv: &mut Canvas, i: usize, all: bool, age: u8, act: &Op
         let want = |r: usize| all || rows.get(r) == Some(&true) || age == 2 && last.get(r) == Some(&true);
         let caret = if !focused || !a.focused || a.dialog.is_some() || a.finding() || a.sheet.is_some() { Caret::Hollow } else if a.blink_on { Caret::Full } else { Caret::Hidden };
         let s = tv.screen.lock();
-        term::paint(cv, &s, &a.theme, ty, area, x, y, &want, caret, back.as_deref());
+        term::paint(cv, &s, &a.theme, ty, area, x, y, &want, caret, back.as_deref()); if let Some(r) = crate::marks::read_tag(cv, &a.theme, a.scale, &s, area) { if !all { done.push(r); } }
         let n = s.size.rows;
         drop(s);
         let id = tab.clone().unwrap();
@@ -377,6 +377,7 @@ fn chrome(a: &mut App, cv: &mut Canvas) {
             {
                 let (c0, cr) = ((r.x + r.w - z(16.0), r.y + z(15.0)), z(20.0));
                 let b = Rect::new(c0.0 - cr / 2, c0.1 - cr / 2, cr, cr);
+                if !shut && a.alerts.contains(&tab.id) { cv.round(Rect::new(c0.0 - z(3.0), c0.1 - z(3.0), z(7.0), z(7.0)), 3.5 * k, crate::flow::warning(&t), 1.0, 2.0); }
                 if shut {
                     let hit = Hit::TabClose(tab.id.clone()); if !on { cv.pops.push(b.cut(&tabs)); }
                     let hot = is(&hit);

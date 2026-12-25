@@ -88,7 +88,7 @@ fn drawn(id: &str, most: usize) -> Res<Value> {
             let c = &g[Line(y)][Column(x)]; if c.flags.intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER) { continue; }
             let mut l: Vec<String> = [(Flags::BOLD, 1), (Flags::DIM, 2), (Flags::ITALIC, 3), (Flags::ALL_UNDERLINES, 4), (Flags::INVERSE, 7), (Flags::HIDDEN, 8), (Flags::STRIKEOUT, 9)].into_iter().filter(|f| c.flags.intersects(f.0)).map(|f| f.1.to_string()).collect(); l.extend(ink(c.fg, 30)); l.extend(ink(c.bg, 40)); let key = l.join(";");
             if key != cur { if !cur.is_empty() { row.push_str("\x1b[0m"); } if !key.is_empty() { row.push_str("\x1b["); row.push_str(&key); row.push('m'); } cur = key; }
-            row.push(if c.c.is_control() { ' ' } else { c.c }); if crate::graph::marked(c.zerowidth()).is_none() { row.extend(c.zerowidth().into_iter().flatten()); } if c.c != ' ' || !cur.is_empty() { kept = row.len(); inked = !cur.is_empty(); }
+            row.push(if c.c.is_control() { ' ' } else { c.c }); if crate::graph::marked(c.zerowidth()).is_none() { row.extend(c.zerowidth().into_iter().flatten().filter(|c| !crate::graph::is_mark(**c))); } if c.c != ' ' || !cur.is_empty() { kept = row.len(); inked = !cur.is_empty(); }
         }
         row.truncate(kept); out.push_str(&row); if inked { out.push_str("\x1b[0m"); }
     }

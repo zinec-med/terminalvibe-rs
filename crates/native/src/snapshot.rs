@@ -16,7 +16,7 @@ pub struct Note { pub id: String, pub text: String, pub kind: Kind, pub until: I
 #[derive(Clone, Copy, PartialEq)] pub enum Kind { Busy, Done, Bad }
 
 /// Every line a screen kept. What was only broken to fit is one line again.
-fn lines<T>(t: &Term<T>) -> (usize, String) {
+pub fn lines<T>(t: &Term<T>) -> (usize, String) {
     let g = t.grid(); let (a, b, w) = (t.topmost_line().0, t.bottommost_line().0, g.columns()); let mut out: Vec<String> = vec![]; let mut on = false;
     for l in a..=b {
         let r = &g[Line(l)]; let mut s = String::new(); for c in 0..w { let x = &r[Column(c)]; if !x.flags.intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER) { s.push(if x.c == '\0' { ' ' } else { x.c }); if let Some(z) = x.zerowidth() { s.extend(z); } } }

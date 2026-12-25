@@ -1,5 +1,5 @@
 //! Panes as tmux has them: set out in one go, typed into all at once, told apart by a number, moved and sized with keys; and tabs that were closed come back.
-use crate::app::{Act, App};
+use crate::app::App;
 use crate::font::MEDIUM;
 use crate::model::{uuid, Group, Node, Split, Tab, Ws};
 use crate::paint::{Canvas, Rect};
@@ -77,6 +77,7 @@ pub fn told<T>(t: &Term<T>, most: usize) -> String {
 pub struct Gone { tab: Tab, ws: String, group: String, at: usize, chat: bool, text: String }
 const GONE: usize = 12;
 
+impl Gone { /** The tab, and what its terminal is told first. */ pub fn again(self) -> (Tab, String) { (self.tab, self.text) } }
 impl App {
     pub fn plans(&mut self, p: Plan, here: bool) {
         let min = self.z(120.0); let Some(area) = self.panes.iter().filter(|p| !p.sub && !p.float).map(|p| p.rect).reduce(|a, b| { let (x, y) = (a.x.min(b.x), a.y.min(b.y)); Rect::new(x, y, (a.x + a.w).max(b.x + b.w) - x, (a.y + a.h).max(b.y + b.h) - y) }) else { return };
@@ -156,7 +157,8 @@ impl App {
     pub fn pane_key(&mut self, k: &str) -> bool {
         match k {
             "nextLayout" => self.next_plan(), "spreadPanes" => self.spread(), "typeAll" => self.type_all(), "paneNumbers" => self.number(), "swapNext" => self.trade(true), "swapPrev" => self.trade(false), "rotatePanes" => self.turn(true),
-            "lastPane" => self.last_seat(true), "lastTab" => self.last_seat(false), "growLeft" => self.grow(-1, 0), "growRight" => self.grow(1, 0), "growUp" => self.grow(0, -1), "growDown" => self.grow(0, 1), "reopenTab" => self.reopen(),
+            "lastPane" => self.last_seat(true), "lastTab" => self.last_seat(false), "growLeft" => self.grow(-1, 0), "growRight" => self.grow(1, 0), "growUp" => self.grow(0, -1), "growDown" => self.grow(0, 1), "reopenTab" => self.reopen(), "prevPrompt" => return self.to_prompt(true), "nextPrompt" => return self.to_prompt(false), "copyMode" => return self.read_mode(), "nextAlert" => self.next_alert(), "pasteHistory" => self.palette(crate::palette::Mode::Clips),
+            "restartTerminal" | "saveOutput" | "logOutput" | "watchTalk" | "watchHush" | "copyOutput" => { let Some((t, _)) = self.active_tv() else { return false }; let k = match k { "restartTerminal" => "restart", "saveOutput" => "saveOutput", "logOutput" => "logOutput", "watchTalk" => "watchTalk", "watchHush" => "watchHush", _ => "copyOutput" }; self.more(&t, k); }
             _ => match PLANS.iter().find(|p| p.1 == k) { Some(p) => self.plans(p.0, true), None => return false },
         } true
     }

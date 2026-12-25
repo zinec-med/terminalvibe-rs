@@ -24,6 +24,7 @@ impl EventListener for Said {
         match e {
             // It can show pictures too.
             Event::PtyWrite(t) => terms::write(&self.id, if t == "\x1b[?6c" { b"\x1b[?62;4;9;22c" } else { t.as_bytes() }),
+            Event::Bell => { crate::alerts::ring(&self.id); crate::news(); }
             Event::Title(t) => *self.title.lock().unwrap() = Some(t),
             Event::ColorRequest(i, f) => if let Some(t) = &*COLOURS.lock().unwrap() {
                 let c = match i { 0..=255 => t.index(i as u8), 257 => t.bg, 258 => t.cursor, _ => t.fg };
@@ -37,7 +38,7 @@ impl EventListener for Said {
 pub struct Size { pub cols: usize, pub rows: usize }
 impl Dimensions for Size { fn total_lines(&self) -> usize { self.rows } fn screen_lines(&self) -> usize { self.rows } fn columns(&self) -> usize { self.cols } }
 
-pub struct Screen { pub term: Term<Said>, parser: Processor, pub size: Size, veil: std::cell::RefCell<crate::veil::Seen>,
+pub struct Screen { /** The number of the line where a prompt began that is not marked yet. */ pub asked: Option<i64>, /** When Enter was pressed at the prompt, and what the last command ended with. */ pub began: i64, pub code: i32, /** How the last command ended, and how long it took. */ pub ran: (i32, i64), pub term: Term<Said>, parser: Processor, pub size: Size, veil: std::cell::RefCell<crate::veil::Seen>,
     /// How large a cell is, in the window's own pixels; the pictures that are there, the oldest first; and whether the last one is new on the screen.
     pub cell: (f32, f32), pics: Vec<(u32, Arc<crate::graph::Pic>)>, last_pic: u32, fresh: bool, /** The rows that show as marked, and the marks in them. */ lit: Option<(SelectionRange, i32)>,
     /// What was pasted here; and the cells that are underlined, as the mouse is over a link: a line's number, from and to.
@@ -52,14 +53,14 @@ pub struct Look { pub scrollback: usize, pub cursor: CursorShape, pub blink: boo
 pub fn open(id: &str, size: Size, look: &Look) -> Arc<Tv> {
     let title = Arc::new(Mutex::new(None));
     let c = Config { scrolling_history: look.scrollback, default_cursor_style: CursorStyle { shape: look.cursor, blinking: look.blink }, osc52: Osc52::Disabled, ..Default::default() };
-    let t = Arc::new(Tv { told: Default::default(), tail: Default::default(), quiet: Default::default(), screen: FairMutex::new(Screen { term: Term::new(c, &size, Said { id: id.into(), title: title.clone() }), parser: Processor::new(), size, veil: Default::default(), cell: (8.0, 17.0), pics: vec![], last_pic: 0, fresh: false, lit: None, pasted: Default::default(), marked: vec![] }), news: AtomicBool::new(true), at: Default::default(), queue: Default::default(), graph: Default::default(), title });
+    let t = Arc::new(Tv { told: Default::default(), tail: Default::default(), quiet: Default::default(), screen: FairMutex::new(Screen { asked: None, began: 0, code: 0, ran: (0, 0), term: Term::new(c, &size, Said { id: id.into(), title: title.clone() }), parser: Processor::new(), size, veil: Default::default(), cell: (8.0, 17.0), pics: vec![], last_pic: 0, fresh: false, lit: None, pasted: Default::default(), marked: vec![] }), news: AtomicBool::new(true), at: Default::default(), queue: Default::default(), graph: Default::default(), title });
     ALL.write().unwrap().insert(id.into(), t.clone());
     t
 }
 /// Output of a terminal's program. A little (an echoed key) is read into its screen right here; a flood on a thread of
 /// its own, so that taking it from the program and reading it overlap. `news` is called when the window has to look.
 pub fn data(id: &str, text: String, news: fn()) {
-    let Some(t) = get(id) else { return };
+    crate::alerts::heard(id, &text); let Some(t) = get(id) else { return };
     let mut q = t.queue.lock().unwrap();
     if !q.0 && text.len() < 8192 && t.graph.try_lock().is_ok_and(|g| !g.busy()) { drop(q); t.read(id, &text); if !t.news.swap(true, SeqCst) { news(); } return; }
     q.1.push_back(text);
@@ -75,6 +76,8 @@ pub fn data(id: &str, text: String, news: fn()) {
         if !t.news.swap(true, SeqCst) { news(); }
     });
 }
+/// What the shell says of the command before its prompt.
+const ENDED: &str = "\x1b]133;D;";
 const PROMPT: &str = "\x1b]133;A";
 /// Whether the shell came to its prompt, and nothing gave the window a title after that.
 fn at_prompt(t: &str) -> bool { t.rfind(PROMPT).is_some_and(|i| !["\x1b]0;", "\x1b]2;"].iter().any(|k| t[i..].contains(k))) }
@@ -98,7 +101,7 @@ impl Tv {
         terms::ack(id, tv_core::flow::utf16_len(text));
     }
     pub fn say(&self, id: &str, text: &str) {
-        let mut left = text; while !left.is_empty() { let mut n = left.len().min(16 << 10); while !left.is_char_boundary(n) { n -= 1; } let part; (part, left) = left.split_at(n); let mut s = self.screen.lock(); let s = &mut *s; s.parser.advance(&mut s.term, part.as_bytes()); crate::phone::heard(id, part); }
+        let mut left = text; while !left.is_empty() { let mut n = left.len().min(16 << 10); while !left.is_char_boundary(n) { n -= 1; } let part; (part, left) = left.split_at(n); let mut s = self.screen.lock(); let s = &mut *s; s.feed(part); crate::phone::heard(id, part); }
         // At its prompt a shell's tab is named after the folder it is in, whatever the last program or the shell called itself.
         let mut tail = self.tail.lock().unwrap(); let seen = tail.len(); tail.push_str(text); if at_prompt(&tail) && tail.rfind(PROMPT).is_some_and(|i| i + PROMPT.len() > seen) { if let Some(d) = terms::folder(id) { *self.title.lock().unwrap() = Some(d.display().to_string()); } }
         let mut i = tail.len().saturating_sub(PROMPT.len() - 1); while !tail.is_char_boundary(i) { i += 1; } tail.drain(..i);
@@ -120,6 +123,11 @@ impl Screen {
             if scrolls { if r + 1 < rows { self.term.linefeed(); } } else if r + 1 >= self.size.rows { break; }
         }
         self.fresh = true;
+    }
+    /// Text for the screen. Where it says that a prompt begins, that line is remembered.
+    fn feed(&mut self, mut t: &str) {
+        while let Some(i) = t.find(PROMPT) { let (a, b) = t.split_at(i + PROMPT.len()); self.parser.advance(&mut self.term, a.as_bytes()); self.mark_prompt(); if let Some(c) = a.rfind(ENDED).and_then(|i| a[i + ENDED.len()..].split('\x07').next()?.parse().ok()) { self.ended(c); } if self.began != 0 { let took = crate::chat::now() - std::mem::take(&mut self.began); self.ran = (std::mem::take(&mut self.code), took); } self.asked = Some(self.nth(self.term.grid().cursor.point.line)); t = b; }
+        self.parser.advance(&mut self.term, t.as_bytes()); if self.asked.is_some() { self.mark_prompt(); }
     }
     /// A program that never ended its synchronized update: show what there is.
     pub fn late(&mut self) -> bool {
@@ -167,6 +175,7 @@ impl Screen {
     fn holds(&self, s: &(i64, usize, String)) -> bool { let l = Line((s.0 - self.term.grid().history_size() as i64) as i32); l >= self.term.topmost_line() && l <= self.term.bottommost_line() && { let (t, cells) = self.letters(l); cells.iter().position(|c| *c == s.1).is_some_and(|i| t[i..].iter().copied().take(s.2.chars().count()).eq(s.2.chars())) } }
     /// Keys go to the program: from the cursor on, the line is the user's.
     pub fn typing(&mut self, keys: &[u8]) {
+        if self.began == 0 && keys.contains(&b'\r') { self.began = crate::chat::now(); }
         if !crate::veil::users() { return; } let p = self.term.grid().cursor.point; let n = self.nth(p.line); let mut v = self.veil.borrow_mut();
         if !v.going || v.typed.last().is_none_or(|t| t.0 != n) { let (t, cells) = self.letters(p.line); let before = t.iter().zip(&cells).filter(|c| *c.1 < p.column.0).map(|c| *c.0).collect(); if p.column.0 > 0 { v.typed.push((n, p.column.0, before)); } if v.typed.len() > 64 { v.typed.remove(0); } }
         v.going = !keys.iter().any(|k| matches!(k, b'\r' | b'\n'));
@@ -260,14 +269,15 @@ pub fn paint(cv: &mut Canvas, s: &Screen, t: &Theme, ty: Type, area: Rect, x: i3
     let off = g.display_offset() as i32;
     let bg0 = colour(Color::Named(NamedColor::Background), false, s, t);
     let sel = s.term.selection.as_ref().and_then(|l| l.to_range(&s.term));
-    let cur = g.cursor.point;
-    let shape = if s.mode().contains(TermMode::SHOW_CURSOR) { s.term.cursor_style().shape } else { CursorShape::Hidden };
+    let reads = s.reads(); let cur = if reads { s.term.vi_mode_cursor.point } else { g.cursor.point };
+    let shape = if reads { CursorShape::Block } else if s.mode().contains(TermMode::SHOW_CURSOR) { s.term.cursor_style().shape } else { CursorShape::Hidden };
     let mut line: Vec<(Rgb, Rgb)> = Vec::with_capacity(s.size.cols);
     if crate::veil::users() { for r in (0..s.size.rows).filter(|r| rows(*r)) { if crate::veil::learn(&s.letters(Line(r as i32 - off)).0.into_iter().collect::<String>()) { crate::veil::NEWS.store(true, SeqCst); } } }
     for r in (0..s.size.rows).filter(|r| rows(*r)) {
         let (l, top) = (Line(r as i32 - off), y + r as i32 * ty.h);
         let strip = Rect::new(area.x, top, area.w, ty.h).cut(&area);
         match back { Some(b) => b.draw(cv, strip), None => cv.fill(strip, bg0) }
+        if s.failed(l) { cv.round(Rect::new(area.x + 2 * ty.px, top + 2 * ty.px, 2 * ty.px, ty.h - 4 * ty.px).cut(&area), ty.px as f32, t.error, 1.0, 2.0); }
         let row = &g[l];
         let caret_at = (l == cur.line && !matches!(caret, Caret::Hidden)).then_some(cur.column.0);
         line.clear();

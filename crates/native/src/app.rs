@@ -52,7 +52,7 @@ pub struct Find { pub tab: String, pub field: Field, pub found: bool }
 #[derive(Clone, PartialEq, Debug, Default)]
 pub enum Act {
     /// The menu of the agents a chat can have, in a group.
-    Agents(String), #[default] Nothing, Go(String), AskWs, MakeWs, Pin(bool, String), Into(String, Option<String>), FolderFor(String), Lock(String), Profile(String), Path(File), Unback(File), Choose(File), Away(String, String), Join(String, Option<String>), Part(String), Float(String), DockTab(String), LaneName(String, String), Lane(String, String, Lane),
+    Agents(String), /** A tab, and what its menu does with it. */ More(String, &'static str), #[default] Nothing, Go(String), AskWs, MakeWs, Pin(bool, String), Into(String, Option<String>), FolderFor(String), Lock(String), Profile(String), Path(File), Unback(File), Choose(File), Away(String, String), Join(String, Option<String>), Part(String), Float(String), DockTab(String), LaneName(String, String), Lane(String, String, Lane),
     NewTab(String), NewIn(String), NewWs(Option<String>), Rename(String), RenameWs(String), RenameFolder(String), AddFolder, CloseTab(String), /** A locked tab was let go: what runs in it is still asked about. */ Unlocked(String), CloseMany(Vec<String>), CloseWs(String), DropFolder(String),
     SplitRight(String), SplitDown(String), Full(String), Copy(String), Paste(String), All(String), Clear(String), Find(String), Quit,
     NewWeb(String, String), Web(String, &'static str), Allowed, Word(String, String), PagePick(String, i64), CopyImage(String, String), CopyText(String), Outside(String), Inspect(String, i32, i32), Dock(String, &'static str), Untool(String), History(String), Forget, Complete, Sheet(String), SnippetName, Snippet(String), Chat(String, String), NewChat(String), Shelf(String, String), NewProject(String), Beside(String, String),
@@ -70,7 +70,8 @@ pub struct App {
     pub fonts: Fonts, pub theme: Theme, pub model: Model, pub set: Value, pub scale: f32, pub size: (i32, i32), pub ty: Type, pub look: Look,
     /// When the last terminal of a workspace started anew because its shell had ended, and how often in a row.
     reborn: Option<(Instant, u32)>, /// Until when every pane shows its number; and the tabs closed last.
-    pub numbers: Option<Instant>, pub gone: Vec<crate::panes::Gone>,
+    pub numbers: Option<Instant>, pub gone: Vec<crate::panes::Gone>, /// Terminals that called and weren't looked at yet; what is known of those that are watched; what was looked for in copy mode.
+    pub alerts: Vec<String>, pub watched: HashMap<String, crate::alerts::Watch>, pub watch_at: Option<Instant>, pub sought: String,
     /** The last thing used was a key: what has the keyboard shows it. */ pub keyed: bool,
     pub panes: Vec<Pane>, pub sashes: Vec<Sash>, pub hits: Vec<(Rect, Hit)>, pub hover: Hit, pub menu: Option<Menu>, /** What was clicked to open it: another click there only closes it. */ menu_by: Hit, pub dialog: Option<Dialog>, pub find: Option<Find>, pub past: Option<Drawer>, pub sheet: Option<Box<dyn crate::sheet::Sheet>>, pub toasts: crate::toasts::Toasts, pub backs: Vec<std::rc::Rc<crate::back::Back>>, pub zooms: HashMap<String, (i32, Type)>, pub picked: Vec<String>, chosen: std::collections::BTreeSet<String>, pub pics: crate::pics::Pics, pub front: Vec<String>, pub recent: Vec<String>, pub unnoted: std::collections::HashSet<String>, pub drop_half: Option<(String, Half)>, pub lane_at: Option<(String, bool, Rect)>, pub said: Said, pub side_top: i32, pub side_tall: i32, pub side_spot: Option<crate::side::Spot>,
     pub focused: bool, pub maximized: bool, pub hidden: bool, pub side: bool, pub peek: bool, pub working: HashMap<String, Instant>, pub cli: HashMap<String, crate::cli::Cli>, pub dictate: crate::dictate::Dictate, pub blocks: crate::blocks::Blocks,
@@ -96,7 +97,7 @@ impl App {
         let (theme, now) = (crate::theme::of(&Value::Null), Instant::now());
         let ty = Type { size: 14.0, w: 8, h: 19, base: 15, px: 1 };
         let look = Look { scrollback: 10000, cursor: CursorShape::Block, blink: true };
-        let mut a = App { keyed: false, reborn: None, numbers: None, gone: vec![], beside: HashMap::new(), extras: HashMap::new(), cuts: HashMap::new(), inner: None, panel_w: crate::panel::width(), unpacked: Default::default(), chats: HashMap::new(), chat_mode: String::new(), limits: Default::default(), shelf: crate::shelf::Shelf::new(), updates: Default::default(), pulls: HashMap::new(), switching: None, sweep: None, spins: vec![], spin_at: now, lists: HashMap::new(), agents: Default::default(), closed: vec![], fonts: Fonts::new(), theme, model: Model::default(), set: Value::Null, scale: 1.0, size: (1200, 684), ty, look, panes: vec![], sashes: vec![], hits: vec![], hover: Hit::None, menu: None, menu_by: Hit::None, dialog: None, find: None, past: None, sheet: None, toasts: Default::default(), backs: vec![], zooms: HashMap::new(), picked: vec![], chosen: Default::default(), pics: Default::default(), front: vec![], recent: vec![], unnoted: Default::default(), drop_half: None, lane_at: None, said: Said::default(), side_top: 0, side_tall: 0, side_spot: None,
+        let mut a = App { keyed: false, reborn: None, numbers: None, gone: vec![], alerts: vec![], watched: HashMap::new(), watch_at: None, sought: String::new(), beside: HashMap::new(), extras: HashMap::new(), cuts: HashMap::new(), inner: None, panel_w: crate::panel::width(), unpacked: Default::default(), chats: HashMap::new(), chat_mode: String::new(), limits: Default::default(), shelf: crate::shelf::Shelf::new(), updates: Default::default(), pulls: HashMap::new(), switching: None, sweep: None, spins: vec![], spin_at: now, lists: HashMap::new(), agents: Default::default(), closed: vec![], fonts: Fonts::new(), theme, model: Model::default(), set: Value::Null, scale: 1.0, size: (1200, 684), ty, look, panes: vec![], sashes: vec![], hits: vec![], hover: Hit::None, menu: None, menu_by: Hit::None, dialog: None, find: None, past: None, sheet: None, toasts: Default::default(), backs: vec![], zooms: HashMap::new(), picked: vec![], chosen: Default::default(), pics: Default::default(), front: vec![], recent: vec![], unnoted: Default::default(), drop_half: None, lane_at: None, said: Said::default(), side_top: 0, side_tall: 0, side_spot: None,
             focused: true, maximized: false, hidden: false, side: true, peek: false, #[cfg(windows)] homes: HashMap::new(), working: HashMap::new(), cli: HashMap::new(), dictate: Default::default(), blocks: Default::default(), refer: None, refer_at: None, last_agent: HashMap::new(), phoned: HashMap::new(), lift: None, dropped_note: None, attach_on: None, drop_on: None, files_over: false, text_over: false, side_w: 200.0, blink_on: true, caret_at: now, typed: now, writes: vec![], motion: Default::default(), near: false, top: false, soft: false, repaint: false, hold: None, reels: vec![], areas: vec![], low: 0, scroll_at: (-1, -1), spot: None, beam: None, beams: false, pops: vec![], popped: vec![], hand: None, tugs: false, grown: false, again_at: 0, all: true, again: false, window: None, quit: false, drop_at: None, slid: HashMap::new(), logos: Default::default(), running: HashMap::new(), programs_at: None,
             tip: None, tip_at: None, hint: None, tip_warm: now, drops: vec![], drop_by: None, wayland: false, covers: vec![], keys_at: now, keys_gone: false, clicked_page: false, web: Web::default(), over: HashMap::new(), asks: HashMap::new(), ask_at: None, secrets: vec![], under: None, ended: Default::default(), bar: None, web_at: String::new(), docks: HashMap::new(), dock: web::dock(), tick_at: now,
             scanned: None, mouse: (-1, -1), mods: ModifiersState::empty(), drag: None, clicks: (now, (0, 0), 0), wheel: 0.0, state_seen: seen(), save_at: None, tick: false };
@@ -121,7 +122,7 @@ impl App {
         self.open_state(); self.layout(); self.all = true;
     }
     /// A tab's page, shell and screen end.
-    pub fn end_tab(&mut self, id: String) { self.end_beside(&id); self.unpacked.remove(&id); self.cli.remove(&id); if self.chats.contains_key(&id) { self.end_agent(&id); self.chats.remove(&id); } self.web.close(&id); self.docks.remove(&id); std::thread::spawn(move || { terms::close(&id); term::forget(&id); PROXY.get().map(|p| p.send_event(Ev::Freed)); }); }
+    pub fn end_tab(&mut self, id: String) { crate::alerts::forget(&id); self.end_beside(&id); self.unpacked.remove(&id); self.cli.remove(&id); if self.chats.contains_key(&id) { self.end_agent(&id); self.chats.remove(&id); } self.web.close(&id); self.docks.remove(&id); std::thread::spawn(move || { terms::close(&id); term::forget(&id); PROXY.get().map(|p| p.send_event(Ev::Freed)); }); }
     /// The settings the complete app saved.
     fn settings(&mut self, set: Value) {
         { let s = &set["streamerSettings"]; let old = !s.is_object() && set["threadSettings"]["usernames"] == "blur"; if crate::veil::set(s["enabled"] == true || old, if old { set["hideEmails"] != false } else { s["emails"] != false }, s["usernames"] != false) { let l: Vec<String> = self.chats.keys().cloned().collect(); for id in l { self.redraw_chat(&id); } self.all = true; } }
@@ -949,7 +950,7 @@ impl App {
             Act::Pin(folder, id) => self.pin(folder, &id),
             Act::Into(w, Some(f)) => { if self.model.put(false, &w, true, &f, 0) { self.touch(); } }
             Act::Into(w, None) => if let Some(o) = self.model.order.last().cloned() { if self.model.put(false, &w, o.0, &o.1, 1) { self.touch(); } },
-            Act::Lock(t) => self.lock(&t),
+            Act::Lock(t) => self.lock(&t), Act::More(t, w) => self.more(&t, w),
             Act::Join(t, to) => self.join(&t, to), Act::Part(t) => self.part(&t), Act::Float(t) => self.float(&t), Act::DockTab(t) => self.dock_tab(&t),
             Act::Lane(b, id, what) => self.lane(&b, &id, what, sure), Act::LaneName(..) => {}
             Act::Profile(id) if config::read_meta()["active"] == id.as_str() => {}
@@ -1133,6 +1134,7 @@ impl App {
                     l.push(i(COPY, "Copy", k("copy"), Act::Copy(t.clone()))); l.push(i(PASTE, "Paste", k("paste"), Act::Paste(t.clone())));
                     { l.push(i(TERMINAL, "Select all", String::new(), Act::All(t.clone()))); l.push(i(SEARCH, "Search", k("search"), Act::Find(t.clone()))); l.push(i(TRASH, "Clear", String::new(), Act::Clear(t.clone()))); }
                 }
+                if term::get(t).is_some() && tab.plain() { let mut x = self.alert_items(t); x[0].sep = true; l.extend(x); }
                 let first = l.len();
                 if ids.len() > 1 && !body {
                     let rest: Vec<String> = ids.iter().filter(|x| *x != t).cloned().collect(); if !self.spare(rest.clone()).is_empty() { l.push(i(0xe175, "Close other tabs", String::new(), Act::CloseMany(rest))); }
@@ -1650,7 +1652,7 @@ impl App {
             return;
         }
         if self.finding() {
-            match &e.logical_key { Key::Named(NamedKey::Escape) => { self.chat_unfind(); if let Some(f) = self.find.take() { self.web.say(&f.tab, "find", json!({})); } self.all = true; } Key::Named(NamedKey::Enter) => self.seek(!m.shift_key()), _ => { let f = &mut self.find.as_mut().unwrap().field; let was = f.text.clone(); f.key(e, m); if f.text != was { self.refind(); } self.all = true; } }
+            match &e.logical_key { Key::Named(NamedKey::Escape) => { self.chat_unfind(); if let Some(f) = self.find.take() { self.web.say(&f.tab, "find", json!({})); self.sought_is(&f.tab, &f.field.text); } self.all = true; } Key::Named(NamedKey::Enter) => if self.active_tv().is_some_and(|(_, v)| v.screen.lock().reads()) { if let Some(f) = self.find.take() { self.sought_is(&f.tab, &f.field.text); } self.all = true; } else { self.seek(!m.shift_key()) }, _ => { let f = &mut self.find.as_mut().unwrap().field; let was = f.text.clone(); f.key(e, m); if f.text != was { self.refind(); } self.all = true; } }
             return;
         }
         if let Some(k) = self.asking() { return self.pilot_keys(&k, e); }
@@ -1660,6 +1662,7 @@ impl App {
             return self.web.key(&id, e, m);
         }
         if e.logical_key == Key::Named(NamedKey::Escape) && self.unpick() { return; }
+        if self.read_key(e) { return; }
         if let Some(h) = self.panel_active() { return self.panel_key(&h, e, m); }
         if let Some(id) = self.chat_active() { return self.chat_key(&id, e); }
         let Some((id, v)) = self.active_tv() else { return };
@@ -1803,13 +1806,13 @@ pub fn clip<R: Send + 'static>(f: impl FnOnce(&mut arboard::Clipboard) -> R + Se
 #[cfg(target_os = "linux")]
 fn kind(primary: bool) -> arboard::LinuxClipboardKind { if primary { arboard::LinuxClipboardKind::Primary } else { arboard::LinuxClipboardKind::Clipboard } }
 #[cfg(target_os = "linux")]
-pub fn set_clip(t: String, primary: bool) { use arboard::SetExtLinux; let t = crate::veil::clean(&t, false); clip(move |c| c.set().clipboard(kind(primary)).text(t)); }
+pub fn set_clip(t: String, primary: bool) { use arboard::SetExtLinux; let t = crate::veil::clean(&t, false); if !primary { crate::marks::copied(&t); } clip(move |c| c.set().clipboard(kind(primary)).text(t)); }
 pub fn clip_pic(p: crate::pics::Pic) { clip(move |c| c.set_image(arboard::ImageData { width: p.w as usize, height: p.h as usize, bytes: p.px.into() })); }
 #[cfg(target_os = "linux")]
 pub fn paste(to: String, primary: bool) { if let Some(id) = to.strip_prefix("chat:").filter(|_| !primary) { return crate::chatmenu::paste_chat(id.into()); } if !primary && term::get(&to).is_some() { return crate::chatmenu::paste_term(to); } use arboard::GetExtLinux; clip(move |c| if let Ok(t) = c.get().clipboard(kind(primary)).text() { PROXY.get().map(|p| p.send_event(Ev::Pasted(to, t))); }); }
 // Only Linux has a second clipboard, for what is selected.
 #[cfg(not(target_os = "linux"))]
-pub fn set_clip(t: String, primary: bool) { let t = crate::veil::clean(&t, false); if !primary { clip(move |c| c.set_text(t)); } }
+pub fn set_clip(t: String, primary: bool) { let t = crate::veil::clean(&t, false); if !primary { crate::marks::copied(&t); } if !primary { clip(move |c| c.set_text(t)); } }
 #[cfg(not(target_os = "linux"))]
 pub fn paste(to: String, primary: bool) { if let Some(id) = to.strip_prefix("chat:").filter(|_| !primary) { return crate::chatmenu::paste_chat(id.into()); } if !primary && term::get(&to).is_some() { return crate::chatmenu::paste_term(to); } if !primary { clip(move |c| if let Ok(t) = c.get_text() { PROXY.get().map(|p| p.send_event(Ev::Pasted(to, t))); }); } }
 /// A path the way a terminal's shell takes it.

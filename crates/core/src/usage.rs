@@ -259,6 +259,8 @@ fn collect(seen: &mut Files, now: f64) -> Vec<Rec> {
 
 // ── One view of it ──
 fn local(ms: f64) -> libc::tm { let t = (ms / 1000.0).floor() as libc::time_t; unsafe { let mut o = std::mem::zeroed(); libc::localtime_r(&t, &mut o); o } }
+/// Now, as a file's name can have it: 20260131-235959.
+pub fn stamp() -> String { let t = local(crate::util::now_ms() as f64); format!("{:04}{:02}{:02}-{:02}{:02}{:02}", t.tm_year + 1900, t.tm_mon + 1, t.tm_mday, t.tm_hour, t.tm_min, t.tm_sec) }
 fn day_of(ms: f64) -> i32 { let t = local(ms); (t.tm_year + 1900) * 10000 + (t.tm_mon + 1) * 100 + t.tm_mday }
 fn start_of_day(ms: f64) -> f64 { let mut t = local(ms); (t.tm_hour, t.tm_min, t.tm_sec, t.tm_isdst) = (0, 0, 0, -1); (unsafe { libc::mktime(&mut t) }) as f64 * 1000.0 }
 /// The numbers of the last 24 hours or some days, of one environment and one provider or all.
