@@ -140,7 +140,7 @@ impl App {
         if self.chat_selected(id).is_some() { let mut l = vec![Item { keys: "Ctrl+C".into(), ..i("copy", "Copy", "copysel".into()) }]; if !self.cites(id).is_empty() { l.push(i("quotes", "Cite selection", "cite".into())); } return l; }
         // The message is the one whose buttons come next below the mouse.
         let (_, my) = self.pointer(); let c = &self.chats[id]; let py = my - c.body.y + c.top - c.column.1 - y; let row = part.tips.iter().filter(|t| t.1 == "Copy message" && t.0.y + t.0.h >= py).min_by_key(|t| t.0.y).map(|t| t.0); let Some(row) = row else { return vec![] }; let mut l = vec![];
-        for (r, d) in part.hits.iter().filter(|h| h.0.y == row.y) { match d { Do::Copy(t) if r.x == row.x => l.push(i("text-aa", "Copy message", format!("copy:{t}"))), Do::Fork(s, n) => l.push(i("git-fork", "Fork from here", format!("fork:{s},{n}"))), _ => {} } }
+        for (r, d) in part.hits.iter().filter(|h| h.0.y == row.y) { match d { Do::Copy(t) if r.x == row.x => l.push(i("text-aa", "Copy message", format!("copy:{t}"))), Do::Fork(s, n) => l.push(i("git-fork", "Fork from here", format!("fork:{s},{n}"))), Do::Act("again", v) => l.push(i("pencil-simple", "Edit from here", format!("again:{v}"))), _ => {} } }
         l
     }
     /// A link's file: its whole path, and the line after it (":12:3").
@@ -170,6 +170,7 @@ impl App {
         match k {
             "pic" => { let own: Vec<String> = self.chats.get(id).map_or(vec![], |c| c.files.iter().map(|f| st(f, "path").to_owned()).filter(|p| picture(p)).collect()); match own.iter().position(|p| p == v) { Some(at) => self.view_pics(id, own, at, true), None => self.chat_picture(id, v) } } "copypic" => copy_picture(v.into()), "copy" => set_clip(v.into(), false), "micuse" => self.mic_use(id, v), "micget" => self.mic_models(None), "reveal" => reveal(v), "link" => self.chat_link(id, v), "outside" => self.act(Act::Outside(v.into()), true), "beside" => self.web_beside(id, v), "file" => self.open_file(id, v),
             "vscode" => if !tv_core::files::open_in_vscode(&json!(v)) { self.say("Could not open VS Code"); }, "copysel" => if let Some(t) = self.chat_selected(id) { set_clip(t, false); }, "cite" => self.cite_sel(id), "jump" => self.chat_link(id, &format!("cite:{v}")), "thread" => self.open_thread(v), "remove" => self.chip_remove(id, v),
+            "again" => self.rewind_chat(id, v), "hush" => self.hush(),
             "fork" => if let Some((s, i)) = v.split_once(',').and_then(|(s, i)| Some((s.parse().ok()?, i.parse().ok()?))) { let _ = self.fork_chat(id, s, i); },
             "cut" | "copyin" => { if let Some(c) = self.chats.get_mut(id) { let s = c.edit.sel(); if !s.is_empty() { set_clip(c.edit.text[s].to_owned(), false); if k == "cut" { c.edit.put(""); c.tidy(); c.news = true; } } } self.keep_draft(id); } "paste" => crate::app::paste(format!("chat:{id}"), false), "all" => if let Some(c) = self.chats.get_mut(id) { c.edit.from = 0; c.edit.cur = c.edit.text.len(); c.news = true; },
             "part" => { let mut h = self.composer_hidden(); if h.iter().any(|x| x == v) { h.retain(|x| x != v); } else { h.push(v.into()); } crate::settings::put(self, "thread.composerHidden", json!(h)); self.redraw_chat(id); }

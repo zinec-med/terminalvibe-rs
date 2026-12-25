@@ -4,6 +4,7 @@ use crate::ask::Dialog;
 use crate::chat::now;
 use crate::model::{uuid, Group, Node, Tab};
 use serde_json::{json, Value};
+use std::path::PathBuf;
 
 fn st<'v>(v: &'v Value, k: &str) -> &'v str { v[k].as_str().unwrap_or("") }
 fn yes(v: &Value) -> bool { !matches!(v, Value::Null | Value::Bool(false)) && v != "" && v != 0 }
@@ -49,6 +50,33 @@ impl App {
         let v = self.chat_of(id); let new = uuid(); let title: String = format!("Fork: {}", v["title"].as_str().or(self.tab(id).map(|t| t.label())).unwrap_or("Chat")).chars().take(80).collect();
         let Ok(l) = tv_core::threads::fork(&json!({ "meta": self.chat_meta(id), "seg": seg, "item": item, "id": new, "title": title })) else { self.say("Could not fork this thread"); return None };
         let segs: Vec<Value> = l.as_array().into_iter().flatten().map(|s| { let mut s = s.clone(); s["used"] = json!(true); s }).collect(); let mut c = json!({ "createdAt": now(), "storeId": new, "title": title, "segments": segs, "forkOf": self.thread_key(id), "opts": self.pick_of(id).value() }); let cwd = self.chat_cwd(id); if cwd.is_empty() { c["scratch"] = json!(true); } else { c["cwd"] = json!(cwd); } Some(self.add_chat(Some(id), c, false))
+    }
+    pub fn thread_dir(&self, id: &str) -> String { let c = self.thread_chat(id).unwrap_or_default(); if yes(&c["scratch"]) { String::new() } else { self.chat_cwd(id) } }
+    /// A side chat and a subagent's thread stay with their parent.
+    pub fn can_move(&self, id: &str) -> bool { self.thread_chat(id).is_some_and(|c| !yes(&c["side"]) && !yes(&c["subagent"])) && !self.working.contains_key(id) && self.chats.get(id).is_none_or(|c| !c.sending && c.starting.is_none() && c.turn.is_none() && !c.live.as_ref().is_some_and(|l| l.busy || l.ask.is_some())) }
+    /// The thread goes on in another folder, or in none: its next message starts a session there that is told of the conversation so far. Files stay where they are.
+    pub fn move_thread(&mut self, id: &str, dir: &str) {
+        if !self.can_move(id) { return self.say("Stop the agent first"); } let was = self.chat_cwd(id); if dir == self.thread_dir(id) { return; } self.end_agent(id); self.leave_cli(id); let d = dir.to_owned();
+        self.thread_set(id, |c| {
+            for s in c["segments"].as_array_mut().into_iter().flatten() { if !yes(&s["cwd"]) { s["cwd"] = json!(was); } s["moved"] = json!(true); }
+            let Some(o) = c.as_object_mut() else { return }; o.remove("branch"); if d.is_empty() { o.insert("scratch".into(), json!(true)); o.remove("cwd"); } else { o.remove("scratch"); o.insert("cwd".into(), json!(d)); }
+        });
+        if !dir.is_empty() { if let Some(t) = self.model.of_tab(id).and_then(|w| w.holder(id)).and_then(|g| g.tabs.iter_mut().find(|t| t.id == id)) { t.set("cwd", json!(dir)); } }
+        self.foot_tick(id); self.redraw_chat(id); self.touch(); self.all = true; let n = if dir.is_empty() { "No project".into() } else { crate::shelf::folder(dir) };
+        self.toast(crate::toasts::Toast::new(crate::toasts::Kind::Plain, format!("Moved to {n}")).more("The next message runs there. Files stay where they are"));
+    }
+    /// Back to before a message, which comes into the composer to be changed. The thread as it was stays among the others. `at`: the session, the item for a fork, the item among those that are there.
+    pub fn rewind_chat(&mut self, id: &str, at: &str) {
+        let n: Vec<usize> = at.split(',').filter_map(|n| n.parse().ok()).collect(); let &[seg, item, here] = &n[..] else { return }; let Some(c) = self.chats.get_mut(id) else { return }; if c.work().is_some() { return self.say("Stop the agent first"); }
+        let Some(m) = c.segs.get(seg).and_then(|s| s.items.get(here)).map(|m| m.0.clone()) else { return }; let to = if item > 0 { Some((seg, item - 1)) } else { c.segs[..seg].iter().enumerate().rev().find(|s| !s.1.items.is_empty()).map(|(i, s)| (i, s.items.len() - 1 + s.meta["trimmed"].as_u64().unwrap_or(0) as usize)) };
+        let (was, v) = (self.thread_key(id), self.chat_of(id)); let title = v["title"].as_str().or(self.tab(id).map(|t| t.label())).unwrap_or("Chat").to_owned(); let (text, pics) = (crate::thread::said(st(&m, "text")).trim().to_owned(), m["images"].as_array().into_iter().flatten().filter_map(|p| p.as_str().map(PathBuf::from)).collect::<Vec<_>>());
+        if let Some((seg, item)) = to {
+            let new = uuid(); let Ok(l) = tv_core::threads::fork(&json!({ "meta": self.chat_meta(id), "seg": seg, "item": item, "id": new, "title": title })) else { return self.say("Could not go back in this thread") };
+            let segs: Vec<Value> = l.as_array().into_iter().flatten().map(|s| { let mut s = s.clone(); s["used"] = json!(true); s }).collect(); let mut n = json!({ "createdAt": now(), "storeId": new, "title": title, "segments": segs, "forkOf": was, "opts": self.pick_of(id).value() }); let cwd = self.chat_cwd(id); if cwd.is_empty() { n["scratch"] = json!(true); } else { n["cwd"] = json!(cwd); }
+            self.end_agent(id); self.chat_set(id, |c| if let Some(o) = c.as_object_mut() { o.remove("draft"); o.remove("draftFiles"); }); self.remember_thread(id); self.chat_set(id, |c| *c = n); self.chats.remove(id); self.show_chat(id); self.chat_label(id); self.layout();
+        } else { self.new_thread(id); }
+        self.set_draft(id, &text, vec![]); if !pics.is_empty() { self.chat_attach(id, pics); } self.focus(id); self.all = true;
+        self.toast(crate::toasts::Toast::new(crate::toasts::Kind::Plain, "Back to before that message").more("The thread as it was is kept. Files stay as they are").with("Open it", Act::Shelf("open".into(), was)));
     }
     /// A chat whose tab closes is kept with the others.
     pub fn remember_thread(&mut self, id: &str) {

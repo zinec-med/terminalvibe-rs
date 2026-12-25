@@ -20,7 +20,7 @@ pub fn start(s: &Shared, st: Start) -> Res<Value> {
     args.extend(st.args.iter().cloned());
     { let mut c = lock(s); c.claude.access = access; c.cwd = st.cwd(); c.env = Arc::new(st.env.clone()); }
     // A failed start is told by the exit event, as it would be a moment later.
-    if launch(s, &st.bin, args, &st.cwd(), &st.env, message).is_ok() { control(&mut lock(s), json!({ "subtype": "initialize" })); }
+    if launch(s, &st.bin, args, &st.cwd(), &st.env, message).is_ok() { let mut i = json!({ "subtype": "initialize" }); if st.opts["options"]["suggest"] == true { i["promptSuggestions"] = true.into(); } control(&mut lock(s), i); }
     Ok(json!({ "ok": true }))
 }
 fn control(c: &mut Core, r: Value) { c.seq += 1; c.write(&json!({ "type": "control_request", "request_id": format!("tv-{}", c.seq), "request": r })); }
@@ -60,6 +60,8 @@ pub fn message(c: &mut Core, m: &Value) {
                 c.idle((failed && !stopped).then(|| [text(&m["result"]), list, text(&m["subtype"])].into_iter().find(|t| !t.is_empty()).unwrap_or_default()));
             }
         }
+        // What the person may want to say next, a moment after the turn.
+        "prompt_suggestion" => { let t = text(&m["suggestion"]); if !t.trim().is_empty() { c.say("idea", json!({ "text": t.trim() })); } return; }
         "control_request" => return on_control(c, m),
         _ => {}
     }

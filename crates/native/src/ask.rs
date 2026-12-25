@@ -28,7 +28,7 @@ pub struct Dialog {
 /// What a line, colour and icon came to.
 #[derive(Default, Clone)] pub struct Said { pub text: String, pub color: Option<String>, pub icon: Option<Value> }
 /// What a chosen file is for.
-#[derive(Clone, PartialEq, Debug)] pub enum File { Icon, TabBack(String), WsBack(String), Back, ChatBack, Theme, Font, Folder, Attach(String), ChatDir(String), Project, Page(String, Wish) }
+#[derive(Clone, PartialEq, Debug)] pub enum File { Icon, TabBack(String), WsBack(String), Back, ChatBack, Theme, Font, Folder, Attach(String), ChatDir(String), Project, /** A thread, to another folder. */ Move(String), Page(String, Wish) }
 /// What a page wants of the file dialog.
 #[derive(Clone, PartialEq, Debug)] pub struct Wish { pub many: bool, pub folder: bool, pub kinds: Vec<String> }
 
@@ -148,7 +148,7 @@ impl App {
             // It hears of none, too: until then it takes no other click on its button.
             (Ok(l), File::Page(t, _)) => self.web.say(t, "files", json!({ "files": l.iter().map(|p| p.to_string_lossy()).collect::<Vec<_>>() })), (Ok(l), File::Attach(t)) if !l.is_empty() => { let t = t.clone(); self.all = true; self.chat_attach(&t, l) }
             (Ok(l), _) => for p in l { self.filed(what.clone(), &p) },
-            (Err(()), _) => { let under = self.dialog.take().map(Box::new); self.ask_line(Dialog { hold: match &what { File::Theme => "/home/me/theme.json", File::Font => "/home/me/font.ttf", File::Folder | File::Project | File::ChatDir(_) => "/home/me/projects", File::Page(_, w) if w.folder => "/home/me/projects", File::Page(..) | File::Attach(_) => "/home/me/file.txt", _ => "/home/me/picture.png" }, need: true, under, hint: "Install zenity or kdialog to choose it in a window".into(), ..Dialog::line(match &what { File::Theme => "Theme file", File::Font => "Font file", File::Folder | File::Project | File::ChatDir(_) => "Folder", File::Page(_, w) if w.folder => "Folder", File::Page(..) | File::Attach(_) => "File", _ => "Picture file" }, "", Act::Path(what)) }); }
+            (Err(()), _) => { let under = self.dialog.take().map(Box::new); self.ask_line(Dialog { hold: match &what { File::Theme => "/home/me/theme.json", File::Font => "/home/me/font.ttf", File::Folder | File::Project | File::Move(_) | File::ChatDir(_) => "/home/me/projects", File::Page(_, w) if w.folder => "/home/me/projects", File::Page(..) | File::Attach(_) => "/home/me/file.txt", _ => "/home/me/picture.png" }, need: true, under, hint: "Install zenity or kdialog to choose it in a window".into(), ..Dialog::line(match &what { File::Theme => "Theme file", File::Font => "Font file", File::Folder | File::Project | File::Move(_) | File::ChatDir(_) => "Folder", File::Page(_, w) if w.folder => "Folder", File::Page(..) | File::Attach(_) => "File", _ => "Picture file" }, "", Act::Path(what)) }); }
         }
     }
     /// A theme of the user's: checked, and kept with the app's settings under a name that is free.
@@ -185,7 +185,7 @@ impl App {
             File::Theme => { let e = match self.import_theme(p) { Ok(n) => format!("ok:{n}"), Err(e) => e }; self.sheet(|s, a| s.did(a, &format!("theme:{e}"))); }
             File::Font => if let Err(e) = self.import_font(p) { self.say(&e); },
             File::Folder => { self.choose("defaultTerminalPath", json!(p.to_string_lossy())); self.sheet(|s, a| s.did(a, "folder")); }
-            File::Attach(t) => self.chat_attach(&t, vec![p.to_path_buf()]), File::Project => { self.chat_in(Some(p.to_string_lossy().into_owned())); } File::ChatDir(t) => self.chat_act(&t, &format!("cwd:{}", p.to_string_lossy())),
+            File::Attach(t) => self.chat_attach(&t, vec![p.to_path_buf()]), File::Project => { self.chat_in(Some(p.to_string_lossy().into_owned())); } File::Move(t) => self.move_thread(&t, &p.to_string_lossy()), File::ChatDir(t) => self.chat_act(&t, &format!("cwd:{}", p.to_string_lossy())),
             File::Page(t, _) => self.web.say(&t, "files", json!({ "files": [p.to_string_lossy()] })),
             w => self.back_file(w, p),
         }

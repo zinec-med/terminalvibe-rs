@@ -17,7 +17,7 @@ const MODES: [(Mode, &str, &str); 5] = [(Tabs, "Tabs", "Search tabs…"), (Threa
 const BACK: u32 = 2; const MODE: u32 = 10; const FIND: u32 = 1; const ROW: u32 = 100; // a row has two: itself, and its bin
 
 #[derive(Clone)]
-enum Run { Key(&'static str), Settings, NewWs, Mode(Mode), Tab(String, String), Ws(String), Snippet(usize), NewSnippet, Page(String), Forget, Thread(String), In(Option<String>), Folder, NewProject(String), Clip(usize) }
+enum Run { Key(&'static str), Settings, NewWs, Mode(Mode), Tab(String, String), Ws(String), Snippet(usize), NewSnippet, Page(String), Forget, Thread(String), In(Option<String>), Folder, NewProject(String), Clip(usize), /** The thread that shows goes to another project. */ Move }
 struct Row { sub: String, was: (String, String), cwd: Option<String>, label: String, meta: String, code: bool, icon: &'static str, search: String, run: Run, del: Option<usize>, last: bool }
 impl Row {
     fn new(label: impl Into<String>, icon: &'static str, run: Run) -> Row { let label = label.into(); Row { sub: String::new(), was: Default::default(), cwd: None, search: label.clone(), label, meta: String::new(), code: false, icon, run, del: None, last: false } }
@@ -39,9 +39,10 @@ fn snippets() -> Vec<Value> { tv_core::store::json(SNIPPETS).and_then(|v| v.as_a
 fn keep(l: Vec<Value>) { tv_core::store::set_json(SNIPPETS, &Value::Array(l)); }
 pub fn add_snippet(name: &str, cmd: &str) { let mut l = snippets(); l.push(json!({ "name": name, "cmd": cmd })); keep(l); }
 
-pub struct Palette { mode: Mode, field: Field, all: Vec<Row>, list: Vec<usize>, sel: usize, top: i32, tall: i32, follow: bool, look_at: Option<Instant>, asked: u64, seeking: bool }
+pub struct Palette { mode: Mode, field: Field, all: Vec<Row>, list: Vec<usize>, sel: usize, top: i32, tall: i32, follow: bool, look_at: Option<Instant>, asked: u64, seeking: bool, /** The thread a project is looked for. */ goes: Option<String> }
 impl Palette {
-    pub fn new(a: &App, mode: Mode) -> Palette { let mut p = Palette { mode, field: Field::default(), all: vec![], list: vec![], sel: 0, top: 0, tall: 0, follow: false, look_at: None, asked: 0, seeking: false }; p.gather(a); p }
+    pub fn new(a: &App, mode: Mode) -> Palette { let mut p = Palette { mode, field: Field::default(), all: vec![], list: vec![], sel: 0, top: 0, tall: 0, follow: false, look_at: None, asked: 0, seeking: false, goes: None }; p.gather(a); p }
+    pub fn moving(a: &App, id: &str) -> Palette { let mut p = Palette::new(a, Projects); p.goes = Some(id.into()); let was = a.thread_dir(id); p.all.retain(|r| !matches!(&r.run, Run::NewProject(_)) && !matches!(&r.run, Run::In(d) if d.as_deref().unwrap_or("") == was)); if let Some(i) = p.all.iter().position(|r| matches!(&r.run, Run::In(None))) { let r = p.all.remove(i); let n = p.all.iter().filter(|r| matches!(&r.run, Run::In(_))).count(); p.all.insert(n, r); } p.look(); p }
     fn gather(&mut self, a: &App) {
         self.all = match self.mode {
             Tabs => a.model.ws.iter().flat_map(|w| w.tabs().into_iter().map(|t| Row::new(t.label(), if t.web() { "globe-hemisphere-west" } else { "terminal-window" }, Run::Tab(w.id.clone(), t.id.clone())).meta(w.label(), false)).collect::<Vec<_>>()).collect(),
@@ -61,6 +62,7 @@ impl Palette {
                     k("Move tab left", "moveTabLeft", "arrow-left"), k("Previous tab", "prevTab", "arrow-left"), k("Next workspace", "nextWorkspace", "caret-double-down"), k("Previous workspace", "prevWorkspace", "caret-double-up"), k("Maximize / restore tab", "maximizeTab", "arrows-out"), k("Toggle sidebar", "toggleSidebar", "sidebar-simple"),
                     k("Switch profile…", "profiles", "user-switch"), Row::new("New workspace", "folder-plus", Run::NewWs), k(&streamer, "streamerMode", "eye-slash"), Row::new("Open settings", "gear", Run::Settings)];
                 for (key, icon) in [("reopenTab", "arrow-counter-clockwise"), ("typeAll", "keyboard"), ("chatDetail", "list-checks"), ("paneNumbers", "list-ordered"), ("nextLayout", "layout-grid"), ("spreadPanes", "equal"), ("layoutColumns", "columns"), ("layoutRows", "rows"), ("layoutMainLeft", "sidebar-simple"), ("layoutMainTop", "square-split-vertical"), ("layoutTiled", "squares-four"), ("swapNext", "arrow-left-right"), ("swapPrev", "arrow-left-right"), ("rotatePanes", "arrows-clockwise"), ("prevPrompt", "arrow-up"), ("nextPrompt", "arrow-down-to-line"), ("copyOutput", "copy"), ("copyMode", "text-aa"), ("pasteHistory", "clipboard-text"), ("restartTerminal", "arrow-clockwise"), ("saveOutput", "download-simple"), ("logOutput", "file-text"), ("watchTalk", "bell"), ("watchHush", "bell"), ("nextAlert", "bell"), ("openWork", "git-diff"), ("pickModel", "robot"), ("effortUp", "arrow-up-to-line"), ("effortDown", "arrow-down-to-line"), ("nextAccess", "shield"), ("shortcutList", "keyboard"), ("lastPane", "arrow-u-up-left"), ("lastTab", "arrow-u-up-left"), ("growLeft", "arrow-left-to-line"), ("growRight", "arrow-right-to-line"), ("growUp", "arrow-up-to-line"), ("growDown", "arrow-down-to-line")] { if let Some(s) = crate::SHORTCUTS.iter().find(|s| s.0 == key) { l.push(k(s.2, key, icon)); } }
+                if a.active().is_some_and(|t| a.is_chat(&t) && a.can_move(&t)) { l.push(Row::new("Move thread to project…", "folder-open", Run::Move)); }
                 l.extend(a.model.ws.iter().map(|w| Row::new(format!("Workspace: {}", w.label()), "squares-four", Run::Ws(w.id.clone()))));
                 l
             }
@@ -105,7 +107,8 @@ impl Palette {
             Run::Clip(i) => if let Some(t) = crate::marks::clips().get(i) { let to = a.active().map(|t| if a.is_chat(&t) { format!("chat:{t}") } else if a.web.page(&t).is_some() { format!("page:{t}") } else { t }); if let Some(to) = to { crate::app::tell_paste(to, t.clone()); } },
             Run::NewSnippet => a.prompt("Snippet name", "", Act::SnippetName),
             Run::Page(u) => match a.active().filter(|t| a.web.page(t).is_some()) { Some(t) => a.navigate(&t, &u), None => a.new_web(None, &u, None) },
-            Run::Forget => a.act(Act::Forget, false), Run::Thread(id) => { a.open_thread(&id); let q = self.field.text.trim().to_owned(); if self.mode == Threads && !q.is_empty() { a.find_there(q); } } Run::In(d) => { a.chat_in(d); } Run::Folder => crate::files::choose(crate::ask::File::Project),
+            Run::Forget => a.act(Act::Forget, false), Run::Thread(id) => { a.open_thread(&id); let q = self.field.text.trim().to_owned(); if self.mode == Threads && !q.is_empty() { a.find_there(q); } } Run::In(d) => match self.goes.take() { Some(id) => a.move_thread(&id, d.as_deref().unwrap_or("")), None => { a.chat_in(d); } }, Run::Folder => crate::files::choose(match self.goes.take() { Some(id) => crate::ask::File::Move(id), None => crate::ask::File::Project }),
+            Run::Move => if let Some(id) = a.active() { let p = Palette::moving(a, &id); *self = p; return true; },
             Run::NewProject(up) => { let h = tv_core::util::show(&tv_core::util::home()); let d = if up.is_empty() { "~".into() } else { up.strip_prefix(&h).map_or(up.clone(), |r| format!("~{r}")) }; a.ask_line(crate::ask::Dialog { mark: icon("folder-simple-plus"), hold: "name", hint: format!("in {d}"), need: true, ok: "Create", ..crate::ask::Dialog::line("New project", "", Act::NewProject(up)) }); }
         }
         false
@@ -145,7 +148,7 @@ impl Sheet for Palette {
         let y = r.y + if pro { one } else { z(49.0) };
         cv.icon(r.x as f32 + if pro { 29.0 } else { 25.0 } * k, y as f32 + if pro { 26.0 } else { 25.5 } * k, if pro { icon("arrow-left") } else { SEARCH }, 16.0 * k, if pro && p.on(BACK) { t.fg } else { t.dim }, false);
         let (x, fw) = (r.x + z(if pro { 51.0 } else { 43.0 }), r.w - z(if pro { 68.0 } else { 60.0 }));
-        if self.field.text.is_empty() { cv.text(x, y + z(31.0), MODES.iter().find(|m| m.0 == self.mode).map_or(if self.mode == Clips { "Paste something copied before…" } else { "Search projects…" }, |m| m.2), REGULAR, 14.0 * k, t.dim); }
+        if self.field.text.is_empty() { cv.text(x, y + z(31.0), MODES.iter().find(|m| m.0 == self.mode).map_or(if self.goes.is_some() { "Move the thread to…" } else if self.mode == Clips { "Paste something copied before…" } else { "Search projects…" }, |m| m.2), REGULAR, 14.0 * k, t.dim); }
         field(cv, &self.field, x, y + z(31.0), fw, 14.0 * k, &t, k);
         a.hits.push((Rect::new(r.x, y, r.w, z(52.0)), crate::app::Hit::Sheet(FIND)));
         if pro { a.hits.push((Rect::new(r.x + z(17.0), y + z(14.0), z(24.0), z(24.0)), crate::app::Hit::Sheet(BACK))); } else { cv.fill(Rect::new(r.x, y + z(52.0) - one, r.w, one), t.line); }
