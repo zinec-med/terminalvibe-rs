@@ -434,6 +434,7 @@ impl App {
     pub fn engine_over(&mut self) { self.docks.clear(); self.all = true; self.layout(); }
     /// Which browser draws the pages, as the settings have it.
     pub fn web_engine(&mut self) {
+        if std::env::var_os("LOOK_GET").is_some() { static ONE: std::sync::Once = std::sync::Once::new(); ONE.call_once(|| self.get_engine()); }
         let v = crate::settings::value(self, "browserEngine"); let v = v.as_str().unwrap_or("").to_owned(); let to = if v == "custom" { crate::settings::value(self, "browserPath").as_str().unwrap_or("").trim().to_owned() } else { v }; let to = if to.is_empty() || std::path::Path::new(&to).is_file() { to } else { String::new() };
         if to != self.web.browser { self.web.other(to); self.engine_over(); }
     }

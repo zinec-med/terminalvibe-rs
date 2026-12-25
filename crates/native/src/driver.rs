@@ -166,6 +166,7 @@ pub fn start(exe: &Path, k: f32, turn: u32, own_windows: bool, stage: u32, way: 
     if stage == 0 && tv_core::config::low_memory() { c.args(["--renderer-process-limit=1", "--process-per-site", "--enable-low-end-device-mode"]); }
     if std::env::args().any(|a| a == "--no-sandbox") { c.arg("--no-sandbox"); }
     if let Ok(l) = std::env::var("LOOK_FLAGS") { c.args(l.split_whitespace()); }
+    if let Ok(l) = std::env::var("LOOK_FLAGS") { c.args(l.split_whitespace()); }
     let mut says = None; if std::env::var_os("TERMINALVIBE_WEB_LOG").is_none() { let (from, to) = std::io::pipe()?; c.stderr(to); says = Some(from); }
     let child = c.stdin(Stdio::null()).stdout(Stdio::null()).spawn()?; drop((theirs, out, c));
     if let Some(mut from) = says { std::thread::spawn(move || { let mut b = [0u8; 2048]; while let Ok(n @ 1..) = from.read(&mut b) { if TURN.load(SeqCst) != turn { continue; } let mut w = WORDS.lock().unwrap(); w.extend_from_slice(&b[..n]); if w.len() > 8192 { let cut = w.len() - 4096; w.drain(..cut); } } }); }
