@@ -79,6 +79,7 @@ impl Sheet for Secret {
         }
         let e = wrong(self.name.text.trim()); if !e.is_empty() { cv.fit(x, foot.y + z(27.2), end - x, &e, REGULAR, 12.0 * k, t.error); }
     }
+    fn tip(&self, _a: &App, part: u32) -> Option<String> { (part == EYE).then(|| if self.show { "Hide secret" } else { "Show secret" }.into()) }
     fn cursor(&self, _a: &App, part: u32) -> u8 { match part { NAME | VALUE => 1, 0 => 2, GIVE if !self.ready() => 2, _ => 0 } }
     fn click(&mut self, a: &mut App, part: u32, n: u8) -> bool {
         self.keys = false; if part != NAME && part != VALUE { return self.does(a, part); } self.on = part; let _ = (a, n); true

@@ -28,6 +28,10 @@ fn own_files(files: &[Value], rest: &[(&Value, usize)], mixed: impl Fn(i64) -> b
 #[derive(Clone, Default)] pub struct Pending { pub id: String, pub text: String, pub images: Vec<String>, pub at: i64, pub after: i64, pub steer: bool, pub opts: Value, pub submitted: bool }
 /// What the agent is doing now.
 #[derive(Clone, Default)] pub struct Work { pub label: String, pub since: i64, pub wait: bool }
+/// What a subagent does now, by the last thing it said.
+pub fn doing(last: &Value) -> String {
+    let t = if last["role"] == "tool" { let s = shown_tool(last); one_line(&format!("{} {}", s.0, s.1)).trim().to_owned() } else if last["role"] == "thinking" { String::new() } else { one_line(st(last, "text")).chars().take(80).collect() }; if t.is_empty() { "Thinking".into() } else { t }
+}
 /// Everything the transcript shows.
 pub struct View<'a> { pub chat: &'a Value, pub segs: &'a [Seg], pub given: &'a [Value], pub agents: &'a Agents, pub open: &'a HashSet<String>, pub pending: &'a [Pending], pub work: Option<&'a Work>, pub alive: bool, /** It tells of what runs in the background itself. */ pub tells: bool, pub awaiting: bool, pub most: usize, pub cwd: &'a str, pub diffs: &'a dyn Fn(i64, Option<i64>) -> Option<(Vec<Value>, Option<String>)>, pub high: i32, pub now: i64, pub parent: Option<String>, pub lines: &'a [Line], pub signed: &'a Value, /** Whether another chat worked in this folder in that time. */ pub mixed: &'a dyn Fn(i64, i64) -> bool, /** When what the agent works on now was asked. */ pub turn_at: i64, /** The message that was gone to. */ pub gone_to: i64 }
 /// About a side chat: when, the words before its name, its name, and what became of it. `waits`: for the next message, and can be left out.
