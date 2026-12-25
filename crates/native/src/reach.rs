@@ -126,7 +126,7 @@ impl App {
             }
             // Snippets and history.
             "snippets" => { if let Some(l) = a[0].as_array() { palette::keep(l.iter().filter(|v| v["name"].is_string() && v["cmd"].is_string()).map(|v| json!({ "name": v["name"], "cmd": v["cmd"] })).collect()); } ok(json!(palette::snippets())) }
-            "snippet" => { let c = s(1); let t = if s(0).is_empty() { self.active_tv().map(|t| t.0).ok_or("No terminal is active")? } else { s(0) }; if crate::term::get(&t).is_none() { self.far_go(&t)?; self.layout(); } self.pasted(&t, &c); if a[2] == true { self.send(&t, b"\r"); } ok(json!(true)) }
+            "snippet" => { let c = s(1); let t = if s(0).is_empty() { self.active_tv().map(|t| t.0).ok_or("No terminal is active")? } else { s(0) }; if crate::term::get(&t).is_none() { /* Its shell starts first, and takes it then. */ let line = if a[2] == true { format!("{c}\r") } else { c }; crate::app::RUNS.lock().unwrap().insert(t.clone(), line); return self.far_go(&t).inspect_err(|_| { crate::app::RUNS.lock().unwrap().remove(&t); }).map(|_| Then::Now(json!(true))); } self.pasted(&t, &c); if a[2] == true { self.send(&t, b"\r"); } ok(json!(true)) }
             "history" => { if a[0] == "clear" { web::save_history(vec![]); } else if let Some(u) = a[0]["remove"].as_str() { let mut l = web::history(); l.retain(|v| v["url"] != u); web::save_history(l); } ok(json!(web::history())) }
             // Web pages.
             "new" => {
