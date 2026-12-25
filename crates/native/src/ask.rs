@@ -33,6 +33,14 @@ pub struct Dialog {
 #[derive(Clone, PartialEq, Debug)] pub struct Wish { pub many: bool, pub folder: bool, pub kinds: Vec<String> }
 
 pub const SWATCHES: [&str; 8] = ["", "#f38ba8", "#fab387", "#f9e2af", "#a6e3a1", "#89b4fa", "#cba6f7", "#f5c2e7"];
+/// The ready colours of a dialog; for the app's own ground and text, ones that suit them.
+fn swatches(act: &Act, dark: bool) -> [&'static str; 8] {
+    match act {
+        Act::Tint("bg") if dark => ["", "#000000", "#11111b", "#1a1b26", "#1c1917", "#0f1a17", "#1f1420", "#232730"], Act::Tint("bg") => ["", "#ffffff", "#faf7f2", "#f1f5f9", "#f3f7f0", "#fdf2f4", "#f3f0fa", "#e9ecef"],
+        Act::Tint("fg") if dark => ["", "#ffffff", "#e6e1d6", "#cdd6f4", "#c9d1d9", "#d4e4d4", "#f0d9e4", "#b8c0cc"], Act::Tint("fg") => ["", "#000000", "#1f2328", "#3b322a", "#24344d", "#22382c", "#4a2435", "#4b5563"],
+        _ => SWATCHES,
+    }
+}
 const ICON: u32 = 1; const CLEAR: u32 = 2; const SWATCH: u32 = 10; const OWN: u32 = 18; const GROUND: u32 = 20; const FIND: u32 = 21; const HEX: u32 = 22; const SHADE: u32 = 23; const HUE: u32 = 24; const ALPHA: u32 = 25; const DONE: u32 = 26; const CELL: u32 = 100; const AGAIN: u32 = 27; const PROC: u32 = 30; const MOST: usize = 6;
 
 /// Hue in turns, the rest 0 to 1.
@@ -101,6 +109,7 @@ impl App {
         }
     }
     fn ask_click(&mut self, p: u32) {
+        let dark = self.dark();
         let Some(d) = &mut self.dialog else { return };
         match p {
             ICON => match d.icon {
@@ -114,11 +123,11 @@ impl App {
             },
             CLEAR => if let Some(i) = &mut d.icon { i.1 = json!(""); },
             OWN => {
-                let now = d.color.clone().filter(|c| hex(c).is_some()).unwrap_or("#89b4fa".into());
+                let now = d.color.clone().filter(|c| hex(c).is_some()).unwrap_or_else(|| match d.act { Act::Tint(k) => format!("#{:06x}", match k { "bg" => self.theme.bg, "fg" => self.theme.fg, _ => self.theme.accent }), _ => "#89b4fa".into() });
                 let (hue, sat, val) = hsv(hex(&now).unwrap());
                 d.pop = Pop::Color { hue, sat, val, alpha: now.get(7..9).and_then(|a| u8::from_str_radix(a, 16).ok()).map_or(1.0, |a| a as f32 / 255.0), field: Field { cur: now.len(), all: true, text: now, ..Default::default() } };
             }
-            SWATCH..OWN => { d.color = Some(SWATCHES[(p - SWATCH) as usize].into()); d.pop = Pop::None; }
+            SWATCH..OWN => { d.color = Some(swatches(&d.act, dark)[(p - SWATCH) as usize].into()); d.pop = Pop::None; }
             SHADE..=ALPHA => { self.ask_drag(p); self.drag_ask(p); }
             DONE => d.pop = Pop::None, AGAIN => if let Some(a) = &mut d.again { a.1 = !a.1; },
             CELL.. => { let got = if let Pop::Icons { list, .. } = &d.pop { list.get((p - CELL) as usize).map(|i| &icons::all()[*i]) } else { None }; if let Some((n, c)) = got { d.icon = Some((Kind::Glyph, json!({ "lucide": n, "cp": c }))); d.pop = Pop::None; } }
@@ -139,7 +148,7 @@ impl App {
     pub fn ask_tip(&self, p: u32) -> Option<String> {
         let d = self.dialog.as_ref()?;
         if (PROC..CELL).contains(&p) { let i = (p - PROC) as usize; return if i < MOST { d.procs.get(i).map(|p| p.tip.clone()).filter(|t| !t.is_empty()) } else { Some(d.procs.iter().skip(MOST).map(|p| if p.tip.is_empty() { p.name.as_str() } else { &p.tip }).collect::<Vec<_>>().join(", ")) }; }
-        Some(match p { ICON if d.icon.as_ref()?.0 == Kind::Glyph => "Choose an icon".into(), ICON => "Choose a picture".into(), CLEAR => "Remove icon".into(), SWATCH => "None".into(), SWATCH..OWN => ["", "Red", "Orange", "Yellow", "Green", "Blue", "Purple", "Pink"].get((p - SWATCH) as usize)?.to_string(), OWN => "Custom color…".into(),
+        Some(match p { ICON if d.icon.as_ref()?.0 == Kind::Glyph => "Choose an icon".into(), ICON => "Choose a picture".into(), CLEAR => "Remove icon".into(), SWATCH => "None".into(), SWATCH..OWN if matches!(d.act, Act::Tint("bg" | "fg")) => swatches(&d.act, self.dark())[(p - SWATCH) as usize].into(), SWATCH..OWN => ["", "Red", "Orange", "Yellow", "Green", "Blue", "Purple", "Pink"].get((p - SWATCH) as usize)?.to_string(), OWN => "Custom color…".into(),
             CELL.. => { let Pop::Icons { list, .. } = &d.pop else { return None }; icons::all()[*list.get((p - CELL) as usize)?].0.clone() } _ => return None })
     }
     /// The system's dialog answered; where it has none, the file's path is asked for here.
@@ -243,15 +252,15 @@ pub fn paint(a: &mut App, cv: &mut Canvas) {
     let mut own = Rect::default();
     if let Some(c) = &d.color {
         let y = r.y + top;
-        cv.text(r.x + one + z(16.0), y + z(24.4), "Tab color", MEDIUM, 12.0 * k, t.muted);
-        let set = SWATCHES.iter().position(|s| s == c);
+        cv.text(r.x + one + z(16.0), y + z(24.4), if matches!(d.act, Act::Tint(_)) { "Without one: the theme's own" } else { "Tab color" }, MEDIUM, 12.0 * k, t.muted);
+        let ready = swatches(&d.act, a.dark()); let set = ready.iter().position(|s| s == c);
         for i in 0..9u32 {
             let b = Rect::new(r.x + one + z(16.0 + 32.0 * i as f32), y + z(37.0), z(24.0), z(24.0)); let part = SWATCH + i;
             let on = set.map_or(8, |s| s as u32) == i;
             if on && i != 0 { cv.round(b.inset(-z(4.0)), 16.0 * k, t.accent, 1.0, 2.0); cv.round(b.inset(-z(2.0)), 14.0 * k, t.bg, 1.0, 2.0); }
             let (cx, cy) = (b.x as f32 + 12.0 * k, b.y as f32 + 12.0 * k);
             if i == 8 && !on { cv.wheel(cx, cy, 12.0 * k, |f| WHEEL.windows(2).nth((f * 8.0) as usize).map_or(WHEEL[0], |p| mix(p[0], p[1], f * 8.0 % 1.0))); cv.text(b.x + z(9.0), b.y + z(17.0), "+", REGULAR, 11.0 * k, mix(0xc8c8c8, t.muted, 0.5)); cv.text(b.x + z(9.0), b.y + z(16.0), "+", REGULAR, 11.0 * k, t.muted); }
-            else { cv.round(b, 12.0 * k, if i == 8 { hex(c).unwrap_or(t.bg) } else { hex(SWATCHES[i as usize]).unwrap_or(t.bg) }, 1.0, 2.0); }
+            else { cv.round(b, 12.0 * k, if i == 8 { hex(c).unwrap_or(t.bg) } else { hex(ready[i as usize]).unwrap_or(t.bg) }, 1.0, 2.0); if matches!(d.act, Act::Tint("bg" | "fg")) { cv.ring(b, k, mix(t.bg, t.fg, 0.25)); } }
             if i == 0 { cv.ring(b, k, t.border); cv.icon(cx, cy, crate::app::CLOSE, 11.0 * k, t.muted, false); }
             if a.hover == Hit::Ask(part) && (!on || i == 0) { cv.ring(b, k, t.muted); }
             if i == 8 { own = b; }

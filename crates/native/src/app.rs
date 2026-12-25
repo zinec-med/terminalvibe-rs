@@ -55,7 +55,7 @@ pub enum Act {
     Agents(String), /** A tab, and what its menu does with it. */ More(String, &'static str), /** Changes that were taken back come again. */ Work(String), #[default] Nothing, Go(String), AskWs, MakeWs, Pin(bool, String), Into(String, Option<String>), FolderFor(String), Lock(String), Profile(String), Path(File), Unback(File), Choose(File), Away(String, String), Join(String, Option<String>), Part(String), Float(String), DockTab(String), LaneName(String, String), Lane(String, String, Lane),
     NewTab(String), NewIn(String), NewWs(Option<String>), Rename(String), RenameWs(String), RenameFolder(String), AddFolder, CloseTab(String), /** A locked tab was let go: what runs in it is still asked about. */ Unlocked(String), CloseMany(Vec<String>), CloseWs(String), DropFolder(String),
     SplitRight(String), SplitDown(String), Full(String), Copy(String), Paste(String), All(String), Clear(String), Find(String), Quit,
-    NewWeb(String, String), Web(String, &'static str), Allowed, Word(String, String), PagePick(String, i64), CopyImage(String, String), CopyText(String), Outside(String), Inspect(String, i32, i32), Dock(String, &'static str), Untool(String), History(String), Forget, Complete, Sheet(String), SnippetName, /** What a key does, by its name. */ Key(&'static str), Snippet(String), Chat(String, String), NewChat(String), Shelf(String, String), NewProject(String), Beside(String, String),
+    NewWeb(String, String), Web(String, &'static str), Allowed, Word(String, String), PagePick(String, i64), CopyImage(String, String), CopyText(String), Outside(String), Inspect(String, i32, i32), Dock(String, &'static str), Untool(String), History(String), Forget, Complete, Sheet(String), SnippetName, /** A colour of the app, and all of them as a theme. */ Tint(&'static str), SaveTheme, DropTheme(String), /** What a key does, by its name. */ Key(&'static str), Snippet(String), Chat(String, String), NewChat(String), Shelf(String, String), NewProject(String), Beside(String, String),
 }
 /// Said when the last one would be closed.
 pub const KEEPS: &str = "A workspace keeps at least one terminal or chat";
@@ -76,6 +76,8 @@ pub struct App {
     pub panes: Vec<Pane>, pub sashes: Vec<Sash>, pub hits: Vec<(Rect, Hit)>, pub hover: Hit, pub menu: Option<Menu>, /** What was clicked to open it: another click there only closes it. */ menu_by: Hit, pub dialog: Option<Dialog>, pub find: Option<Find>, pub past: Option<Drawer>, pub sheet: Option<Box<dyn crate::sheet::Sheet>>, pub toasts: crate::toasts::Toasts, pub backs: Vec<std::rc::Rc<crate::back::Back>>, pub zooms: HashMap<String, (i32, Type)>, pub picked: Vec<String>, chosen: std::collections::BTreeSet<String>, pub pics: crate::pics::Pics, pub front: Vec<String>, pub recent: Vec<String>, pub unnoted: std::collections::HashSet<String>, pub drop_half: Option<(String, Half)>, pub lane_at: Option<(String, bool, Rect)>, pub said: Said, pub side_top: i32, pub side_tall: i32, pub side_spot: Option<crate::side::Spot>,
     /// The page that has the whole screen (a video, say).
     pub filled: Option<String>,
+    /// The colour of the app that is being chosen.
+    tried: Option<(&'static str, String)>,
     pub focused: bool, pub maximized: bool, pub hidden: bool, pub side: bool, pub peek: bool, pub working: HashMap<String, Instant>, pub cli: HashMap<String, crate::cli::Cli>, pub dictate: crate::dictate::Dictate, pub blocks: crate::blocks::Blocks,
     /// The chat whose composer would take what is dragged. Files from outside are held over the window.
     /// What the text under the mouse points to; the cell that was looked at; the agent that ran last in a terminal; what was just dropped on one.
@@ -101,7 +103,7 @@ impl App {
         let look = Look { scrollback: 10000, cursor: CursorShape::Block, blink: true };
         let mut a = App { keyed: false, reborn: None, numbers: None, gone: vec![], alerts: vec![], watched: HashMap::new(), watch_at: None, sought: String::new(), beside: HashMap::new(), extras: HashMap::new(), cuts: HashMap::new(), inner: None, panel_w: crate::panel::width(), unpacked: Default::default(), chats: HashMap::new(), chat_mode: String::new(), limits: Default::default(), shelf: crate::shelf::Shelf::new(), updates: Default::default(), pulls: HashMap::new(), checks: HashMap::new(), checks_at: None, switching: None, sweep: None, spins: vec![], spin_at: now, lists: HashMap::new(), agents: Default::default(), closed: vec![], fonts: Fonts::new(), theme, model: Model::default(), set: Value::Null, scale: 1.0, size: (1200, 684), ty, look, panes: vec![], sashes: vec![], hits: vec![], hover: Hit::None, menu: None, menu_by: Hit::None, dialog: None, find: None, past: None, sheet: None, toasts: Default::default(), backs: vec![], zooms: HashMap::new(), picked: vec![], chosen: Default::default(), pics: Default::default(), front: vec![], recent: vec![], unnoted: Default::default(), drop_half: None, lane_at: None, said: Said::default(), side_top: 0, side_tall: 0, side_spot: None,
             focused: true, maximized: false, hidden: false, side: true, peek: false, #[cfg(windows)] homes: HashMap::new(), working: HashMap::new(), cli: HashMap::new(), dictate: Default::default(), blocks: Default::default(), refer: None, refer_at: None, last_agent: HashMap::new(), askers: HashMap::new(), room: Default::default(), phoned: HashMap::new(), lift: None, dropped_note: None, attach_on: None, drop_on: None, voice: None, files_over: false, text_over: false, side_w: 200.0, blink_on: true, caret_at: now, typed: now, writes: vec![], motion: Default::default(), near: false, top: false, soft: false, repaint: false, hold: None, reels: vec![], areas: vec![], low: 0, scroll_at: (-1, -1), spot: None, beam: None, beams: false, pops: vec![], popped: vec![], hand: None, tugs: false, grown: false, again_at: 0, all: true, again: false, window: None, quit: false, end_all: false, drop_at: None, slid: HashMap::new(), logos: Default::default(), running: HashMap::new(), programs_at: None,
-            tip: None, tip_at: None, hint: None, tip_warm: now, drops: vec![], drop_by: None, wayland: false, covers: vec![], keys_at: now, keys_gone: false, clicked_page: false, filled: None, web: Web::default(), over: HashMap::new(), asks: HashMap::new(), ask_at: None, secrets: vec![], under: None, ended: Default::default(), bar: None, web_at: String::new(), docks: HashMap::new(), dock: web::dock(), tick_at: now,
+            tip: None, tip_at: None, hint: None, tip_warm: now, drops: vec![], drop_by: None, wayland: false, covers: vec![], keys_at: now, keys_gone: false, clicked_page: false, filled: None, tried: None, web: Web::default(), over: HashMap::new(), asks: HashMap::new(), ask_at: None, secrets: vec![], under: None, ended: Default::default(), bar: None, web_at: String::new(), docks: HashMap::new(), dock: web::dock(), tick_at: now,
             scanned: None, mouse: (-1, -1), mods: ModifiersState::empty(), drag: None, clicks: (now, (0, 0), 0), wheel: 0.0, state_seen: seen(), save_at: None, tick: false };
         a.open_state();
         a
@@ -125,12 +127,35 @@ impl App {
     }
     /// A tab's page, shell and screen end.
     pub fn end_tab(&mut self, id: String) { crate::alerts::forget(&id); self.end_beside(&id); self.unpacked.remove(&id); self.cli.remove(&id); if self.chats.contains_key(&id) { self.end_agent(&id); self.chats.remove(&id); } self.web.close(&id); self.docks.remove(&id); std::thread::spawn(move || { terms::close(&id); term::forget(&id); PROXY.get().map(|p| p.send_event(Ev::Freed)); }); }
+    /// The colours: the theme's, with the user's own, and the one that is being chosen.
+    fn retheme(&mut self, set: &Value) {
+        let side = if self.light(set) { "light" } else { "dark" }; let mut own = if set["themeColors"].is_object() { set["themeColors"].clone() } else { json!({}) };
+        if let Some((k, c)) = &self.tried { own[side][*k] = json!(c); }
+        self.theme = crate::theme::of(&json!({ "theme": set["theme"], "colorScheme": side, "themeColors": own })); term::set_colours(&self.theme);
+    }
+    /// While a colour of the app is chosen, the app has it already.
+    fn try_colour(&mut self) {
+        let now = self.dialog.as_ref().and_then(|d| if let Act::Tint(k) = d.act { Some((k, d.color.clone().unwrap_or_default())) } else { None }); if now == self.tried { return; }
+        self.tried = now; let set = self.set.clone(); self.retheme(&set); self.all = true;
+    }
+    /// The user's own colours in this light: "bg", "fg", "accent".
+    pub fn tint(&self, k: &str) -> Option<String> { self.set["themeColors"][if self.light(&self.set) { "light" } else { "dark" }][k].as_str().filter(|c| crate::theme::hex(c).is_some()).map(str::to_owned) }
+    pub fn set_tint(&mut self, k: &str, c: &str) {
+        let side = if self.light(&self.set) { "light" } else { "dark" }; let mut v = self.set["themeColors"].clone(); if !v.is_object() { v = json!({}); } if !v[side].is_object() { v[side] = json!({}); }
+        let o = v[side].as_object_mut().unwrap(); if k.is_empty() { o.clear(); } else if c.is_empty() { o.remove(k); } else { o.insert(k.into(), json!(c)); } self.choose("themeColors", v);
+    }
+    /// The colours as they are now, as a theme with a name.
+    fn save_theme(&mut self, name: &str) {
+        let base = name.replace(['/', '\\', '\0', ':', '*', '?', '"', '<', '>', '|'], "-"); let d = tv_core::util::config_dir().join("themes"); let own = crate::theme::Theme::list();
+        let name = (1..).map(|n| if n == 1 { base.clone() } else { format!("{base} ({n})") }).find(|n| own[n].is_null() && !d.join(format!("{n}.json")).exists()).unwrap();
+        let _ = std::fs::create_dir_all(&d); if !tv_core::config::write_text(&d.join(format!("{name}.json")), &serde_json::to_string_pretty(&self.theme.to_json(&name)).unwrap()) { return self.say("Could not save the theme"); }
+        self.set_tint("", ""); self.choose("theme", json!(name)); self.toast(crate::toasts::Toast::new(crate::toasts::Kind::Good, format!("“{name}” saved")).more("It is under Themes, and a file in the themes folder that you can give to others"));
+    }
     /// The settings the complete app saved.
     fn settings(&mut self, set: Value) {
         { let s = &set["streamerSettings"]; let old = !s.is_object() && set["threadSettings"]["usernames"] == "blur"; if crate::veil::set(s["enabled"] == true || old, if old { set["hideEmails"] != false } else { s["emails"] != false }, s["usernames"] != false) { let l: Vec<String> = self.chats.keys().cloned().collect(); for id in l { self.redraw_chat(&id); } self.all = true; } }
         crate::web::GPU.store(set["gpu"].as_bool().unwrap_or(crate::web::CARD), std::sync::atomic::Ordering::SeqCst);
-        self.theme = crate::theme::of(&json!({ "theme": set["theme"], "colorScheme": if self.light(&set) { "light" } else { "dark" } }));
-        term::set_colours(&self.theme);
+        self.retheme(&set);
         self.look = Look {
             scrollback: num(&set["scrollback"], 10000.0).clamp(0.0, 100000.0) as usize, blink: set["cursorBlink"] != false,
             cursor: match set["cursorStyle"].as_str() { Some("bar") => CursorShape::Beam, Some("underline") => CursorShape::Underline, _ => CursorShape::Block },
@@ -955,7 +980,7 @@ impl App {
         }
     }
     pub fn programs_soon(&mut self, ms: u64) { let t = Instant::now() + Duration::from_millis(ms); if self.programs_at.is_none_or(|p| p > t) { self.programs_at = Some(t); } }
-    pub fn prompt(&mut self, label: &str, text: &str, act: Act) { self.ask_line(Dialog { need: matches!(act, Act::SnippetName | Act::Snippet(_)), ..Dialog::line(label, text, act) }); }
+    pub fn prompt(&mut self, label: &str, text: &str, act: Act) { self.ask_line(Dialog { need: matches!(act, Act::SaveTheme | Act::SnippetName | Act::Snippet(_)), ..Dialog::line(label, text, act) }); }
 
     /// Do what a menu, button, key or answered dialog says. `sure`: nothing more to ask.
     pub fn act(&mut self, a: Act, sure: bool) {
@@ -1026,7 +1051,10 @@ impl App {
             Act::Inspect(t, x, y) => { let d = self.dock; self.dock_tools(&t, d, Some((x, y))); } Act::Dock(t, d) => self.dock_tools(&t, d, None), Act::Untool(t) => self.untool(&t),
             Act::History(t) => self.history(&t),
             Act::Forget if !sure => self.warn("Clear browsing history?", "All saved browser history will be removed.".into(), "Clear history", Act::Forget),
-            Act::SnippetName | Act::Snippet(_) | Act::NewProject(_) => {}
+            Act::DropTheme(n) => { if !n.contains(['/', '\\']) { let _ = std::fs::remove_file(tv_core::util::config_dir().join("themes").join(format!("{n}.json"))); } let now = self.set["theme"] == n.as_str(); self.choose("theme", if now { json!("graphite") } else { self.set["theme"].clone() }); if let Some(s) = &mut self.sheet { s.anew(); } }
+            Act::Tint(k) if sure => { let c = self.said.color.clone().unwrap_or_default(); self.set_tint(k, &c); }
+            Act::Tint(k) => { let label = match k { "bg" => "Background", "fg" => "Text", _ => "Accent" }; let color = Some(self.tint(k).unwrap_or_default()); self.dialog = Some(Dialog { label: format!("{label} color"), ok: "Apply", ready: true, color, act: Act::Tint(k), ..Default::default() }); self.all = true; }
+            Act::SaveTheme | Act::SnippetName | Act::Snippet(_) | Act::NewProject(_) => {}
             Act::Forget => { web::save_history(vec![]); if let Some(d) = &mut self.past { d.all = vec![]; } self.search_past(); }, 
             Act::Complete => self.complete(), Act::Key(k) => { self.shortcut(k); } Act::Sheet(s) => { self.sheet(|x, a| x.did(a, &s)); }
             Act::Quit if !sure => { self.end_all = false; self.ask_quit() }
@@ -1059,6 +1087,7 @@ impl App {
             Act::LaneName(b, id) => self.lane_named(&b, &id, &t, colour),
             Act::Shelf(w, id) if w == "goal" => self.goal_set(&id, &t, vec![]), Act::Shelf(w, id) if w == "treesetup" => self.setup_set(&id, &t),
             Act::Shelf(w, id) if w == "snooze-for" => self.snoozed_for(&id, &t), Act::Shelf(_, id) => self.shelf_renamed(&id, &t), Act::NewProject(d) => if !t.is_empty() { std::thread::spawn(move || { let r = crate::chat::api("project:create", &[json!(d), json!(t)]).unwrap_or_default(); crate::tell(Ev::Chat(String::new(), "project", r)); }); },
+            Act::SaveTheme => return if !t.is_empty() { self.save_theme(&t) },
             Act::SnippetName => return if !t.is_empty() { self.prompt("Command to insert", "", Act::Snippet(t)) },
             Act::Snippet(n) => { if !t.is_empty() { crate::palette::add_snippet(&n, &t); self.palette(crate::palette::Mode::Snippets); } return; }
             _ => {}
@@ -1754,6 +1783,7 @@ impl App {
     pub fn resized(&mut self, s: PhysicalSize<u32>) { let s = (s.width as i32, s.height as i32); if s != self.size { self.size = s; self.grown = true; #[cfg(test)] self.reshape(); } }
     /// Take note of what changed in the visible terminals. True when there is something to paint.
     pub fn gather(&mut self) -> bool {
+        self.try_colour();
         let tick = std::mem::take(&mut self.tick); let moves = self.motion.moves && tick; let spin = tick && !moves && (!self.spins.is_empty() || self.sweep.is_some());
         let on = if self.focused { self.web_active().filter(|i| !self.web.page(i).is_some_and(|p| p.direct && p.failed.is_some())) } else { None }; if let Some(id) = on.as_ref().filter(|i| self.web.typed(i)) { let l = self.page_keys(id); self.web.keys(id, l); } self.web.focus(on.as_deref());
         let asked = self.motion.roll || self.beams || self.all || self.near || self.top || self.again; let mut any = spin || asked || self.web_news() || self.chat_news();

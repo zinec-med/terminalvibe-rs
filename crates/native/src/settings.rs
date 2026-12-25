@@ -26,7 +26,7 @@ const USAGE: &str = include_str!("../../core/src/cli_usage.txt");
 
 /// What is under the pointer: part `PART + i` is the i-th of these.
 #[derive(Clone, PartialEq, Debug)] pub enum Hot { Shut, Cat(usize), Found(usize), Flip(&'static str), Pull(&'static str), Open(&'static str), Pick(usize), Type(String), Do(&'static str, String) }
-#[derive(Clone, Copy, PartialEq)] enum Ctl { Switch, Pick, Slide(f64, f64, f64), Folder, Button(&'static str, &'static str), Back, ChatBack, Line(&'static str) }
+#[derive(Clone, Copy, PartialEq)] enum Ctl { Switch, Pick, Slide(f64, f64, f64), Folder, Button(&'static str, &'static str), Back, ChatBack, Line(&'static str), Tint }
 #[derive(Clone, Copy)] struct Row { key: &'static str, name: &'static str, note: &'static str, find: &'static str, ctl: Ctl }
 #[derive(Clone, Copy)] enum Bit { Head(&'static str, &'static str), Card(&'static [Row]), Streamer, Schemes, Themes, Type, Ssh, Keys, Skills, Providers, Phone, Usage, Mcps }
 const fn row(key: &'static str, name: &'static str, note: &'static str, find: &'static str, ctl: Ctl) -> Row { Row { key, name, note, find, ctl } }
@@ -40,7 +40,9 @@ const BITS: [&[Bit]; 9] = [
         &[Bit::Head("Privacy", ""), Bit::Streamer, Bit::Head("Notifications", ""), Bit::Card(&[row("notifyOnCommandFinish", "Notify when a command or agent finishes", "When a command ends or Claude Code / Codex finishes a response in an inactive tab", "", Switch), row("notifyOnAsk", "Notify when an agent needs you", "When it asks something or wants a permission", "question approval", Switch), row("notifyWhen", "Show notifications", "When a message from the system is wanted. The tab is marked in any case", "always background focus never", Pick), row("notificationSound", "Notification sound", "Play a chime for agent questions and finish notifications", "", Switch), row("warnMemory", "Warn when memory runs low", "Says what takes the most in your terminals and chats", "ram", Switch), row("keepAwake", "Keep the computer awake while agents work", "It doesn't go to sleep by itself until they are done. The screen may still turn off", "sleep suspend awake caffeine", Switch)]),
             Bit::Head("Browser & links", ""), Bit::Card(&[row("terminalLinkTarget", "Open terminal links in", "Where web links from a terminal open on Ctrl+click. Ctrl+Shift+click uses the other option", "", Pick), row("programPages", "Programs open pages in a tab", "A page that a program in a terminal opens, such as npm start or a login, comes in a tab here instead of your browser. For terminals opened from now on", "BROWSER xdg-open links dev server", Switch), row("searchEngine", "Search engine", "Used when typing search queries in browser tabs", "", Pick), row("customSearchUrl", "Custom search URL", "Use %s as the search query placeholder", "custom search engine", Line("https://example.com/search?q=%s")),
             row("browserEngine", "Browser engine", "What draws web pages in tabs: the built-in engine, or a Chromium browser you have, hidden and with its own profile", "external browser driver chrome chromium edge brave vivaldi web pages", Pick), row("browserPath", "Browser program", "The program file of a browser based on Chromium", "external browser path", Line(if cfg!(windows) { r"C:\\Program Files\\…\\chrome.exe" } else { "/usr/bin/chromium" }))])],
-        &[Bit::Head("Color scheme", "dark mode light mode system theme"), Bit::Schemes, Bit::Themes, Bit::Head("Interface", ""), Bit::Card(&[row("animationsEnabled", "Animations", "Fade and scale modals, fade menus, and slide drawers. Respects reduced motion; off automatically on low-power machines", "", Switch),
+        &[Bit::Head("Color scheme", "dark mode light mode system theme"), Bit::Schemes, Bit::Themes, Bit::Head("Your colors", "own custom color background text accent save theme"),
+            Bit::Card(&[row("tint.accent", "Accent", "Buttons, switches, the open tab, links", "own accent color", Tint), row("tint.bg", "Background", "The sidebar, cards and lines follow it", "own background color", Tint), row("tint.fg", "Text", "Quieter text is made from it, and stays readable", "own text foreground color", Tint),
+                row("tint.save", "Save as a theme", "Keeps these colors under a name, with the theme's terminal colors", "", Button("Save", "plus"))]), Bit::Head("Interface", ""), Bit::Card(&[row("animationsEnabled", "Animations", "Fade and scale modals, fade menus, and slide drawers. Respects reduced motion; off automatically on low-power machines", "", Switch),
             row("lowMem", "Low-memory mode", "Web pages share processes and keep less in memory. Lowest RAM on weak machines, but one busy page can slow the others. Restart to apply", "", Switch), row("gpu", "GPU acceleration", if cfg!(windows) { "Use the graphics card for the window and for web pages. Can be smoother, but takes more memory. Web pages follow after a restart" } else { "Use the graphics card for web pages. Sites with blurs, animations and video stay smooth; without it they take less memory. Restart to apply" }, "hardware acceleration graphics card gpu smooth scroll performance", Switch),
             row("sidebarMode", "Sidebar style", "How the workspaces sidebar is shown", "", Pick), row("showWsProcs", "Workspace process details", "Show running processes under each workspace button", "", Switch)]),
             Bit::Head("Typography", ""), Bit::Type, Bit::Head("Background image", ""), Bit::Card(&[row("backgroundMode", "Background image mode", "Show an image per tab, per workspace, or globally", "wallpaper opacity transparency", Back), row("chatBackgroundImage", "Chat background image", "Show a background image behind chat threads", "chat thread ui wallpaper opacity transparency background image", ChatBack)])],
@@ -131,7 +133,7 @@ impl Settings {
         l.iter().position(|o| o.0 == v).unwrap_or(if key == "fontFamily" { l.len() - 1 } else { 0 })
     }
     /// Whether a row is there now.
-    fn there(&self, a: &App, key: &str) -> bool { match key { "programPages" => cfg!(unix), "customSearchUrl" => value(a, "searchEngine") == "custom", "browserPath" => value(a, "browserEngine") == "custom", "ownFont" => { let l = self.options(a, "fontFamily"); self.fields.contains_key("ownFont") || self.chosen(a, "fontFamily") == l.len() - 1 } _ => true } }
+    fn there(&self, a: &App, key: &str) -> bool { match key { "tint.save" => ["accent", "bg", "fg"].iter().any(|k| a.tint(k).is_some()), "programPages" => cfg!(unix), "customSearchUrl" => value(a, "searchEngine") == "custom", "browserPath" => value(a, "browserEngine") == "custom", "ownFont" => { let l = self.options(a, "fontFamily"); self.fields.contains_key("ownFont") || self.chosen(a, "fontFamily") == l.len() - 1 } _ => true } }
 
     // ── Looking for a setting ──
     fn search(&mut self, a: &App) {
@@ -222,7 +224,7 @@ impl Settings {
     }
     fn width_of(&self, a: &App, cv: &mut Canvas, p: &Pen, r: &Row) -> (i32, i32) {
         let z = |v| p.z(v); let bx = |s: &Self, cv: &mut Canvas, k: &str| { let (l, i) = (s.options(a, k), s.chosen(a, k)); s.box_width(cv, p, l.get(i).map_or("", |o| o.1.as_str()), l.get(i).is_some_and(|o| mark(k, o).is_some())) };
-        match r.ctl { Switch => (z(36.0), z(20.0)), Pick => (bx(self, cv, r.key), z(32.0)), Slide(..) => (z(180.0), z(24.0)), Folder => (z(305.0), z(34.0)), Line(_) => (z(300.0), z(34.0)), Button(..) if r.key == "speech" => (z(270.0), z(32.0)), Button(..) => (z(100.0), z(32.0)),
+        match r.ctl { Switch => (z(36.0), z(20.0)), Pick => (bx(self, cv, r.key), z(32.0)), Tint => (z(160.0), z(32.0)), Slide(..) => (z(180.0), z(24.0)), Folder => (z(305.0), z(34.0)), Line(_) => (z(300.0), z(34.0)), Button(..) if r.key == "speech" => (z(270.0), z(32.0)), Button(..) => (z(100.0), z(32.0)),
             Back => { let (m, b) = (value(a, "backgroundMode"), bx(self, cv, r.key)); if m == "none" { (b, z(32.0)) } else if m == "global" { (z(310.0), z(78.0)) } else { (b + z(270.0), z(66.0)) } } ChatBack => (z(310.0), z(36.0)) }
     }
     /// One setting: what it is on the left, its control on the right. Returns how tall it is.
@@ -245,6 +247,12 @@ impl Settings {
             Slide(lo, hi, _) => { let v = value(a, r.key).as_f64().unwrap_or(lo); let l = match r.key { "fontSize" => format!("{v:.0}px"), "scrollback" => thousands(v as i64), _ => { let s = format!("{v:.2}"); s.strip_suffix('0').unwrap_or(&s).to_owned() } }; self.slider(a, cv, p, right, cy + z(12.0), r.key, (lo, hi), &l); }
             Folder => { let b = self.button(a, cv, p, right, cy + z(1.0), "Browse", "folder", Hot::Do("folder", String::new())); if !self.fields.contains_key(r.key) { let v = value(a, r.key).as_str().unwrap_or("").to_owned(); self.fields.insert(r.key.into(), Field { cur: v.len(), text: v, all: false, ..Default::default() }); } self.input(a, cv, p, Rect::new(b - z(218.0), cy, z(210.0), z(34.0)), r.key, if cfg!(windows) { r"e.g. ~ or C:\projects" } else { "e.g. ~ or /home/projects" }, false); }
             Line(hint) => { let from = if r.key == "ownFont" { "fontFamily" } else { r.key }; if !self.fields.contains_key(r.key) { let v = value(a, from).as_str().unwrap_or("").to_owned(); self.fields.insert(r.key.into(), Field { cur: v.len(), text: v, all: false, ..Default::default() }); } self.input(a, cv, p, Rect::new(right - z(300.0), cy, z(300.0), z(34.0)), r.key, hint, false); }
+            Tint => {
+                let kind = &r.key[5..]; let own = a.tint(kind); let c = match kind { "bg" => t.bg, "fg" => t.fg, _ => t.accent }; let l = own.clone().unwrap_or_else(|| "From the theme".into()); let b = Rect::new(right - z(160.0), cy, z(160.0), z(32.0));
+                let hot = self.hot(a, cv, p, b, Hot::Do("tint", kind.into())); cv.round(b, 16.0 * k, t.bg, 1.0, 4.0); cv.frame(b, 16.0 * k, k, if hot { t.accent } else { t.border }); let o = Rect::new(b.x + z(9.0), b.y + z(7.0), z(18.0), z(18.0)); cv.round(o, 9.0 * k, c, 1.0, 2.0); cv.ring(o, k, mix(t.bg, t.fg, 0.25));
+                cv.fit(b.x + z(35.0), b.y + z(20.8), b.w - z(62.0), &l, REGULAR, 13.0 * k, if own.is_some() { t.fg } else { t.muted });
+                if own.is_some() { let e = Rect::new(b.x + b.w - z(26.0), b.y + z(6.0), z(20.0), z(20.0)); let hot = self.hot(a, cv, p, e, Hot::Do("untint", kind.into())); cv.icon(e.x as f32 + 10.0 * k, e.y as f32 + 10.0 * k, CLOSE, 11.0 * k, if hot { t.fg } else { t.muted }, false); }
+            }
             Button(l, _) if r.key == "speech" => { let bw = cv.width(l, MEDIUM, 13.0 * k) + z(40.0); let n = a.mic_label(); let w = cv.width(&n, REGULAR, 12.5 * k); cv.text(right - bw - w, cy + z(20.4), &n, REGULAR, 12.5 * k, t.muted); self.button(a, cv, p, right, cy, l, "", Hot::Do(r.key, String::new())); }
             Button(l, g) => { self.button(a, cv, p, right, cy, l, g, Hot::Do(r.key, String::new())); }
             Back => {
@@ -290,7 +298,7 @@ impl Settings {
         z(156.0)
     }
     fn gallery(&mut self, a: &mut App) {
-        let is = format!("{}{}", a.set["colorScheme"], a.dark()); if self.themed == is && !self.themes.is_empty() { return; } self.themed = is;
+        let is = format!("{}{}{}", a.set["colorScheme"], a.dark(), a.set["theme"]); if self.themed == is && !self.themes.is_empty() { return; } self.themed = is;
         let mut l: Vec<(String, String)> = THEMES.iter().map(|t| (t.0.into(), t.1.into())).collect(); let d = tv_core::util::config_dir().join("themes");
         let mut own: Vec<String> = std::fs::read_dir(&d).into_iter().flatten().flatten().filter_map(|e| e.file_name().to_str()?.strip_suffix(".json").map(str::to_owned)).filter(|n| !THEMES.iter().any(|t| t.0 == n)).collect(); own.sort();
         l.extend(own.into_iter().filter_map(|n| { let v = tv_core::config::read_json(&d.join(format!("{n}.json")))?; v["bg"].is_string().then(|| (n.clone(), v["label"].as_str().unwrap_or(&n).to_owned())) }));
@@ -312,7 +320,10 @@ impl Settings {
             let q = Rect::new(c.x + z(9.0), c.y + z(9.0), c.w - z(18.0), z(100.0)); cv.round(q, 10.0 * k, t.bg, 1.0, 4.0); cv.frame(q, 10.0 * k, k, mix(t.bg, t.fg, 0.1));
             let mid = q.x + q.w / 2; for (j, c) in [t.bg, t.fg, t.accent].into_iter().enumerate() { let o = Rect::new(mid - z(48.0) + j as i32 * z(30.0), q.y + z(22.5), z(36.0), z(36.0)); cv.round(o.inset(-p.one()), 19.0 * k, mix(t.bg, t.fg, 0.14), 1.0, 2.0); cv.round(o, 18.0 * k, t.bg, 1.0, 2.0); cv.round(o.inset(z(2.0)), 16.0 * k, c, 1.0, 2.0); }
             for j in 0..6 { cv.round(Rect::new(mid - z(46.0) + j * z(16.0), q.y + z(72.5), z(12.0), z(5.0)), 2.0 * k, t.palette[1 + j as usize], 1.0, 2.0); }
-            cv.fit(c.x + z(13.0), c.y + z(132.2), c.w - z(50.0), label, MEDIUM, 12.0 * k, p.t.fg); if on { cv.icon((c.x + c.w) as f32 - 21.0 * k, c.y as f32 + 128.0 * k, icon("check-circle"), 16.0 * k, p.t.accent, false); }
+            cv.fit(c.x + z(13.0), c.y + z(132.2), c.w - z(50.0), label, MEDIUM, 12.0 * k, p.t.fg);
+            // One of the user's own can go again.
+            if hot && !THEMES.iter().any(|t| t.0 == id) { let b = Rect::new(c.x + c.w - z(if on { 58.0 } else { 34.0 }), c.y + z(115.0), z(26.0), z(26.0)); let over = self.hot(a, cv, p, b, Hot::Do("theme-del", id.clone())); if over { cv.round(b, 10.0 * k, p.t.hover, 1.0, 4.0); } cv.icon(b.x as f32 + 13.0 * k, b.y as f32 + 13.0 * k, icon("trash"), 14.0 * k, if over { p.t.error } else { p.t.muted }, false); }
+            if on { cv.icon((c.x + c.w) as f32 - 21.0 * k, c.y as f32 + 128.0 * k, icon("check-circle"), 16.0 * k, p.t.accent, false); }
         }
         y + (list.len() as i32 + 2) / 3 * z(158.0) - z(10.0) - from
     }
@@ -508,6 +519,8 @@ impl Settings {
     fn act(&mut self, a: &mut App, what: &'static str, v: String) -> bool {
         match what {
             "scheme" => a.choose("colorScheme", json!(v)), "theme" => { self.theme_no.clear(); a.choose("theme", json!(v)); }
+            "tint" => a.act(crate::app::Act::Tint(match &*v { "bg" => "bg", "fg" => "fg", _ => "accent" }), false), "untint" => a.set_tint(&v, ""), "tint.save" => a.prompt("Theme name", "", crate::app::Act::SaveTheme),
+            "theme-del" => { a.warn("Delete theme?", format!("\u{1}{v}\u{2} and its file will be gone."), "Delete", crate::app::Act::DropTheme(v)); }
             "theme-file" => crate::files::choose(File::Theme), "speech" => a.mic_models(None), "importFont" => crate::files::choose(File::Font), "folder" => crate::files::choose(File::Folder), "picture" => crate::files::choose(if v == "chatBackgroundImage" { File::ChatBack } else { File::Back }),
             "unpicture" => a.choose(if v == "chatBackgroundImage" { "chatBackgroundImage" } else { "globalBackgroundImage" }, json!("")),
             "unfont" => { let mut f = a.set["customFonts"].clone(); f.as_object_mut().map(|f| f.shift_remove(&v)); if value(a, "fontFamily") == own_font(&v) { a.choose("fontFamily", json!(FONTS[0].1)); } a.choose("customFonts", f); }
@@ -564,6 +577,7 @@ fn shells_now() -> Value { shells::list().iter().map(|s| s.json()).collect() }
 fn models() -> Vec<(String, String)> { [("opus", "Claude Opus 5.6"), ("sonnet", "Claude Sonnet 5.6"), ("haiku", "Claude Haiku 5.5"), ("fable", "Claude Fable 5.2"), ("claude-opus-5-5", "Claude Opus 5.5"), ("claude-opus-5", "Claude Opus 5"), ("claude-opus-4-8", "Claude Opus 4.8"), ("claude-opus-4-7", "Claude Opus 4.7"), ("claude-opus-4-6", "Claude Opus 4.6"), ("claude-sonnet-5-5", "Claude Sonnet 5.5"), ("claude-sonnet-5", "Claude Sonnet 5"), ("claude-haiku-4-5", "Claude Haiku 4.5"), ("claude-fable-5-1", "Claude Fable 5.1"), ("claude-fable-5", "Claude Fable 5")].iter().map(|m| (format!("claude|{}", m.0), format!("Claude Code · {}", m.1))).collect() }
 
 impl Sheet for Settings {
+    fn anew(&mut self) { self.themes.clear(); }
     fn cursor(&self, _a: &App, p: u32) -> u8 { match p { 0 | 2 => 2, 1 => 1, _ => match self.hot.get(p.wrapping_sub(PART) as usize) { Some(Hot::Type(_)) => 1, Some(Hot::Do(n, _)) if n.is_empty() => 2, _ => 0 } } }
     fn paint(&mut self, a: &mut App, cv: &mut Canvas) {
         self.need("shells", shells_now); if CATS[self.cat].0 == "threads" && self.asked.insert("prov") { self.prov_look(false); }
@@ -699,7 +713,7 @@ impl Sheet for Settings {
     fn tip(&self, _a: &App, part: u32) -> Option<String> {
         let (w, v) = match self.what(part)? { Hot::Shut => return Some("Close settings".into()), Hot::Do(w, v) => (w, v), _ => return None };
         if let ("", Some(t)) = (w.as_ref(), self.tests.get(&v)) { let l: Vec<&str> = t["tools"].as_array().into_iter().flatten().filter_map(Value::as_str).collect(); return if l.is_empty() { t["message"].as_str().map(str::to_owned) } else { let more = l.len().saturating_sub(12); Some(l[..l.len() - more].join(", ") + &if more > 0 { format!(" and {more} more") } else { String::new() }) }; }
-        Some(match w { "mcp-test" => "Try it".into(), "mcp-edit" => "Edit".into(), "mcp-del" => "Remove".into(), "mcp-flip" => "On or off".into(), "ssh-test" => "Test connection".into(), "ssh-edit" => "Edit".into(), "ssh-del" => "Delete".into(), "unkey" => "Reset to default".into(), "unpicture" => "Remove image".into(), "skill-dir" => "Open skills folder".into(), "skill-look" => "Refresh skills".into(), "prov-look" => "Refresh provider status".into(), "folder" => "Browse folder".into(), "prov-login" => "Opens the CLI's own sign-in in a new terminal tab".into(), "ssh-own" => "Shares its Host line with other names: edit it in ~/.ssh/config".into(), "copyaddress" => "Copy address".into(), "copykey" => "Copy key".into(), "newkey" => "New key".into(), "wall" => "Open the port in Windows Firewall".into(), "bare" => if self.bare.contains(&v) { "Click to hide".into() } else { "Click to show".into() }, "skill-file" => format!("Open {v}"), "arg-del" | "env-del" => "Remove".into(), "env-lock" => if self.prov.vars.get(v.parse::<usize>().ok()?).copied()? { "Sensitive: hidden. Click to show" } else { "Mark as sensitive" }.into(), _ => return None })
+        Some(match w { "mcp-test" => "Try it".into(), "mcp-edit" => "Edit".into(), "mcp-del" => "Remove".into(), "mcp-flip" => "On or off".into(), "ssh-test" => "Test connection".into(), "ssh-edit" => "Edit".into(), "ssh-del" => "Delete".into(), "unkey" => "Reset to default".into(), "unpicture" => "Remove image".into(), "theme-del" => "Delete theme".into(), "untint" => "Back to the theme's".into(), "skill-dir" => "Open skills folder".into(), "skill-look" => "Refresh skills".into(), "prov-look" => "Refresh provider status".into(), "folder" => "Browse folder".into(), "prov-login" => "Opens the CLI's own sign-in in a new terminal tab".into(), "ssh-own" => "Shares its Host line with other names: edit it in ~/.ssh/config".into(), "copyaddress" => "Copy address".into(), "copykey" => "Copy key".into(), "newkey" => "New key".into(), "wall" => "Open the port in Windows Firewall".into(), "bare" => if self.bare.contains(&v) { "Click to hide".into() } else { "Click to show".into() }, "skill-file" => format!("Open {v}"), "arg-del" | "env-del" => "Remove".into(), "env-lock" => if self.prov.vars.get(v.parse::<usize>().ok()?).copied()? { "Sensitive: hidden. Click to show" } else { "Mark as sensitive" }.into(), _ => return None })
     }
 }
 fn b_x(r: Rect, p: &Pen) -> i32 { r.x + p.z(8.0) }
