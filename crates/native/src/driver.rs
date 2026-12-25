@@ -286,6 +286,7 @@ impl Driver {
             let now = Instant::now(); let l: Vec<String> = self.pages.iter_mut().filter(|p| p.1.hunt.is_some_and(|h| h.1 <= now)).map(|(id, p)| { if let Some(h) = &mut p.hunt { h.1 = now + Duration::from_millis(400); } id.clone() }).collect(); for id in l { self.hunt(&id); }
             // It keeps all it is and does, but not what it only has to be quick on the screen.
             let l: Vec<String> = self.pages.iter_mut().filter_map(|(_, p)| p.rest.take_if(|t| *t <= now).and(p.line.clone())).collect(); for l in l { self.go(&l, "Memory.simulatePressureNotification", json!({ "level": "critical" })); self.go(&l, "HeapProfiler.collectGarbage", json!({})); }
+            /* (Not while a page has no window yet, or maybe the wrong one.) */ if self.look.is_some_and(|t| t <= now) && self.pages.values().any(|p| p.hunt.is_some() || p.sure.is_some()) { self.look = Some(now + Duration::from_millis(200)); }
             if self.look.take_if(|t| *t <= now).is_some() && self.catcher.as_ref().is_some_and(|c| c.others()) { self.look = Some(now + Duration::from_millis(300)); }
             let l: Vec<String> = self.pages.iter_mut().filter_map(|(id, p)| p.sure.take_if(|t| *t <= now).map(|_| id.clone())).collect(); for id in l { self.sure(&id); }
             let l: Vec<String> = self.pages.iter().filter(|p| p.1.calm.is_some_and(|t| t <= now)).map(|p| p.0.clone()).collect(); for id in l { self.exact(&id); }
