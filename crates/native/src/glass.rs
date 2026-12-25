@@ -127,7 +127,8 @@ impl App {
             match e["t"].as_str().unwrap_or("") {
                 "down" => { self.keyed = false; self.web.unmenu(); self.press(button, ElementState::Pressed); } "up" => self.press(button, ElementState::Released),
                 "tap" => { self.keyed = false; self.web.unmenu(); for _ in 0..e["n"].as_u64().unwrap_or(1).clamp(1, 3) { self.press(button, ElementState::Pressed); self.press(button, ElementState::Released); } if let Some(p) = self.web_active() { self.glass.types = false; self.web.run(&p, crate::app::TYPES, FOCUS); } }
-                "wheel" => self.scrolled(MouseScrollDelta::PixelDelta(PhysicalPosition::new(n(e, "dx"), n(e, "dy"))), e["end"] == true),
+                // What is under a finger goes with it: ten of a wheel's pixels would be a whole notch.
+                "wheel" => { let by = 10.0 / crate::motion::notch() as f64; self.scrolled(MouseScrollDelta::PixelDelta(PhysicalPosition::new(n(e, "dx") * by, n(e, "dy") * by)), e["end"] == true) }
                 "text" => if let Some(t) = e["s"].as_str().filter(|t| !t.is_empty()) { self.keyed = true; self.ime(Ime::Commit(t.chars().take(65536).collect())); },
                 "paste" => if let Some(t) = e["s"].as_str().filter(|t| !t.is_empty()) { let to = self.pastes(); self.pasted(&to, t); },
                 "key" => if let Some(k) = e["k"].as_str().and_then(|k| key(k, m, false)) { self.keyed = true; self.key(&k); if let Some(k) = e["k"].as_str().and_then(|k| key(k, m, true)) { self.key(&k); } },
