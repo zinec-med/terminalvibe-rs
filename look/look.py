@@ -44,5 +44,6 @@ for r in RUNS:
     log = open(here / 'log.txt', 'w+', encoding='utf8', errors='replace'); p = subprocess.Popen([str(here.parent / 'app' / 'terminalvibe-native.exe')], env=env, stdout=log, stderr=log)
     t = 0
     for at in r.get('shots', [8, 16]): time.sleep(at - t); t = at; shot(f"{r['name']}-{at}")
+    e = home.parent / 'native-error.log'; print('exit code', p.poll(), e.read_text(errors='replace')[:1500] if e.exists() else ''); [print('file', f) for f in home.parent.iterdir()]
     for h in ours(p.pid): tree(h)
     subprocess.run(['taskkill', '/T', '/F', '/PID', str(p.pid)], capture_output=True); time.sleep(2); log.seek(0); x = [l[:260].rstrip() for l in log if '[cdp]' not in l]; print('\n'.join(x[:60])); sys.stdout.flush()
