@@ -1,1 +1,4 @@
-<!doctype html><meta charset=utf-8><title>Look</title><body style="margin:0;background:#1040c0;color:#fff;font:40px sans-serif"><h1>IT IS DRAWN</h1><p id=n>0</p><script>let n=0;setInterval(()=>document.getElementById('n').textContent=(++n)+' '+document.visibilityState,250)</script>
+<!doctype html><meta charset=utf-8><title>Look</title><body style="margin:0;height:3000px;background:#1040c0;color:#fff;font:24px sans-serif"><div style="position:fixed;top:0;left:0">
+<button id=b style="position:absolute;left:20px;top:30px;width:160px;height:60px;font-size:22px">press</button><input id=i style="position:absolute;left:20px;top:110px;width:300px;height:40px;font-size:22px">
+<pre id=o style="position:absolute;left:20px;top:170px;font-size:26px"></pre></div>
+<script>let n={ticks:0,clicks:0,downs:0,moves:0,keys:0,wheel:0};b.onclick=()=>n.clicks++;onmousedown=()=>n.downs++;onmousemove=()=>n.moves++;onkeydown=()=>n.keys++;addEventListener('wheel',()=>n.wheel++,{passive:true});setInterval(()=>{n.ticks++;o.textContent=Object.entries(n).map(e=>e.join(' ')).join('\n')+'\nscroll '+scrollY+'\nfocus '+document.hasFocus()+' '+document.visibilityState+'\n'+i.value},250)</script>

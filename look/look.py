@@ -48,6 +48,15 @@ def debug(exe):
     print(o[-7000:]); a = subprocess.run(['where', 'addr2line'], capture_output=True, text=True).stdout.split('\n')[0].strip() or r'C:\mingw64\bin\addr2line.exe'
     n = re.findall(r'terminalvibe_native\+0x([0-9a-f]+)', o); b = subprocess.run([a.replace('addr2line', 'objdump'), '-p', str(exe)], capture_output=True, text=True).stdout; m = re.search(r'ImageBase\s+([0-9a-f]+)', b); base = int(m[1], 16) if m else 0x140000000
     for x in n: print(x, subprocess.run([a, '-Cfie', str(exe), hex(base + int(x, 16))], capture_output=True, text=True).stdout.replace('\n', ' | '))
+def touch():
+    # Clicks the button, types in the field and turns the wheel, as a hand would: page places are for 820x580 at 204,147.
+    def go(x, y): u.SetCursorPos(204 + x, 147 + y); time.sleep(.15); u.mouse_event(1, 1, 0, 0, 0); time.sleep(.15)
+    def click(): u.mouse_event(2, 0, 0, 0, 0); time.sleep(.05); u.mouse_event(4, 0, 0, 0, 0); time.sleep(.4)
+    go(90, 60); click(); click(); go(90, 130); click()
+    for c in 'HELLO': u.keybd_event(ord(c), 0, 0, 0); time.sleep(.03); u.keybd_event(ord(c), 0, 2, 0); time.sleep(.05)
+    go(400, 400)
+    for _ in range(3): u.mouse_event(0x800, 0, 0, ctypes.c_ulong(-120 & 0xffffffff), 0); time.sleep(.3)
+    time.sleep(1)
 for r in RUNS:
     exe = B[r['browser']]; print(f"\n===== {r['name']}: {exe} {os.path.exists(exe)}", flush=True)
     profile(exe, r.get('url', 'http://127.0.0.1:8123/page.html'))
@@ -55,7 +64,7 @@ for r in RUNS:
     if 'stage' in r: env['LOOK_STAGE'] = str(r['stage'])
     log = open(here / 'log.txt', 'w+', encoding='utf8', errors='replace'); p = subprocess.Popen([str(next((here.parent / r.get('app', 'app')).rglob('terminalvibe-native.exe')))], env=env, stdout=log, stderr=log)
     t = 0
-    for at in r.get('shots', [8, 16]): time.sleep(at - t); t = at; shot(f"{r['name']}-{at}")
+    for at in r.get('shots', [8, 16]): time.sleep(at - t); t = at; shot(f"{r['name']}-{at}"); (touch(), shot(f"{r['name']}-touched")) if at == r.get('shots', [16])[-1] else None
     e = home.parent / 'native-error.log'; print('exit code', p.poll(), e.read_text(errors='replace')[:1500] if e.exists() else ''); [print('file', f) for f in home.parent.iterdir()]
     if p.poll() is not None: crash(); debug(p.args[0])
     for h in ours(p.pid): tree(h)
