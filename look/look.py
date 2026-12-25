@@ -1,0 +1,48 @@
+import base64, ctypes, io, json, os, pathlib, subprocess, sys, threading, time, http.server, functools
+from ctypes import wintypes as w
+from PIL import ImageGrab
+u = ctypes.windll.user32; u.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
+here = pathlib.Path(__file__).parent
+http.server.SimpleHTTPRequestHandler.log_message = lambda *a: None
+s = http.server.ThreadingHTTPServer(('127.0.0.1', 8123), functools.partial(http.server.SimpleHTTPRequestHandler, directory=str(here))); threading.Thread(target=s.serve_forever, daemon=True).start()
+P = ctypes.WINFUNCTYPE(ctypes.c_bool, w.HWND, w.LPARAM)
+u.GetParent.restype = u.GetAncestor.restype = w.HWND
+def about(h):
+    c = ctypes.create_unicode_buffer(80); u.GetClassNameW(h, c, 80); r = w.RECT(); u.GetWindowRect(h, ctypes.byref(r)); pid = w.DWORD(); u.GetWindowThreadProcessId(h, ctypes.byref(pid)); cl = w.DWORD(); ctypes.windll.dwmapi.DwmGetWindowAttribute(h, 14, ctypes.byref(cl), 4)
+    return f"{h:#x} {c.value} pid {pid.value} at {r.left},{r.top} {r.right-r.left}x{r.bottom-r.top} visible {bool(u.IsWindowVisible(h))} style {u.GetWindowLongW(h,-16)&0xffffffff:08x} ex {u.GetWindowLongW(h,-20)&0xffffffff:08x} cloaked {cl.value}"
+def tree(top):
+    l = []
+    def one(h, _): l.append(h); return True
+    u.EnumChildWindows(top, P(one), 0); print('  ', about(top))
+    for h in l:
+        d, p = 1, u.GetAncestor(h, 1)
+        while p and p != top and d < 9: d += 1; p = u.GetAncestor(p, 1)
+        print('  ' * (d + 1), about(h))
+def ours(pid):
+    l = []
+    def one(h, _):
+        x = w.DWORD(); u.GetWindowThreadProcessId(h, ctypes.byref(x))
+        if x.value == pid and u.IsWindowVisible(h): l.append(h)
+        return True
+    u.EnumWindows(P(one), 0); return l
+def shot(name):
+    i = ImageGrab.grab(); n = i.size; i.thumbnail((760, 760)); b = io.BytesIO(); i.convert('RGB').save(b, 'JPEG', quality=60); t = base64.b64encode(b.getvalue()).decode()
+    print(f'IMG {name} {n}'); [print('B64 ' + t[k:k+900]) for k in range(0, len(t), 900)]; print('END')
+pf, px = os.environ['ProgramFiles'], os.environ['ProgramFiles(x86)']
+B = {'chrome': pf + r'\Google\Chrome\Application\chrome.exe', 'edge': px + r'\Microsoft\Edge\Application\msedge.exe'}
+warp = '--ignore-gpu-blocklist --use-angle=d3d11-warp --enable-gpu-rasterization'
+RUNS = json.loads((here / 'runs.json').read_text())
+home = pathlib.Path(os.environ['USERPROFILE']) / '.terminalvibe' / 'profiles'; home.mkdir(parents=True, exist_ok=True)
+def profile(exe, url):
+    g = {"type": "group", "id": "group-1", "activeTermId": "t1", "history": [], "terminals": [{"id": "t1", "label": "browser 1", "type": "browser", "url": url}]}
+    (home / 'default.json').write_text(json.dumps({"activeWsId": "w1", "folders": [], "sideOrder": [{"t": "ws", "id": "w1"}], "workspaces": [{"id": "w1", "label": "Main", "activeTermId": "t1", "layout": g}], "sidebarExpanded": True, "sidebarWidth": 200, "browserEngine": "custom", "browserPath": exe}))
+for r in RUNS:
+    exe = B[r['browser']]; print(f"\n===== {r['name']}: {exe} {os.path.exists(exe)}", flush=True)
+    profile(exe, r.get('url', 'http://127.0.0.1:8123/page.html'))
+    env = dict(os.environ, TV_WEB_TRACE='1', TERMINALVIBE_WEB_LOG='1', LOOK_FLAGS=(warp if r.get('warp') else '') + ' ' + r.get('flags', ''), **r.get('env', {}))
+    if 'stage' in r: env['LOOK_STAGE'] = str(r['stage'])
+    log = open(here / 'log.txt', 'w+', encoding='utf8', errors='replace'); p = subprocess.Popen([str(here.parent / 'app' / 'terminalvibe-native.exe')], env=env, stdout=log, stderr=log)
+    t = 0
+    for at in r.get('shots', [8, 16]): time.sleep(at - t); t = at; shot(f"{r['name']}-{at}")
+    for h in ours(p.pid): tree(h)
+    subprocess.run(['taskkill', '/T', '/F', '/PID', str(p.pid)], capture_output=True); time.sleep(2); log.seek(0); x = [l[:260].rstrip() for l in log if '[cdp]' not in l]; print('\n'.join(x[:60])); sys.stdout.flush()

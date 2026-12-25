@@ -169,7 +169,7 @@ impl Web {
         if own.as_ref().is_some_and(|w| !cages(w)) && self.browser.is_empty() { if crate::driver::browsers().is_empty() { return Err("This system doesn't let the built-in browser engine use its sandbox. Install Chrome, Chromium, Edge or Brave, or the .deb package of TerminalVibe, or start it with --no-sandbox".into()); } own = None; }
         let other = if !self.browser.is_empty() { Some(std::path::PathBuf::from(&self.browser)) } else if own.is_none() { Some(crate::driver::browsers().into_iter().next().ok_or("Web pages need terminalvibe-web and its files next to this program, or a browser like Chrome, Chromium, Edge or Brave on this computer")?.1) } else { None };
         self.alien = other.is_some();
-        if let Some(exe) = other { self.here = false; self.since = Some(Instant::now()); let (child, line) = crate::driver::start(&exe, k, turn, self.takes_windows(), self.stage).map_err(|e| format!("{} could not start: {e}", exe.display()))?; self.engine = Some(Engine { child, line }); return Ok(()); }
+        if let Some(exe) = other { self.here = false; self.since = Some(Instant::now()); let (child, line) = crate::driver::start(&exe, k, turn, self.takes_windows(), { if let Some(n) = std::env::var("LOOK_STAGE").ok().and_then(|n| n.parse().ok()) { self.stage = n; } self.stage }).map_err(|e| format!("{} could not start: {e}", exe.display()))?; self.engine = Some(Engine { child, line }); return Ok(()); }
         let exe = own.unwrap();
         let mut c = tv_core::sys::command(exe);
         // Pages are copied from the main memory: drawing them there is lighter than fetching them from a graphics card, unless that is wanted.

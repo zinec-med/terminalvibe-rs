@@ -1,0 +1,1 @@
+[{"name":"chrome","browser":"chrome"},{"name":"chrome-warp","browser":"chrome","warp":true},{"name":"chrome-1-warp","browser":"chrome","warp":true,"stage":1},{"name":"edge-warp","browser":"edge","warp":true},{"name":"edge-1","browser":"edge","stage":1}]
