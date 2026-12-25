@@ -36,14 +36,18 @@ home = pathlib.Path(os.environ['USERPROFILE']) / '.terminalvibe' / 'profiles'; h
 def profile(exe, url):
     g = {"type": "group", "id": "group-1", "activeTermId": "t1", "history": [], "terminals": [{"id": "t1", "label": "browser 1", "type": "browser", "url": url}]}
     (home / 'default.json').write_text(json.dumps({"activeWsId": "w1", "folders": [], "sideOrder": [{"t": "ws", "id": "w1"}], "workspaces": [{"id": "w1", "label": "Main", "activeTermId": "t1", "layout": g}], "sidebarExpanded": True, "sidebarWidth": 200, "browserEngine": "custom", "browserPath": exe}))
+def crash():
+    q = "Get-WinEvent -FilterHashtable @{LogName='Application';ProviderName='Application Error'} -MaxEvents 1 | Format-List Message"
+    print(subprocess.run(['powershell', '-NoProfile', '-Command', q], capture_output=True, text=True).stdout[:900])
 for r in RUNS:
     exe = B[r['browser']]; print(f"\n===== {r['name']}: {exe} {os.path.exists(exe)}", flush=True)
     profile(exe, r.get('url', 'http://127.0.0.1:8123/page.html'))
     env = dict(os.environ, TV_WEB_TRACE='1', TERMINALVIBE_WEB_LOG='1', LOOK_FLAGS=(warp if r.get('warp') else '') + ' ' + r.get('flags', ''), **r.get('env', {}))
     if 'stage' in r: env['LOOK_STAGE'] = str(r['stage'])
-    log = open(here / 'log.txt', 'w+', encoding='utf8', errors='replace'); p = subprocess.Popen([str(here.parent / 'app' / 'terminalvibe-native.exe')], env=env, stdout=log, stderr=log)
+    log = open(here / 'log.txt', 'w+', encoding='utf8', errors='replace'); p = subprocess.Popen([str(next((here.parent / r.get('app', 'app')).rglob('terminalvibe-native.exe')))], env=env, stdout=log, stderr=log)
     t = 0
     for at in r.get('shots', [8, 16]): time.sleep(at - t); t = at; shot(f"{r['name']}-{at}")
     e = home.parent / 'native-error.log'; print('exit code', p.poll(), e.read_text(errors='replace')[:1500] if e.exists() else ''); [print('file', f) for f in home.parent.iterdir()]
+    if p.poll() is not None: crash()
     for h in ours(p.pid): tree(h)
     subprocess.run(['taskkill', '/T', '/F', '/PID', str(p.pid)], capture_output=True); time.sleep(2); log.seek(0); x = [l[:260].rstrip() for l in log if '[cdp]' not in l]; print('\n'.join(x[:60])); sys.stdout.flush()

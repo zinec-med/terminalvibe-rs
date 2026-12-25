@@ -5,6 +5,7 @@ on:
     branches: [claude/windows-look]
 permissions:
   contents: read
+  actions: read
 jobs:
   build:
     runs-on: ubuntu-24.04
@@ -15,9 +16,9 @@ jobs:
         with: { targets: x86_64-pc-windows-gnu }
       - uses: Swatinem/rust-cache@v2
       - run: sudo apt-get update && sudo apt-get install -y cmake ninja-build nasm mingw-w64 mingw-w64-tools
-      - run: cargo build --profile look --target x86_64-pc-windows-gnu -p tv-native --bins
+      - run: cargo build --release --target x86_64-pc-windows-gnu -p tv-native --bins
       - uses: actions/upload-artifact@v4
-        with: { name: native, path: "target/x86_64-pc-windows-gnu/look/terminalvibe-native.exe", if-no-files-found: error }
+        with: { name: native, path: "target/x86_64-pc-windows-gnu/release/terminalvibe-native.exe", if-no-files-found: error }
   look:
     needs: build
     runs-on: windows-latest
@@ -26,5 +27,9 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with: { name: native, path: app }
+      - uses: actions/download-artifact@v4
+        with: { name: windows, path: made, run-id: 51758897151, github-token: "${{ github.token }}" }
+      - shell: bash
+        run: ls -la made; mkdir -p made/x; cd made/x; 7z x -y ../*light.zip >/dev/null; find . -name '*.exe'
       - run: python -m pip install --quiet pillow
       - run: python look/look.py
