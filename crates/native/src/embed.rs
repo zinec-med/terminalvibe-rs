@@ -14,6 +14,8 @@ impl Catcher {
     pub fn waiting(&self) -> Vec<(u64, i32)> { #[cfg(windows)] self.sys.look(); let l: Vec<_> = self.l.lock().unwrap().iter().map(|w| (w.0, w.1)).collect(); for w in &l { self.sys.size(w.0, w.1, 300); } self.sys.done(); l }
     /// It is a page's from now on, this big.
     pub fn claim(&self, win: u64, w: i32, h: i32) { self.l.lock().unwrap().retain(|x| x.0 != win); self.size(win, w, h); }
+    /// What was given to the user may have been a page's.
+    pub fn again(&self) { #[cfg(windows)] sys::unfree(); }
     pub fn size(&self, win: u64, w: i32, h: i32) { self.sys.size(win, w.max(1), h.max(1)); self.sys.done(); }
     /// The browser was asked to fill the screen with it, which leaves only the page: so it does, here.
     pub fn full(&self, win: u64, w: i32, h: i32) { self.sys.full(win); self.size(win, w, h); }
@@ -84,6 +86,7 @@ mod sys {
     const FRAME: u32 = WS_CAPTION | WS_THICKFRAME | WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_POPUP;
     /// Those that are the user's to see.
     static FREED: std::sync::Mutex<Vec<isize>> = std::sync::Mutex::new(vec![]);
+    pub fn unfree() { FREED.lock().unwrap().clear(); }
     thread_local! { static HERE: RefCell<Option<(HWND, Waiting)>> = const { RefCell::new(None) }; }
     /// A window that has just been made, or is about to be seen, goes to the others that wait, if it is one with a page.
     unsafe fn take(w: HWND, park: HWND, l: &Waiting) {
@@ -112,7 +115,7 @@ mod sys {
             });
             rx.recv().ok().filter(|t| t.1 != 0).map(|t| Sys { thread: t.0, park: t.1, pid, l: mine })
         }
-        pub fn look(&self) { sweep(self.pid, self.park, &self.l); }
+        pub fn look(&self) { self.l.lock().unwrap().retain(|w| unsafe { IsWindow(h(w.0)) } != 0); sweep(self.pid, self.park, &self.l); }
         pub fn size(&self, w: u64, x: i32, y: i32) { unsafe { SetWindowPos(h(w), std::ptr::null_mut(), 0, 0, x, y, SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_ASYNCWINDOWPOS); } }
         /// It has no frame then, and is a part of the window that it is in.
         pub fn full(&self, w: u64) { unsafe { let s = GetWindowLongPtrW(h(w), GWL_STYLE) as u32; SetWindowLongPtrW(h(w), GWL_STYLE, (s & !FRAME | WS_CHILD | WS_CLIPSIBLINGS) as isize); SetWindowPos(h(w), std::ptr::null_mut(), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED | SWP_ASYNCWINDOWPOS); } }

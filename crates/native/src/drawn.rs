@@ -26,9 +26,9 @@ impl App {
     pub fn drawn_tick(&mut self, now: Instant) -> Option<Instant> {
         let due: Vec<String> = self.web.pages.iter().filter(|p| p.1.check.is_some_and(|t| t <= now)).map(|p| p.0.clone()).collect();
         for id in due {
-            if std::env::var_os("TV_WEB_TRACE").is_some() { eprintln!("[drawn] {id}: guest {} drawn {:?} hidden {} seen {} taken {:?} here {} blank {:?}", self.web.guest(&id), self.web.page(&id).map(|p| p.drawn), self.hidden, self.web.seen(&id), self.web.page(&id).map(|p| p.taken), self.web.slots.here(), self.web.blank(&id)); }
+            if std::env::var_os("TV_WEB_TRACE").is_some() { eprintln!("[drawn] {id}: guest {} drawn {:?} hidden {} seen {} taken {:?} bare {} blank {:?}", self.web.guest(&id), self.web.page(&id).map(|p| p.drawn), self.hidden, self.web.seen(&id), self.web.page(&id).map(|p| p.taken), self.web.slots.bare(&id), self.web.blank(&id)); }
             // Another window may lie over this one, or something of ours over the page: later.
-            if !self.web.guest(&id) || self.web.page(&id).is_some_and(|p| p.drawn) { self.web.check(&id, None); continue; } if self.hidden || !self.web.seen(&id) || self.web.page(&id).is_some_and(|p| p.taken & !LOW != 0 || p.off()) || !self.web.slots.here() { self.web.check(&id, Some(now + Duration::from_millis(900))); continue; }
+            if !self.web.guest(&id) || self.web.page(&id).is_some_and(|p| p.drawn) { self.web.check(&id, None); continue; } if self.hidden || !self.web.seen(&id) || self.web.page(&id).is_some_and(|p| p.taken & !LOW != 0 || p.off()) || !self.web.slots.bare(&id) { self.web.check(&id, Some(now + Duration::from_millis(900))); continue; }
             match self.web.blank(&id) {
                 None => { self.web.check(&id, Some(now + Duration::from_millis(900))); } Some(None) => self.web.drawn(&id),
                 Some(Some(_)) => { self.web.check(&id, None); self.web.say(&id, "cdp", json!({ "send": { "id": SHOWS, "method": "Page.captureScreenshot", "params": { "format": "jpeg", "quality": 70 } } })); }
@@ -38,7 +38,7 @@ impl App {
     }
     /// What the browser itself says the page looks like: is that all one color too?
     pub fn compared(&mut self, id: &str, plain: bool) {
-        let now = Instant::now(); if !self.web.guest(id) || self.web.page(id).is_some_and(|p| p.drawn) || !self.web.seen(id) { return; } if self.web.page(id).is_some_and(|p| p.taken & !LOW != 0) || !self.web.slots.here() { return self.web.check(id, Some(now + Duration::from_millis(900))); }
+        let now = Instant::now(); if !self.web.guest(id) || self.web.page(id).is_some_and(|p| p.drawn) || !self.web.seen(id) { return; } if self.web.page(id).is_some_and(|p| p.taken & !LOW != 0) || !self.web.slots.bare(id) { return self.web.check(id, Some(now + Duration::from_millis(900))); }
         // An empty page tells nothing. It may not be one for long.
         if plain { if self.web.looks < 12 { self.web.looks += 1; self.web.check(id, Some(now + Duration::from_millis(1200))); } return; }
         match self.web.blank(id) { None => return self.web.check(id, Some(now + Duration::from_millis(900))), Some(None) => return self.web.drawn(id), _ => {} }
