@@ -2,7 +2,7 @@
 //! The complete app (chats, web tabs, tasks, settings) is `terminalvibe-desktop`; both use the same saved workspaces.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 #[cfg(test)] mod speed;
-mod keep; mod kitty; mod progress; mod sound; mod snapshot; mod panes; mod alerts; mod says; mod marks; mod review;
+mod turn; mod keep; mod kitty; mod progress; mod sound; mod snapshot; mod panes; mod alerts; mod says; mod marks; mod review;
 mod app; mod field; mod ask; mod back; mod chat; mod chatmore; mod chatmenu; mod viewer; mod annotate; mod chatview; mod checks; mod schedule; mod snooze; mod speak; mod goals; mod held; mod room; mod skill; mod sources; mod login; mod cli; mod element; 
 mod dictate; mod addmodel; mod getweb; mod hear; mod whisper; mod blocks; mod code; mod driver; mod hands; mod hl; mod remote; mod pointer; mod ask_page; mod secret; mod graph; mod refs; mod phone; mod qr; #[cfg(windows)] mod caption; #[cfg(windows)] mod droptarget; #[cfg(target_os = "linux")] #[path = "dropx.rs"] mod droptarget; 
 
@@ -37,7 +37,7 @@ pub const SHORTCUTS: &[(&str, &str, &str)] = &[
     ("switchWs2", "Alt+2", "Switch to workspace 2"), ("switchWs3", "Alt+3", "Switch to workspace 3"), ("switchWs4", "Alt+4", "Switch to workspace 4"), ("switchWs5", "Alt+5", "Switch to workspace 5"), ("switchWs6", "Alt+6", "Switch to workspace 6"),
     ("switchWs7", "Alt+7", "Switch to workspace 7"), ("switchWs8", "Alt+8", "Switch to workspace 8"), ("switchWs9", "Alt+9", "Switch to workspace 9"),
     ("reopenTab", "Ctrl+Alt+R", "Reopen closed tab"), ("typeAll", "Ctrl+Alt+B", "Type in all terminals at once"), ("paneNumbers", "Ctrl+Alt+P", "Show pane numbers"), ("nextLayout", "Ctrl+Alt+O", "Next pane layout"), ("spreadPanes", "Ctrl+Alt+S", "Even out panes"),
-    ("prevPrompt", "Ctrl+Shift+ArrowUp", "Previous command"), ("nextPrompt", "Ctrl+Shift+ArrowDown", "Next command"), ("copyOutput", "", "Copy last command's output"), ("copyMode", "Ctrl+Alt+C", "Copy mode (keyboard)"), ("pasteHistory", "Ctrl+Alt+V", "Paste history"),
+    ("prevPrompt", "Ctrl+Shift+ArrowUp", "Previous command, or your message"), ("nextPrompt", "Ctrl+Shift+ArrowDown", "Next command, or your message"), ("copyOutput", "", "Copy last command's output"), ("copyMode", "Ctrl+Alt+C", "Copy mode (keyboard)"), ("pasteHistory", "Ctrl+Alt+V", "Paste history"),
     ("restartTerminal", "", "Restart terminal"), ("saveOutput", "", "Save terminal output"), ("logOutput", "", "Write terminal output to a file"), ("watchTalk", "", "Alert on new output"), ("watchHush", "", "Alert when quiet"), ("nextAlert", "Ctrl+Alt+A", "Next alert"), ("newChat", "Ctrl+Alt+N", "New chat"), ("openWork", "Ctrl+Alt+G", "Uncommitted changes"), ("reviewWork", "", "Review the uncommitted changes"),
     ("pickModel", "Ctrl+Alt+I", "Choose the chat's model"), ("effortUp", "Ctrl+Alt+K", "More reasoning (chat)"), ("effortDown", "Ctrl+Alt+J", "Less reasoning (chat)"), ("nextAccess", "Ctrl+Alt+Y", "Next access mode (chat)"), ("chatDetail", "Ctrl+Alt+U", "Show more or less of the work (chat)"), ("shortcutList", "Ctrl+Alt+H", "All shortcuts"),
     ("lastPane", "Ctrl+Alt+Z", "Last pane"), ("lastTab", "", "Last tab"), ("growLeft", "Alt+Shift+H", "Resize pane left"), ("growDown", "Alt+Shift+J", "Resize pane down"), ("growUp", "Alt+Shift+K", "Resize pane up"), ("growRight", "Alt+Shift+L", "Resize pane right"),
@@ -245,7 +245,7 @@ impl ApplicationHandler<Ev> for Main {
         if let Some(t) = self.app.drawn_tick(now) { by(t); } if let Some(t) = self.app.web.rests_at() { by(t); } if let Some(t) = self.app.keys_tick(now) { by(t); }
         self.app.site_icons(); self.app.blocks_sync(); self.app.blocks_end(); if let Some(t) = self.app.blocks_rest() { by(t); }
         if crate::veil::NEWS.swap(false, std::sync::atomic::Ordering::SeqCst) { self.app.all = true; } self.app.secrets_tick(); self.app.over_hover(); for t in [self.app.over_tick(now), self.app.ask_turns(now), self.app.fit_pages(now)].into_iter().flatten() { by(t); }
-        for t in [self.app.web_loads(now), self.app.tips(now), self.app.drops(now), self.app.numbers_tick(now), self.app.alerts_tick(now), self.app.work_tick(now), self.app.snooze_tick(now), self.app.checks_tick(now), self.app.room_tick(now)].into_iter().flatten() { by(t); }
+        for t in [self.app.web_loads(now), self.app.tips(now), self.app.drops(now), self.app.numbers_tick(now), self.app.turn_tick(now), self.app.alerts_tick(now), self.app.work_tick(now), self.app.snooze_tick(now), self.app.checks_tick(now), self.app.room_tick(now)].into_iter().flatten() { by(t); }
         if !self.app.hidden { if let Some(t) = self.app.sheet_tick(now) { by(t); } }
         drop(s); let s = Stall::of("motion"); if self.app.hidden { self.app.motion.show = Default::default(); } else if let Some(t) = self.app.motion_tick(now) { by(t); }
         drop(s); if self.app.blinks() { let t = self.app.caret_at + Duration::from_millis(600); if t <= now { self.app.blink(); by(now + Duration::from_millis(600)); } else { by(t); } } else if !self.app.blink_on { self.app.blink(); }

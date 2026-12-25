@@ -6,7 +6,7 @@ use crate::paint::{Canvas, Rect};
 use crate::theme::{mix, Rgb, Theme};
 
 /// A tab goes on to the next eighth column: these fill it, and don't come along when it is copied.
-const FILL: char = '\u{0}';
+pub const FILL: char = '\u{0}';
 #[derive(Default, Clone)] pub struct Line { pub chars: Vec<char>, pub tones: Vec<(u32, Tone)> }
 /// A part of a line that fits: which line, from and to which letter.
 #[derive(Clone, Copy, PartialEq, Debug)] pub struct Row { pub line: u32, pub from: u32, pub to: u32 }
@@ -72,14 +72,14 @@ pub fn word(l: &Line, i: usize) -> (usize, usize) {
     let mut a = i; while a > 0 && is(l.chars[a - 1]) { a -= 1; } let mut b = i; while b < n && is(l.chars[b]) { b += 1; } (a, b)
 }
 pub struct Ink<'a> { pub t: &'a Theme, pub size: f32, pub fg: Rgb, pub ground: Rgb, pub sel: Option<Sel>, pub lead: i32 }
-/// One row. `marks`: letters on a ground of their own (what changed in a line), and that ground.
+/// One row. `marks`: letters on a ground of their own (what changed in a line, what was looked for), and that ground.
 #[allow(clippy::too_many_arguments)]
-pub fn paint(cv: &mut Canvas, l: &Line, r: Row, key: usize, x: i32, base: i32, top: i32, ink: &Ink, marks: Option<(&[(u32, u32)], Rgb)>) {
+pub fn paint(cv: &mut Canvas, l: &Line, r: Row, key: usize, x: i32, base: i32, top: i32, ink: &Ink, marks: &[(&[(u32, u32)], Rgb)]) {
     let step = 0.6 * ink.size; let picked = ink.sel.and_then(|s| s.of(key, l.chars.len())); let (mut w, mut t) = (0.0f32, 0usize); let clip = cv.clip; let sel_c = mix(ink.ground, ink.t.accent, 0.35);
     for i in r.from as usize..r.to as usize {
         let c = l.chars[i]; let n = if c == FILL { 1.0 } else { cells(c) as f32 } * step; let px = x + w.round() as i32; let next = x + (w + n).round() as i32;
         while t + 1 < l.tones.len() && l.tones[t].0 as usize <= i { t += 1; }
-        if let Some((m, g)) = marks { if m.iter().any(|m| (m.0..m.1).contains(&(i as u32))) { cv.fill(Rect::new(px, top, next - px, ink.lead), g); } }
+        for (m, g) in marks { if m.iter().any(|m| (m.0..m.1).contains(&(i as u32))) { cv.fill(Rect::new(px, top, next - px, ink.lead), *g); } }
         if picked.is_some_and(|p| (p.0..p.1).contains(&i)) { cv.fill(Rect::new(px, top, next - px, ink.lead), sel_c); }
         if !matches!(c, ' ' | '\t' | FILL) { let (col, it) = l.tones.get(t).map_or((ink.fg, false), |o| tone(ink.t, o.1, ink.fg)); cv.letter(px, base, c, false, it, ink.size, col, clip); } w += n;
     }

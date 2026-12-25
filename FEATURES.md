@@ -7,6 +7,7 @@ Agents were tried with stand-ins that speak their protocols, not with real accou
 
 - Type in several terminals at once; layouts (even, main left or top, tiled), spread evenly, swap and rotate panes, resize them with keys
 - Numbers over the panes: press one to go there. Last pane, last tab, reopen the closed tab
+- Ctrl+Tab by last use, with a list of the tabs while Ctrl is held (Settings, Shortcuts)
 - Alerts when a terminal speaks, falls silent or a command ends
 - Copy mode with the keyboard (vi keys, search), and a history of what was copied
 - Write a terminal's output to a file, or save what it shows
@@ -20,6 +21,8 @@ Agents were tried with stand-ins that speak their protocols, not with real accou
 
 - A Git worktree for a chat, with a branch prefix, a setup command and `.worktreeinclude`
 - Changes: comments on lines sent together, stage or revert a file or a part, a review with findings as cards, commit messages and pull requests written by an agent
+- Changes side by side, without what is only whitespace, and a search in them (Ctrl+F)
+- To the message of yours before or after, by keys (Ctrl+Shift+Up and Down)
 - Pull request checks in the chat, with auto-fix and merge when ready
 - Goals, repeating scheduled tasks, and going on when the usage limit resets
 - `@` takes files, other threads, projects and models; `#` takes pull requests and issues

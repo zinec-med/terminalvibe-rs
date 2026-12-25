@@ -74,7 +74,7 @@ pub fn unclip(i: usize) { let mut l = CLIPS.lock().unwrap(); if i < l.len() { le
 
 impl App {
     pub fn to_prompt(&mut self, back: bool) -> bool {
-        let Some((_, v)) = self.active_tv() else { return false }; let ok = { let mut s = v.screen.lock(); if s.mode().contains(TermMode::ALT_SCREEN) { return false; } s.to_prompt(back) }; if !ok { self.toast(crate::toasts::Toast::new(crate::toasts::Kind::Plain, "No prompt was seen in this terminal yet").named("prompt")); } v.news.store(true, SeqCst); self.all = true; true
+        if let Some(id) = self.chat_active() { self.to_mine(&id, back); return true; } let Some((_, v)) = self.active_tv() else { return false }; let ok = { let mut s = v.screen.lock(); if s.mode().contains(TermMode::ALT_SCREEN) { return false; } s.to_prompt(back) }; if !ok { self.toast(crate::toasts::Toast::new(crate::toasts::Kind::Plain, "No prompt was seen in this terminal yet").named("prompt")); } v.news.store(true, SeqCst); self.all = true; true
     }
     pub fn read_mode(&mut self) -> bool { let Some((_, v)) = self.active_tv() else { return false }; let on = { let mut s = v.screen.lock(); let on = !s.reads(); s.read_on(on); on }; v.news.store(true, SeqCst); self.all = true; if on && tv_core::store::get("terminalvibe.copy-mode").is_none() { tv_core::store::set("terminalvibe.copy-mode", Some("1")); self.say("Arrows or h j k l move, v marks, y copies, / finds, q leaves"); } true }
     /// A key while the terminal is read. No: it isn't.

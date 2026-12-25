@@ -575,6 +575,14 @@ impl App {
         let most = (c.tall - c.body.h).max(0); c.rolled = Some(Instant::now()); c.top = (c.top + dy).clamp(0, most); c.stick = c.top >= most - 2; c.zone = 0; c.sel = c.sel.filter(|_| true);
     }
     pub fn chat_text(&mut self, id: &str, t: &str) { if let Some(c) = self.chats.get_mut(id) { c.edit.put(t); c.tidy(); c.news = true; c.recall = None; } self.keep_draft(id); self.hint(id); self.caret(); }
+    fn older(&mut self, id: &str) { if let Some(c) = self.chats.get_mut(id) { c.most += 20; c.stick = false; let from = c.tall; c.grab = -from; } self.redraw_chat(id); }
+    /// By the keys: to the message of yours above what shows, or below it. Past the last one it is the end.
+    pub fn to_mine(&mut self, id: &str, back: bool) {
+        let near = self.z(8.0); let Some(c) = self.chats.get(id) else { return }; let l: Vec<(i64, i32)> = c.turns().map(|x| (x.1.at, x.2 + c.column.1 - near)).collect(); let most = (c.tall - c.body.h).max(0);
+        let here = l.iter().position(|x| x.0 != 0 && x.0 == c.gone_to); let to = match (here, back) { (Some(i), true) => i.checked_sub(1), (Some(i), false) => Some(i + 1), (None, true) => l.iter().rposition(|x| x.1.min(most) < c.top - near), (None, false) => Some(l.iter().position(|x| x.1 > c.top + near).unwrap_or(l.len())) };
+        let Some(to) = to else { if c.laid.hidden > 0 { self.older(id); } return }; let (sent, y) = l.get(to).copied().unwrap_or((0, most)); let by = y.clamp(0, most) - c.top;
+        if let Some(c) = self.chats.get_mut(id) { c.gone_to = sent; c.stale = true; c.news = true; } self.chat_glide(id, by);
+    }
     fn leave_mark(&mut self, id: &str) { if let Some(c) = self.chats.get_mut(id).filter(|c| c.gone_to != 0) { c.gone_to = 0; c.stale = true; c.news = true; } }
     pub fn chat_key(&mut self, id: &str, e: &KeyEvent) {
         self.leave_mark(id);
@@ -624,7 +632,7 @@ impl App {
     }
     fn chat_does(&mut self, id: &str, d: Do) {
         match d {
-            Do::Fold(k) => { if let Some(c) = self.chats.get_mut(id) { if !c.open.remove(&k) { c.open.insert(k); } c.stick = false; } self.redraw_chat(id); } Do::Older => { if let Some(c) = self.chats.get_mut(id) { c.most += 20; c.stick = false; let from = c.tall; c.grab = -from; } self.redraw_chat(id); }
+            Do::Fold(k) => { if let Some(c) = self.chats.get_mut(id) { if !c.open.remove(&k) { c.open.insert(k); } c.stick = false; } self.redraw_chat(id); } Do::Older => self.older(id),
             Do::Copy(t) => { set_clip(t.to_string(), false); self.say("Copied"); } Do::Link(l) => self.chat_link(id, &l), Do::Pic(p) => self.chat_picture(id, &p),
             Do::Reply(t, who) => { if let Some(c) = self.chats.get_mut(id) { c.files.retain(|f| !yes(&f["reply"])); c.files.push(json!({ "cite": &*t, "reply": true, "agent": who })); c.chips(); c.news = true; } self.keep_draft(id); }
             Do::Undo(k) => { let n = self.chats.get(id).and_then(|c| c.laid.range(&k).map(|_| c.laid.files(&k).len())).unwrap_or(0); if n > 0 { self.confirm(format!("Undo this turn's changes to {n} file{}?", if n == 1 { "" } else { "s" }), "Undo", crate::app::Act::Chat(id.into(), format!("undo:{k}"))); } } Do::Act("ask", i) => if let Ok(i) = i.parse() { self.answer_chat(id, i, None); }, Do::Act("askfold", _) => { if let Some(c) = self.chats.get_mut(id) { c.folded = !c.folded; c.news = true; } }

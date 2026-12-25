@@ -29,7 +29,7 @@ pub const HEAD: f32 = 32.0; pub const BAR: f32 = 40.0; pub const SASH: f32 = 4.0
 pub enum Hit {
     None, Title, Toggle, Users, Tasks, Threads, Min, Max, Close, AddWs, AddFolder, Ws(String), Folder(String), FolderAdd(String), FolderMore(String), Pins, Ask(u32), Edge, Settings,
     Tab(String), TabClose(String), /** The speaker on a tab. */ Sound(String), Bar(String), Plus(String), Globe(String), Right(String), Down(String), Full(String), More(String), Flip(String),
-    Lane(String, String), LockShut(String), Toast(u64, u8), Float(String), Grip(String, u8), Dock(String),
+    Lane(String, String), LockShut(String), /** A row of the list of Ctrl+Tab. */ Turn(usize), Toast(u64, u8), Float(String), Grip(String, u8), Dock(String),
     Sash(usize), Term(String), Thumb(String), Item(usize), Outside, Inside, Ok, Cancel, FindPrev, FindNext, FindClose, Slide(String, i32), Page(String), Web(String, On), ToolSash(String), Past(Past), Sheet(u32), Chat(String, crate::chat::On), Beside(String, crate::panel::Part), Shelf(crate::shelf::On),
     /// On a page: the bar of an agent at work, and the one to ask with.
     Over(String, u8), Pilot(String, u8),
@@ -71,7 +71,7 @@ pub struct App {
     pub fonts: Fonts, pub theme: Theme, pub model: Model, pub set: Value, pub scale: f32, pub size: (i32, i32), pub ty: Type, pub look: Look,
     /// When the last terminal of a workspace started anew because its shell had ended, and how often in a row.
     reborn: Option<(Instant, u32)>, /// Until when every pane shows its number; and the tabs closed last.
-    pub numbers: Option<Instant>, pub gone: Vec<crate::panes::Gone>, /// Terminals that called and weren't looked at yet; what is known of those that are watched; what was looked for in copy mode.
+    pub numbers: Option<Instant>, pub turning: Option<crate::turn::Turn>, pub gone: Vec<crate::panes::Gone>, /// Terminals that called and weren't looked at yet; what is known of those that are watched; what was looked for in copy mode.
     pub alerts: Vec<String>, pub progress: HashMap<String, crate::progress::At>, pub watched: HashMap<String, crate::alerts::Watch>, pub watch_at: Option<Instant>, pub sought: String,
     /** The last thing used was a key: what has the keyboard shows it. */ pub keyed: bool,
     pub panes: Vec<Pane>, pub sashes: Vec<Sash>, pub hits: Vec<(Rect, Hit)>, pub hover: Hit, pub menu: Option<Menu>, /** What was clicked to open it: another click there only closes it. */ menu_by: Hit, pub dialog: Option<Dialog>, pub find: Option<Find>, pub past: Option<Drawer>, pub sheet: Option<Box<dyn crate::sheet::Sheet>>, pub toasts: crate::toasts::Toasts, pub backs: Vec<std::rc::Rc<crate::back::Back>>, pub zooms: HashMap<String, (i32, Type)>, pub picked: Vec<String>, chosen: std::collections::BTreeSet<String>, pub pics: crate::pics::Pics, pub front: Vec<String>, pub recent: Vec<String>, pub unnoted: std::collections::HashSet<String>, pub drop_half: Option<(String, Half)>, pub lane_at: Option<(String, bool, Rect)>, pub said: Said, pub side_top: i32, pub side_tall: i32, pub side_spot: Option<crate::side::Spot>,
@@ -104,7 +104,7 @@ impl App {
         let (theme, now) = (crate::theme::of(&Value::Null), Instant::now());
         let ty = Type { size: 14.0, w: 8, h: 19, base: 15, px: 1 };
         let look = Look { scrollback: 10000, cursor: CursorShape::Block, blink: true };
-        let mut a = App { keyed: false, reborn: None, numbers: None, gone: vec![], alerts: vec![], progress: HashMap::new(), watched: HashMap::new(), watch_at: None, sought: String::new(), beside: HashMap::new(), extras: HashMap::new(), cuts: HashMap::new(), inner: None, panel_w: crate::panel::width(), unpacked: Default::default(), chats: HashMap::new(), chat_mode: String::new(), limits: Default::default(), shelf: crate::shelf::Shelf::new(), updates: Default::default(), pulls: HashMap::new(), checks: HashMap::new(), checks_at: None, switching: None, sweep: None, spins: vec![], spin_at: now, lists: HashMap::new(), agents: Default::default(), closed: vec![], fonts: Fonts::new(), theme, model: Model::default(), set: Value::Null, scale: 1.0, size: (1200, 684), ty, look, panes: vec![], sashes: vec![], hits: vec![], hover: Hit::None, menu: None, menu_by: Hit::None, dialog: None, find: None, past: None, sheet: None, toasts: Default::default(), backs: vec![], zooms: HashMap::new(), picked: vec![], chosen: Default::default(), pics: Default::default(), front: vec![], recent: vec![], unnoted: Default::default(), drop_half: None, lane_at: None, said: Said::default(), side_top: 0, side_tall: 0, side_spot: None,
+        let mut a = App { keyed: false, reborn: None, numbers: None, turning: None, gone: vec![], alerts: vec![], progress: HashMap::new(), watched: HashMap::new(), watch_at: None, sought: String::new(), beside: HashMap::new(), extras: HashMap::new(), cuts: HashMap::new(), inner: None, panel_w: crate::panel::width(), unpacked: Default::default(), chats: HashMap::new(), chat_mode: String::new(), limits: Default::default(), shelf: crate::shelf::Shelf::new(), updates: Default::default(), pulls: HashMap::new(), checks: HashMap::new(), checks_at: None, switching: None, sweep: None, spins: vec![], spin_at: now, lists: HashMap::new(), agents: Default::default(), closed: vec![], fonts: Fonts::new(), theme, model: Model::default(), set: Value::Null, scale: 1.0, size: (1200, 684), ty, look, panes: vec![], sashes: vec![], hits: vec![], hover: Hit::None, menu: None, menu_by: Hit::None, dialog: None, find: None, past: None, sheet: None, toasts: Default::default(), backs: vec![], zooms: HashMap::new(), picked: vec![], chosen: Default::default(), pics: Default::default(), front: vec![], recent: vec![], unnoted: Default::default(), drop_half: None, lane_at: None, said: Said::default(), side_top: 0, side_tall: 0, side_spot: None,
             focused: true, maximized: false, hidden: false, side: true, peek: false, #[cfg(windows)] homes: HashMap::new(), working: HashMap::new(), cli: HashMap::new(), dictate: Default::default(), blocks: Default::default(), refer: None, refer_at: None, last_agent: HashMap::new(), askers: HashMap::new(), room: Default::default(), phoned: HashMap::new(), lift: None, dropped_note: None, attach_on: None, drop_on: None, voice: None, files_over: false, text_over: false, side_w: 200.0, blink_on: true, caret_at: now, typed: now, writes: vec![], motion: Default::default(), near: false, top: false, soft: false, repaint: false, hold: None, reels: vec![], areas: vec![], low: 0, scroll_at: (-1, -1), spot: None, beam: None, beams: false, pops: vec![], popped: vec![], hand: None, tugs: false, grown: false, again_at: 0, all: true, again: false, window: None, quit: false, end_all: false, drop_at: None, slid: HashMap::new(), logos: Default::default(), running: HashMap::new(), programs_at: None,
             engine_get: None, tip: None, tip_at: None, hint: None, tip_warm: now, drops: vec![], drop_by: None, wayland: false, covers: vec![], keys_at: now, keys_gone: false, clicked_page: false, filled: None, tried: None, says: Default::default(), web: Web::default(), over: HashMap::new(), asks: HashMap::new(), ask_at: None, secrets: vec![], under: None, ended: Default::default(), bar: None, web_at: String::new(), docks: HashMap::new(), dock: web::dock(), tick_at: now,
             scanned: None, mouse: (-1, -1), mods: ModifiersState::empty(), drag: None, clicks: (now, (0, 0), 0), wheel: 0.0, state_seen: seen(), save_at: None, tick: false };
@@ -609,7 +609,7 @@ impl App {
         if c == "Escape" && self.filled.is_some() { return self.unfill(true); }
         self.untip(); if self.beside_key_(c2, v["again"] == true, m) { return; }
         let pressed = keys::with(m, &key); if let Some((name, _, _)) = crate::SHORTCUTS.iter().find(|s| keys::same(&self.bound(s.0), &pressed)) { if self.shortcut(name) { return; } }
-        if c == "," && m.control_key() { return self.settings_page(None); } if c == "Tab" { return self.next_tab(if m.shift_key() { -1 } else { 1 }); } self.web_key_(&c, m);
+        if c == "," && m.control_key() { return self.settings_page(None); } if c == "Tab" { let d = if m.shift_key() { -1 } else { 1 }; return if self.by_use() { self.used(d, false) } else { self.next_tab(d) }; } self.web_key_(&c, m);
     }
     /// A page with a window of its own has the keyboard now: as if this window had seen the click on it.
     fn page_takes(&mut self, id: &str) {
@@ -625,7 +625,7 @@ impl App {
     /// Why this window has to know what a page with a window of its own looks like: something of ours lies over it, and is see-through at its edges.
     fn page_why(&self, id: &str, r: Rect) -> u32 {
         let near = self.tip.as_ref().is_some_and(|t| { let c = t.0.inset(-self.z(420.0)).cut(&r); c.w > 0 && c.h > 0 }); let held = matches!(self.drag, Some(Drag::Tab(_, true) | Drag::Lane(_, _, true) | Drag::Side(_, true) | Drag::Thread(_, true))) || self.motion.ghost.is_some() || self.motion.halved();
-        [self.menu.is_some(), self.dialog.is_some(), self.find.is_some(), self.past.is_some(), near, self.refer.is_some(), self.dropped_note.is_some() || self.attach_on.is_some() || self.lift.is_some(), self.toasts.any(), self.sheet.is_some(), self.peek, held, self.asks_open(id), self.over.contains_key(id), self.covers.iter().any(|u| u.id == id && u.low > 0)].iter().enumerate().map(|(i, on)| (*on as u32) << i).sum()
+        [self.menu.is_some(), self.dialog.is_some(), self.find.is_some(), self.past.is_some(), near, self.refer.is_some(), self.dropped_note.is_some() || self.attach_on.is_some() || self.lift.is_some(), self.toasts.any(), self.sheet.is_some(), self.peek, self.turn_shown() || self.numbers.is_some(), held, self.asks_open(id), self.over.contains_key(id), self.covers.iter().any(|u| u.id == id && u.low > 0)].iter().enumerate().map(|(i, on)| (*on as u32) << i).sum()
     }
     /// Pages with a window of their own, as they look now, for what is about to lie over them.
     pub fn snap_pages(&mut self) -> Vec<(String, Rect)> {
@@ -1311,7 +1311,7 @@ impl App {
                 if let (Hit::Page(t), None) = (&h, &self.menu) { self.to_page(&t.clone(), "move", json!({})); }
                 if let Hit::Page(t) = &self.hover { if h != self.hover { self.to_page(&t.clone(), "move", json!({ "out": true })); } }
                 if let (Hit::Chat(t, _), None) = (&h, &self.menu) { self.chat_hover(&t.clone()); } if let Hit::Chat(t, _) = &self.hover { if h != self.hover { let t = t.clone(); self.chat_hover(&t); } }
-                let new = h != self.hover; let term = matches!(h, Hit::Term(_));
+                let new = h != self.hover; let term = matches!(h, Hit::Term(_)); if let (true, Hit::Turn(n)) = (new, &h) { self.used_over(*n); }
                 self.toasts_over(matches!(h, Hit::Toast(..)));
                 if new { let page = |h: &Hit| matches!(h, Hit::Over(..) | Hit::Pilot(..)); if page(&h) || page(&self.hover) { self.all = true; } self.warm(&h); if let (Some(m), Hit::Item(i)) = (&mut self.menu, &h) { m.over(*i); } let part = if let Hit::Sheet(p) = h { Some(p) } else { None }; self.hover = h; if let (Some(p), None, None) = (part, &self.menu, &self.dialog) { let all = self.all; self.sheet(|s, a| { s.hover(a, p); true }); self.all = all; self.top = true; } self.hint_of(); self.tip_soon(); }
                 else if matches!(self.hover, Hit::Chat(_, crate::chat::On::Body | crate::chat::On::Tray | crate::chat::On::Edge(_))) { if self.hint_of() { self.tip_soon(); } }
@@ -1527,7 +1527,7 @@ impl App {
             Hit::TabClose(t) => self.act(Act::CloseTab(t), false), Hit::Sound(t) => { let l = self.sounding(&t); self.web.hush(&l); self.all = true; }
             Hit::Lane(b, l) => self.drag = Some(Drag::Lane(b, l, false)), Hit::Dock(t) => self.dock_tab(&t), Hit::Grip(t, d) => self.grip(&t, d), Hit::Float(t) => self.focus(&t),
             Hit::Over(t, i) => self.over_click(&t, i), Hit::Pilot(t, i) => self.pilot_click(&t, i, n),
-            Hit::Toast(id, n) => if n > 0 { self.toast_click(id, n == 2); }, Hit::LockShut(t) => { self.unnoted.insert(t); self.all = true; }
+            Hit::Toast(id, n) => if n > 0 { self.toast_click(id, n == 2); }, Hit::Turn(n) => self.turn_to(n), Hit::LockShut(t) => { self.unnoted.insert(t); self.all = true; }
             Hit::Plus(g) => self.act(Act::NewTab(g), false),
             Hit::Bar(g) => if n == 2 { self.act(Act::NewTab(g), false) },
             Hit::Right(g) => self.split(&g, true), Hit::Down(g) => self.split(&g, false), Hit::Full(g) => self.full(&g), Hit::Flip(g) => if let Some(t) = self.group_tab(&g) { self.flip(&t); }, Hit::More(g) => self.open_menu(&Hit::More(g)),
@@ -1656,7 +1656,7 @@ impl App {
     }
 
     // ── Keys ──
-    pub fn mods(&mut self, m: ModifiersState) { let ctrl = self.mods.control_key() != m.control_key(); self.mods = m; if ctrl && self.web.alien { self.place_pages(); } if self.dialog.is_none() && self.sheet.as_ref().is_some_and(|s| s.grabs()) { self.sheet(|s, a| { s.mods(a, m); true }); } if matches!(self.hover, Hit::Term(_)) { self.cursor(); } }
+    pub fn mods(&mut self, m: ModifiersState) { let ctrl = self.mods.control_key() != m.control_key(); self.mods = m; if !m.control_key() { self.turned(true); } if ctrl && self.web.alien { self.place_pages(); } if self.dialog.is_none() && self.sheet.as_ref().is_some_and(|s| s.grabs()) { self.sheet(|s, a| { s.mods(a, m); true }); } if matches!(self.hover, Hit::Term(_)) { self.cursor(); } }
     /// The caret shows at once, and blinks from then.
     pub fn caret(&mut self) { if let Some(c) = self.chat_active().and_then(|id| self.chats.get_mut(&id)) { if std::mem::take(&mut c.off) { c.news = true; } } self.shows(); }
     fn shows(&mut self) { self.blink_on = true; self.caret_at = Instant::now(); self.typed = self.caret_at; }
@@ -1706,7 +1706,7 @@ impl App {
     pub fn key(&mut self, e: &KeyEvent) {
         if e.state != ElementState::Pressed { if self.sheet.is_some() { return; } if let Some(id) = self.web_active() { let m = self.mods; self.web.key(&id, e, m); } return; }
         let m = self.mods; if self.spot.is_some_and(|s| !s.off) { self.caret(); }
-        if self.numbers.is_some() && self.number_key(e) { return; }
+        if self.numbers.is_some() && self.number_key(e) { return; } if self.turning.is_some() { return self.turn_key(e); }
         if self.menu.is_some() { return self.menu_key(e); }
         // The quit shortcut twice: yes.
         if self.dialog.as_ref().is_some_and(|d| d.act == Act::Quit) && self.is_key(e, "quitApp") { return self.answer(); }
@@ -1722,7 +1722,7 @@ impl App {
         if self.beside_key(e, m) { return self.untip(); }
         if let Some((name, _, _)) = crate::SHORTCUTS.iter().find(|s| self.is_key(e, s.0)) { if self.shortcut(name) { return; } }
         if m.control_key() && !m.alt_key() && !m.super_key() && matches!(&e.logical_key, Key::Character(c) if c == ",") { return self.settings_page(None); }
-        if let (Key::Named(NamedKey::Tab), true, false) = (&e.logical_key, m.control_key(), m.alt_key()) { return self.next_tab(if m.shift_key() { -1 } else { 1 }); }
+        if let (Key::Named(NamedKey::Tab), true, false) = (&e.logical_key, m.control_key(), m.alt_key()) { let d = if m.shift_key() { -1 } else { 1 }; return if self.by_use() { self.used(d, true) } else { self.next_tab(d) }; }
         self.untip();
         if self.shelf.typing != 0 { return self.shelf_key(e); }
         if self.asking().is_none() && self.web_key(e) { return; }
@@ -1770,7 +1770,7 @@ impl App {
         match k {
             "newTerminal" => self.act(Act::NewTab(g), false), "closeTerminal" => if self.shut_key() {} else if !t.is_empty() { self.act(Act::CloseTab(t), false) }, "splitH" => self.split(&g, true), "splitV" => self.split(&g, false), "maximizeTab" => self.full(&g),
             "browserTab" => self.new_web(Some(&g), "", None),
-            "search" => if term::get(&t).is_some() || self.web.page(&t).is_some() || self.chats.contains_key(&t) { self.act(Act::Find(t), false) },
+            "search" => if term::get(&t).is_some() || self.web.page(&t).is_some() || self.chats.contains_key(&t) { self.act(Act::Find(t), false) } else if let Some(h) = t.strip_prefix("panel:") { self.page_does(h, "find", "", None); },
             "copy" | "paste" if self.asking().is_some() => return false, "copy" | "paste" if self.web_active().is_some() => { let t = self.web_active().unwrap(); self.web_clip(&t, if k == "copy" { "copy" } else { "paste" }); }
             "copy" if self.chat_active().is_some() => { let t = self.chat_active().unwrap(); let s = self.chats[&t].edit.sel(); let x = if s.is_empty() { self.chat_selected(&t) } else { Some(self.chats[&t].edit.text[s].to_owned()) }; if let Some(x) = x { set_clip(x, false); } }
             "paste" if self.chat_active().is_some() => paste(format!("chat:{t}"), false),
@@ -1851,7 +1851,7 @@ impl App {
     }
     pub fn focus_window(&mut self, on: bool) {
         self.focused = on; self.all = true; self.shows();
-        if on { self.look_again(); } else { self.mods = ModifiersState::empty(); }
+        if on { self.look_again(); } else { self.mods = ModifiersState::empty(); self.turned(false); }
         if let Some((id, v)) = self.active_tv() { if v.screen.lock().mode().contains(TermMode::FOCUS_IN_OUT) { self.send(&id, if on { b"\x1b[I" } else { b"\x1b[O" }); } }
     }
     /// Something dragged in from another program (the window doesn't hear the mouse meanwhile).
