@@ -171,7 +171,7 @@ impl Canvas<'_> {
     }
     /// Everything painted so far goes darker: what is behind a dialog. (The original blurs it as well; that was not wanted here.)
     pub fn frost(&mut self, dark: f32) {
-        if std::mem::take(&mut self.skip) { return; } self.shade(self.whole(), 0, dark); if self.kept.is_some() { if let Some(d) = self.deck() { d.keep_of(deck::BEHIND, d.all()); self.frosted = true; return; } } if let Some(mut k) = self.kept.take() { k.copy_from_slice(self.px); (self.kept, self.frosted) = (Some(k), true); }
+        if std::mem::take(&mut self.skip) { let all = self.whole(); for u in &mut self.under { u.note(all); } return; } self.shade(self.whole(), 0, dark); if self.kept.is_some() { if let Some(d) = self.deck() { d.keep_of(deck::BEHIND, d.all()); self.frosted = true; return; } } if let Some(mut k) = self.kept.take() { k.copy_from_slice(self.px); (self.kept, self.frosted) = (Some(k), true); }
     }
     pub fn stroke(&mut self, a: (f32, f32), b: (f32, f32), w: f32, c: Rgb) {
         let r = Rect::new((a.0.min(b.0) - w).floor() as i32, (a.1.min(b.1) - w).floor() as i32, ((a.0 - b.0).abs() + 2.0 * w).ceil() as i32 + 1, ((a.1 - b.1).abs() + 2.0 * w).ceil() as i32 + 1);
