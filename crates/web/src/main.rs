@@ -138,7 +138,7 @@ fn told(v: Value) {
         "unmenu" => if with(&id, |p| p.own_at).flatten().is_some() { h.set_focus(0); if with(&id, |p| p.focus) == Some(true) { h.set_focus(1); } },
         "close" => { with(&id, |p| { p.closing = true; p.watch = None; }); h.close_browser(1); }
         "go" => if let Some(f) = b.main_frame() { f.load_url(Some(&s(&word("url")))); },
-        "back" => b.go_back(), "forward" => b.go_forward(), "reload" => b.reload(), "fresh" => b.reload_ignore_cache(), "stop" => b.stop_load(),
+        "back" => b.go_back(), "forward" => b.go_forward(), "reload" => b.reload(), "fresh" => b.reload_ignore_cache(), "stop" => b.stop_load(), "unfill" => if h.is_fullscreen() != 0 { h.exit_fullscreen(1); },
         "undo" => { frame().map(|f| f.undo()); } "redo" => { frame().map(|f| f.redo()); } "cut" => { frame().map(|f| f.cut()); } "copy" => { frame().map(|f| f.copy()); } "paste" => { frame().map(|f| f.paste()); } "all" => { frame().map(|f| f.select_all()); }
         // On Wayland only the window with the keyboard may use the clipboard, and that is not ours: it puts the text there.
         "take" => { let n = order(&id, "Runtime.evaluate", json!({ "returnByValue": true, "expression": "(() => { let e = document.activeElement; while (e?.shadowRoot?.activeElement) e = e.shadowRoot.activeElement; return typeof e?.value === 'string' && e.selectionStart != null && e.type !== 'password' ? e.value.slice(e.selectionStart, e.selectionEnd) : String(getSelection()); })()" })); with(&id, |p| (p.take, p.cut) = (n, v["cut"] == true)); }
@@ -419,6 +419,7 @@ wrap_display_handler! { struct Display_ { id: String } impl DisplayHandler {
         let Some(u) = l.and_then(|l| std::mem::take(l).into_iter().next()) else { return };
         if let Some(h) = b.and_then(|b| b.host()) { h.download_image(Some(&s(&u)), 1, 32, 0, Some(&mut Icon::new(self.id.clone()))); }
     }
+    fn on_fullscreen_mode_change(&self, _b: Option<&mut Browser>, on: i32) { say(json!({ "is": "full", "on": on != 0 }), &self.id); }
     fn on_tooltip(&self, _b: Option<&mut Browser>, t: Option<&mut CefString>) -> i32 { if direct(&self.id) { return 0; } say(json!({ "is": "tip", "text": t.map(|t| t.to_string()).unwrap_or_default() }), &self.id); 1 }
     fn on_cursor_change(&self, _b: Option<&mut Browser>, _c: sys::cef_cursor_handle_t, t: CursorType, _i: Option<&CursorInfo>) -> i32 { if direct(&self.id) { return 0; } say(json!({ "is": "cursor", "cursor": t.get_raw() }), &self.id); 1 }
     fn on_console_message(&self, _b: Option<&mut Browser>, l: LogSeverity, m: Option<&CefString>, from: Option<&CefString>, n: i32) -> i32 {

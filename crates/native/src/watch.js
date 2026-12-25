@@ -7,6 +7,7 @@
   const el = e => { const t = e.composedPath()[0]; return t?.nodeType === 1 ? t : t?.parentElement; };
   const picked = () => { let e = document.activeElement; while (e?.shadowRoot?.activeElement) e = e.shadowRoot.activeElement; return typeof e?.value === 'string' && e.selectionStart != null && e.type !== 'password' ? e.value.slice(e.selectionStart, e.selectionEnd) : String(getSelection()); };
   globalThis.__tvPicked = picked;
+  if (!inner) document.addEventListener('fullscreenchange', () => say('full', { on: !!document.fullscreenElement }));
   let cur = '', tip = '', last = 0;
   const over = e => {
     const now = performance.now(); if (now - last < 30) return; last = now;

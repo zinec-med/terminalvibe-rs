@@ -118,7 +118,7 @@ pub fn pane(a: &mut App, cv: &mut Canvas, i: usize, all: bool, age: u8, act: &Op
 
 /// The one pane that fills the workspace has a frame, and says so in its corner. `new`: what of it was painted just now.
 fn maxed(a: &App, cv: &mut Canvas, i: usize, new: &[Rect]) {
-    let p = &a.panes[i]; if p.float || p.sub || !a.is_max(&p.group) { return; } let (r, k, t) = (p.rect, a.scale, &a.theme); let z = |v: f32| (v * k).round() as i32; let (two, one) = (z(2.0).max(1), z(1.0).max(1)); let was = cv.clip;
+    let p = &a.panes[i]; if p.float || p.sub || a.filled.is_some() || !a.is_max(&p.group) { return; } let (r, k, t) = (p.rect, a.scale, &a.theme); let z = |v: f32| (v * k).round() as i32; let (two, one) = (z(2.0).max(1), z(1.0).max(1)); let was = cv.clip;
     let tag = a.max_tag(r, cv.width("Maximized", MEDIUM, 11.0 * k)); let left = tag.x < r.x + r.w / 2; let line = mix(t.surface, t.accent, 0.35);
     for n in new { cv.clip = n.cut(&was); if cv.clip.w <= 0 || cv.clip.h <= 0 { continue; }
         for e in [Rect { h: two, ..r }, Rect { y: r.y + r.h - two, h: two, ..r }, Rect { y: r.y + two, h: r.h - 2 * two, w: two, ..r }, Rect { x: r.x + r.w - two, y: r.y + two, w: two, h: r.h - 2 * two }] { cv.shade(e, t.accent, 0.7); }
@@ -273,7 +273,7 @@ fn chrome(a: &mut App, cv: &mut Canvas) {
     let hov = a.hover.clone();
     let is = |h: &Hit| *h == hov;
     let mut hits: Vec<(Rect, Hit)> = vec![];
-    cv.fill(Rect::new(0, 0, w, h), t.bg);
+    cv.fill(Rect::new(0, 0, w, h), t.bg); if a.filled.is_some() { return; }
     // Title bar
     let bar = Rect::new(0, 0, w, z(TITLE));
     cv.fill(bar, t.sidebar); cv.fill(Rect { y: bar.h - one, h: one, ..bar }, t.line_side);
