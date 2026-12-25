@@ -1647,7 +1647,7 @@ impl App {
             self.untip();
             if self.is_key(e, "quitApp") && !self.sheet.as_ref().is_some_and(|s| s.grabs()) { return self.act(Act::Quit, false); }
             // Left alone, its field does nothing with Enter either.
-            let was = self.typing().map(|f| (f as *const Field as usize, f.off.get())); if e.logical_key == Key::Named(NamedKey::Enter) && was.is_some_and(|w| w.1) { return; }
+            let was = self.typing().map(|f| (f as *const Field as usize, f.off.get())); if e.logical_key == Key::Named(NamedKey::Enter) && was.is_some_and(|w| w.1) && !self.sheet.as_ref().is_some_and(|s| s.listing()) { return; }
             self.sheet(|s, a| s.key(a, e, m)); if let Some(f) = self.typing() { if was.map(|w| w.0) != Some(f as *const Field as usize) { f.off.set(false); } } return;
         }
         if self.filled.is_some() && e.logical_key == Key::Named(NamedKey::Escape) { return self.unfill(true); }

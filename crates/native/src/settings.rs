@@ -611,6 +611,7 @@ impl Sheet for Settings {
         true
     }
     fn typing(&mut self) -> Option<&mut Field> { self.fields.get_mut(&self.on) }
+    fn listing(&self) -> bool { self.pop.is_some() || self.rec.is_some() }
     fn text(&mut self, a: &mut App, t: &str) { if self.rec.is_none() { self.fields.entry(self.on.clone()).or_default().put(t.lines().next().unwrap_or("")); self.typed(a); } }
     #[cfg(test)] fn does(&mut self, a: &mut App, what: &'static str, v: &str) -> bool { self.act(a, what, v.into()) }
     fn over(&self) -> bool { self.done }
