@@ -638,7 +638,7 @@ impl App {
         let (id, cwd, shell) = (t.id.clone(), t.str("cwd").map(str::to_owned), t.str("shell").map(str::to_owned));
         let spec = terms::Spec { id: id.clone(), cols: Some(size.cols as u16), rows: Some(size.rows as u16), cwd, shell, ..Default::default() };
         let run = RUNS.lock().unwrap().remove(&id);
-        std::thread::spawn(move || if terms::create(spec) { if let Some(c) = run { terms::write(&id, c.as_bytes()); } } else { term::data(&id, "\r\n\x1b[31m[Error: Terminal failed to start. Check your shell settings and try opening a new tab.]\x1b[0m\r\n".into(), crate::news); });
+        std::thread::spawn(move || if terms::create(spec) { term::agree(&id); if let Some(c) = run { terms::write(&id, c.as_bytes()); } } else { term::data(&id, "\r\n\x1b[31m[Error: Terminal failed to start. Check your shell settings and try opening a new tab.]\x1b[0m\r\n".into(), crate::news); });
         v
     }
     pub fn grid_origin(&self, a: Rect) -> (i32, i32) { (a.x + self.z(8.0), a.y + self.z(4.0)) }

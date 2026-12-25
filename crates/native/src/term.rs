@@ -46,6 +46,8 @@ pub struct Tv { pub screen: FairMutex<Screen>, /// The size its program knows, a
     pub told: std::sync::atomic::AtomicU32, pub quiet: std::sync::atomic::AtomicI64, pub news: AtomicBool, pub at: std::sync::atomic::AtomicI64, queue: Mutex<(bool, VecDeque<String>)>, graph: Mutex<crate::graph::Graph>, pub title: Arc<Mutex<Option<String>>>, /** The end of what came last: a mark can come in two pieces. */ tail: Mutex<String> }
 static ALL: LazyLock<RwLock<HashMap<String, Arc<Tv>>>> = LazyLock::new(Default::default);
 pub fn get(id: &str) -> Option<Arc<Tv>> { ALL.read().unwrap().get(id).cloned() }
+/// The window may have changed its size while the program was starting: tell it the one it has now.
+pub fn agree(id: &str) { if let Some(v) = get(id) { let n = v.told.load(SeqCst); if n != 0 { terms::resize(id, (n >> 16) as u16, n as u16); } } }
 pub fn forget(id: &str) { ALL.write().unwrap().remove(id); }
 
 pub struct Look { pub scrollback: usize, pub cursor: CursorShape, pub blink: bool }
