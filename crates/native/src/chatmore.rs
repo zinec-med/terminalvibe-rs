@@ -60,7 +60,7 @@ impl App {
     /// Show a thread by its key: its tab, or a new one for a closed one.
     pub fn open_thread(&mut self, key: &str) {
         if let Some(id) = self.chat_by_key(key) { self.to_chat(&id); return self.go_to(&id); }
-        let Some(i) = self.closed.iter().position(|t| t["chat"]["storeId"] == key || t["id"] == key) else { return self.say("This thread no longer exists") }; let t = self.closed.remove(i); let mut c = t["chat"].clone(); if c["storeId"].is_null() { c["storeId"] = t["id"].clone(); }
+        let Some(i) = self.closed.iter().position(|t| t["chat"]["storeId"] == key || t["id"] == key) else { return self.say("That thread was deleted") }; let t = self.closed.remove(i); let mut c = t["chat"].clone(); if c["storeId"].is_null() { c["storeId"] = t["id"].clone(); }
         let id = self.add_chat(None, c, false); if let (Some(d), Some(t)) = (t["cwd"].as_str(), self.model.of_tab(&id).and_then(|w| w.holder(&id)).and_then(|g| g.tabs.iter_mut().find(|t| t.id == id))) { t.set("cwd", json!(d)); } self.touch();
     }
     /// A web page, where links are to open; or, `other`, where they are not.
@@ -71,9 +71,17 @@ impl App {
         if l.starts_with("http://") || l.starts_with("https://") { return self.chat_web(id, l, self.mods.shift_key()); } if l.starts_with("mailto:") { return self.act(Act::Outside(l.into()), true); }
         self.open_file(id, l);
     }
+    /// A link as text, for where it is dropped: its address, or the file's whole path. What only the app itself knows stays where it is.
+    pub fn link_text(&self, id: &str, l: &str) -> Option<String> {
+        if ["cite:", "reply:", "thread:", "skill:"].iter().any(|p| l.starts_with(p)) { return None; } if l.contains("://") && !l.starts_with("file:") || l.starts_with("mailto:") { return Some(l.into()); } let (p, n) = self.link_file(id, l); Some(format!("{}{}", tv_core::util::show(&p), if n > 0 { format!(":{n}") } else { String::new() }))
+    }
+    /// The file a link names, and its line.
+    fn link_file(&self, id: &str, l: &str) -> (std::path::PathBuf, usize) {
+        let p = l.strip_prefix("file://").unwrap_or(l); let (p, tail) = p.split_once('#').unwrap_or((p, "")); let bare = p.trim_end_matches(|c: char| c.is_ascii_digit() || c == ':'); let (p, n) = if bare.len() < p.len() && p[bare.len()..].starts_with(':') { (bare, p[bare.len() + 1..].split(':').next().unwrap_or("")) } else { (p, tail.trim_start_matches('L').split(|c: char| !c.is_ascii_digit()).next().unwrap_or("")) }; let line = n.parse().unwrap_or(0); let p = if let Some(r) = p.strip_prefix("~/") { tv_core::util::home().join(r) } else { std::path::Path::new(&self.chat_cwd(id)).join(p) }; (p, line)
+    }
     /// A file a chat names, beside it; at a line when the name says one ("a.rs:12", "a.rs#L12").
     pub fn open_file(&mut self, id: &str, l: &str) {
-        let p = l.strip_prefix("file://").unwrap_or(l); let (p, tail) = p.split_once('#').unwrap_or((p, "")); let bare = p.trim_end_matches(|c: char| c.is_ascii_digit() || c == ':'); let (p, n) = if bare.len() < p.len() && p[bare.len()..].starts_with(':') { (bare, p[bare.len() + 1..].split(':').next().unwrap_or("")) } else { (p, tail.trim_start_matches('L').split(|c: char| !c.is_ascii_digit()).next().unwrap_or("")) }; let line = n.parse().unwrap_or(0); let p = if let Some(r) = p.strip_prefix("~/") { tv_core::util::home().join(r) } else { std::path::Path::new(&self.chat_cwd(id)).join(p) };
+        let (p, line) = self.link_file(id, l);
         if !p.exists() { return self.say(&format!("{} was not found", p.display())); } let s = p.to_string_lossy(); if p.is_dir() { self.open_files(id, Some(&s)); } else { self.open_beside(id, &s, line); }
     }
     pub fn chat_picture(&mut self, id: &str, src: &str) { if src.starts_with("data:") { return; } if src.starts_with("http") { return self.chat_link(id, src); } let l = self.chat_pics(id); let at = l.iter().position(|p| p == src).unwrap_or(0); let l = if l.is_empty() { vec![src.to_owned()] } else { l }; self.view_pics(id, l, at, false); }

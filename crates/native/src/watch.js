@@ -112,6 +112,7 @@
   // What is copied goes to the browser's own clipboard, which is not the computer's.
   if (!own) for (const k of ['copy', 'cut']) addEventListener(k, e => { const text = e.defaultPrevented ? e.clipboardData?.getData('text/plain') : picked(); if (text) say('copied', { text }); });
   document.addEventListener('__tv-copy', e => { if (typeof e.detail === 'string') say('copied', { text: e.detail }); });
+  __tvSounds((n, live) => say('quiet', { n, live }));
   if (inner) return;
   globalThis.__tvDraw = src => new Promise(done => { const i = new Image(); i.onerror = () => done(''); i.onload = () => { try { const c = document.createElement('canvas'); [c.width, c.height] = [i.naturalWidth || 300, i.naturalHeight || 150]; c.getContext('2d').drawImage(i, 0, 0, c.width, c.height); done(c.toDataURL().split(',')[1]); } catch { done(''); } }; i.src = src; });
   let icon = '';

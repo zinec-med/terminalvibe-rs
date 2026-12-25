@@ -4,16 +4,27 @@ use crate::{tell, Ev};
 use std::path::PathBuf;
 
 pub fn choose(what: File) { std::thread::spawn(move || { let r = match what { File::Theme => ask("Choose a theme", &["json"], false), File::Font => ask("Choose a font", &["ttf", "otf", "woff", "woff2"], true), File::Folder => folder("Choose the default folder"), File::Project => folder("Choose the project folder"), File::ChatDir(_) => folder("Choose the folder to work in"), File::Attach(_) => ask("Attach files", &[], true), File::Page(_, ref w) if w.folder => folder("Choose a folder"), File::Page(_, ref w) => ask(if w.many { "Choose files" } else { "Choose a file" }, &w.kinds.iter().map(|k| &**k).collect::<Vec<_>>(), w.many), _ => ask("Choose a picture", &["png", "jpg", "jpeg", "gif", "webp", "bmp"], false) }; tell(Ev::File(what, r)); }); }
+/// macOS: its own dialogs, asked for with AppleScript.
+#[cfg(target_os = "macos")]
+fn script(s: &str) -> Result<Vec<PathBuf>, ()> {
+    let o = std::process::Command::new("/usr/bin/osascript").args(["-e", "on run", "-e", s, "-e", "if class of r is not list then set r to {r}", "-e", "set o to \"\"", "-e", "repeat with f in r", "-e", "set o to o & POSIX path of f & linefeed", "-e", "end repeat", "-e", "return o", "-e", "end run"]).stdin(std::process::Stdio::null()).output().map_err(|_| ())?;
+    if o.status.success() { return Ok(String::from_utf8_lossy(&o.stdout).lines().filter(|l| !l.is_empty()).map(PathBuf::from).collect()); }
+    if String::from_utf8_lossy(&o.stderr).contains("-128") { Ok(vec![]) } else { Err(()) } // -128: the user closed it
+}
+#[cfg(target_os = "macos")]
+fn ask(title: &str, kinds: &[&str], many: bool) -> Result<Vec<PathBuf>, ()> { let t = if kinds.is_empty() { String::new() } else { format!(" of type {{{}}}", kinds.iter().map(|k| format!("\"{k}\"")).collect::<Vec<_>>().join(", ")) }; script(&format!("set r to choose file with prompt \"{title}\"{t}{}", if many { " with multiple selections allowed" } else { "" })) }
+#[cfg(target_os = "macos")]
+fn folder(title: &str) -> Result<Vec<PathBuf>, ()> { script(&format!("set r to choose folder with prompt \"{title}\"")) }
 /// The files; none when the user chose none. An error: there is no dialog to show.
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
 fn ask(title: &str, kinds: &[&str], many: bool) -> Result<Vec<PathBuf>, ()> {
     let all = kinds.iter().flat_map(|k| [format!("*.{k}"), format!("*.{}", k.to_uppercase())]).collect::<Vec<_>>().join(" "); let (own, kde) = (format!("--file-filter={all}"), if all.is_empty() { "*".into() } else { format!("{all}\n*") });
     let mut z = vec!["--file-selection", "--title", title]; if many { z.extend(["--multiple", "--separator=\n"]); } if !all.is_empty() { z.extend([&own, "--file-filter=All files | *"]); }
     let mut k = vec!["--title", title, "--getopenfilename", ".", &kde]; if many { k.extend(["--multiple", "--separate-output"]); } shown(&z, &k)
 }
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
 fn folder(title: &str) -> Result<Vec<PathBuf>, ()> { shown(&["--file-selection", "--directory", "--title", title], &["--title", title, "--getexistingdirectory", "."]) }
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
 fn shown(zenity: &[&str], kdialog: &[&str]) -> Result<Vec<PathBuf>, ()> {
     let env = tv_core::util::env();
     let run = |name: &str, args: &[&str]| -> Option<Vec<PathBuf>> {

@@ -2,6 +2,7 @@
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rustc-env=TV_EXE={}", if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") { ".exe" } else { "" });
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") { return; }
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") { println!("cargo:rustc-link-arg-bins=-Wl,-rpath,$ORIGIN"); return; }
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/windows");
     let out = std::path::Path::new(&std::env::var("OUT_DIR").unwrap()).join("app.o");

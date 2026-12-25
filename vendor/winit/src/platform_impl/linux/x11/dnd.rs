@@ -7,6 +7,8 @@ use std::sync::Arc;
 use percent_encoding::percent_decode;
 use x11rb::protocol::xproto::{self, ConnectionExt};
 
+use crate::platform::drag::{self, uris, Dragged};
+
 use super::atoms::AtomName::None as DndNone;
 use super::atoms::*;
 use super::{util, CookieResultExt, X11Error, XConnection};
@@ -47,11 +49,16 @@ pub struct Dnd {
     pub source_window: Option<xproto::Window>,
     // Populated by SelectionNotify event handler (triggered by XdndPosition event handler)
     pub result: Option<Result<Vec<PathBuf>, DndDataParseError>>,
+    /// For `platform::drag`: what is dragged, where it is, and whether it was dropped before that was known.
+    pub dragged: Option<Dragged>,
+    pub at: (i32, i32),
+    pub dropped: bool,
+    asked: Option<xproto::Atom>,
 }
 
 impl Dnd {
     pub fn new(xconn: Arc<XConnection>) -> Result<Self, X11Error> {
-        Ok(Dnd { xconn, version: None, type_list: None, source_window: None, result: None })
+        Ok(Dnd { xconn, version: None, type_list: None, source_window: None, result: None, dragged: None, at: (0, 0), dropped: false, asked: None })
     }
 
     pub fn reset(&mut self) {
@@ -59,6 +66,63 @@ impl Dnd {
         self.type_list = None;
         self.source_window = None;
         self.result = None;
+        self.dragged = None;
+        self.dropped = false;
+        self.asked = None;
+    }
+
+    /// The form to ask for: files before text.
+    pub fn form(&self) -> Option<xproto::Atom> {
+        let (atoms, l) = (self.xconn.atoms(), self.type_list.as_ref()?);
+        [TextUriList, TextPlainUtf8, UTF8_STRING, TextPlain].into_iter().map(|a| atoms[a]).find(|a| l.contains(a))
+    }
+
+    pub fn ask(&mut self, window: xproto::Window, time: xproto::Timestamp) {
+        let Some(form) = self.form() else { return };
+        if self.asked.replace(form).is_some() {
+            return;
+        }
+        let selection = self.xconn.atoms()[XdndSelection];
+        self.xconn
+            .xcb_connection()
+            .convert_selection(window, selection, form, selection, time)
+            .expect_then_ignore_error("Failed to send XdndSelection event");
+    }
+
+    /// What was asked for is there.
+    pub fn got(&mut self, window: xproto::Window) {
+        let (Some(form), atoms) = (self.asked, self.xconn.atoms()) else { return };
+        let data: Vec<u8> = self.xconn.get_property(window, atoms[XdndSelection], form).unwrap_or_default();
+        self.dragged = Some(if form == atoms[TextUriList] {
+            uris(&data)
+        } else {
+            let t = String::from_utf8_lossy(&data);
+            let t = t.trim_end_matches('\0');
+            if t.is_empty() { Dragged::Gone } else { Dragged::Text(t.to_owned(), 0, 0) }
+        });
+    }
+
+    /// Where on the window a place on the screen is.
+    pub fn place(&mut self, root: xproto::Window, window: xproto::Window, packed: c_long) {
+        let (x, y) = ((packed >> 16) as i16, packed as i16);
+        let there = self.xconn.xcb_connection().translate_coordinates(root, window, x, y);
+        if let Some(p) = there.ok().and_then(|c| c.reply().ok()) {
+            self.at = (p.dst_x.into(), p.dst_y.into());
+        }
+    }
+
+    /// Tell where it is, or that it was dropped there.
+    pub fn tell(&self) {
+        let (x, y) = self.at;
+        let d = match self.dragged.clone() {
+            None => return,
+            Some(Dragged::Files(l, ..)) if self.dropped => Dragged::Files(l, x, y),
+            Some(Dragged::Text(t, ..)) if self.dropped => Dragged::Text(t, x, y),
+            Some(Dragged::Files(..)) => Dragged::Over(false, x, y),
+            Some(Dragged::Text(..)) => Dragged::Over(true, x, y),
+            Some(d) => d,
+        };
+        drag::say(Some(d));
     }
 
     pub unsafe fn send_status(
@@ -69,7 +133,7 @@ impl Dnd {
     ) -> Result<(), X11Error> {
         let atoms = self.xconn.atoms();
         let (accepted, action) = match state {
-            DndState::Accepted => (1, atoms[XdndActionPrivate]),
+            DndState::Accepted => (1, atoms[if drag::say(None) { XdndActionCopy } else { XdndActionPrivate }]),
             DndState::Rejected => (0, atoms[DndNone]),
         };
         self.xconn
@@ -93,7 +157,7 @@ impl Dnd {
     ) -> Result<(), X11Error> {
         let atoms = self.xconn.atoms();
         let (accepted, action) = match state {
-            DndState::Accepted => (1, atoms[XdndActionPrivate]),
+            DndState::Accepted => (1, atoms[if drag::say(None) { XdndActionCopy } else { XdndActionPrivate }]),
             DndState::Rejected => (0, atoms[DndNone]),
         };
         self.xconn

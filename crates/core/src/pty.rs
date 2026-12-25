@@ -23,6 +23,8 @@ pub struct Pty {
     pub pid: i32,
     master: OwnedFd,
     wake: OwnedFd,
+    waker: OwnedFd,
+    #[cfg_attr(target_os = "linux", allow(dead_code))] gone: AtomicBool, // its program has ended, where no descriptor tells
     input: Mutex<Vec<u8>>,
     acked: AtomicUsize,
     waiting: AtomicBool, // the flow is behind: an ack must wake the thread
@@ -33,6 +35,23 @@ pub struct Pty {
 }
 
 fn check(r: i32) -> io::Result<i32> { if r < 0 { Err(io::Error::last_os_error()) } else { Ok(r) } }
+/// What wakes the thread of a terminal: where it listens, and where to knock.
+fn waker() -> io::Result<(OwnedFd, OwnedFd)> {
+    unsafe {
+        #[cfg(target_os = "linux")] { let w = OwnedFd::from_raw_fd(check(libc::eventfd(0, libc::EFD_CLOEXEC | libc::EFD_NONBLOCK))?); Ok((w.try_clone()?, w)) }
+        #[cfg(not(target_os = "linux"))] { let mut p = [0; 2]; check(libc::pipe(p.as_mut_ptr()))?; for f in p { libc::fcntl(f, libc::F_SETFD, libc::FD_CLOEXEC); libc::fcntl(f, libc::F_SETFL, libc::O_NONBLOCK); } Ok((OwnedFd::from_raw_fd(p[0]), OwnedFd::from_raw_fd(p[1]))) }
+    }
+}
+/// `poll`. On macOS that doesn't work with terminals, so `select` stands in there.
+fn ready(l: &mut [libc::pollfd], wait: i32) -> i32 {
+    #[cfg(not(target_os = "macos"))] return unsafe { libc::poll(l.as_mut_ptr(), l.len() as _, wait) };
+    #[cfg(target_os = "macos")] unsafe {
+        let (mut r, mut w): (libc::fd_set, libc::fd_set) = std::mem::zeroed(); let mut top = -1;
+        for p in l.iter_mut() { p.revents = 0; if p.fd < 0 || p.fd as usize >= libc::FD_SETSIZE { continue; } if p.events & libc::POLLIN != 0 { libc::FD_SET(p.fd, &mut r); } if p.events & libc::POLLOUT != 0 { libc::FD_SET(p.fd, &mut w); } top = top.max(p.fd); }
+        let mut t = libc::timeval { tv_sec: (wait / 1000) as _, tv_usec: (wait % 1000 * 1000) as _ }; let n = libc::select(top + 1, &mut r, &mut w, std::ptr::null_mut(), if wait < 0 { std::ptr::null_mut() } else { &mut t });
+        if n > 0 { for p in l.iter_mut().filter(|p| p.fd >= 0 && (p.fd as usize) < libc::FD_SETSIZE) { if libc::FD_ISSET(p.fd, &r) { p.revents |= libc::POLLIN; } if libc::FD_ISSET(p.fd, &w) { p.revents |= libc::POLLOUT; } } } n
+    }
+}
 fn pollfd(fd: RawFd, events: i16) -> libc::pollfd { libc::pollfd { fd, events, revents: 0 } }
 
 fn open(cols: u16, rows: u16) -> io::Result<(OwnedFd, OwnedFd)> {
@@ -47,7 +66,7 @@ fn open(cols: u16, rows: u16) -> io::Result<(OwnedFd, OwnedFd)> {
         for (i, c) in [(libc::VEOF, 4), (libc::VEOL, 0xff), (libc::VEOL2, 0xff), (libc::VERASE, 0x7f), (libc::VWERASE, 23), (libc::VKILL, 21), (libc::VREPRINT, 18),
             (libc::VINTR, 3), (libc::VQUIT, 0x1c), (libc::VSUSP, 26), (libc::VSTART, 17), (libc::VSTOP, 19), (libc::VLNEXT, 22), (libc::VDISCARD, 15), (libc::VMIN, 1), (libc::VTIME, 0)] { t.c_cc[i] = c; }
         libc::cfsetspeed(&mut t, libc::B38400);
-        check(libc::openpty(&mut m, &mut s, std::ptr::null_mut(), &t, &mut size))?;
+        check(libc::openpty(&mut m, &mut s, std::ptr::null_mut(), &mut t, &mut size))?;
         let fds = (OwnedFd::from_raw_fd(m), OwnedFd::from_raw_fd(s));
         check(libc::fcntl(m, libc::F_SETFD, libc::FD_CLOEXEC))?;
         check(libc::fcntl(s, libc::F_SETFD, libc::FD_CLOEXEC))?;
@@ -80,8 +99,8 @@ pub fn spawn(spec: Spec, scrollback: Arc<AtomicUsize>, sink: impl Sink) -> io::R
     let child = c.spawn()?;
     drop(c); // closes our copies of the terminal's other end: its hang-up is how we learn everything has exited
     let pid = child.id() as i32;
-    let wake = unsafe { OwnedFd::from_raw_fd(check(libc::eventfd(0, libc::EFD_CLOEXEC | libc::EFD_NONBLOCK))?) };
-    let pty = Arc::new(Pty { pid, master, wake, input: Mutex::default(), acked: AtomicUsize::new(0), waiting: AtomicBool::new(false), scrollback,
+    let (wake, waker) = waker()?;
+    let pty = Arc::new(Pty { pid, master, wake, waker, gone: AtomicBool::new(false), input: Mutex::default(), acked: AtomicUsize::new(0), waiting: AtomicBool::new(false), scrollback,
         rows: AtomicI32::new(rows.into()), cols: AtomicI32::new(cols.into()), stopped: AtomicBool::new(false) });
     let p = pty.clone();
     std::thread::Builder::new().name(format!("pty-{pid}")).stack_size(256 * 1024).spawn(move || p.serve(child, sink))?;
@@ -89,7 +108,7 @@ pub fn spawn(spec: Spec, scrollback: Arc<AtomicUsize>, sink: impl Sink) -> io::R
 }
 
 impl Pty {
-    fn wake(&self) { let one = 1u64; unsafe { libc::write(self.wake.as_raw_fd(), (&raw const one).cast(), 8); } }
+    fn wake(&self) { let one = 1u64; unsafe { libc::write(self.waker.as_raw_fd(), (&raw const one).cast(), 8); } }
 
     pub fn write(&self, data: &[u8]) {
         let mut q = self.input.lock().unwrap();
@@ -116,9 +135,11 @@ impl Pty {
         self.wake();
     }
 
-    fn serve(&self, mut child: Child, mut sink: impl Sink) {
+    fn serve(self: Arc<Self>, mut child: Child, mut sink: impl Sink) {
         let fd = self.master.as_raw_fd();
-        let pidfd = unsafe { libc::syscall(libc::SYS_pidfd_open, self.pid, 0) } as i32;
+        #[cfg(target_os = "linux")] let pidfd = unsafe { libc::syscall(libc::SYS_pidfd_open, self.pid, 0) } as i32;
+        // No descriptor for a program elsewhere: another thread waits for its end.
+        #[cfg(not(target_os = "linux"))] let pidfd = { let me = self.clone(); let _ = std::thread::Builder::new().stack_size(64 * 1024).spawn(move || { crate::sys::wait_end(me.pid); me.gone.store(true, SeqCst); me.wake(); }); -1 };
         let _pidfd = (pidfd >= 0).then(|| unsafe { OwnedFd::from_raw_fd(pidfd) });
         let mut flow = Flow::new();
         let mut utf8 = Utf8Stream::default();
@@ -138,9 +159,9 @@ impl Pty {
             let mut fds = [pollfd(if read == 0 && !typing { -1 } else { fd }, read | if typing { libc::POLLOUT } else { 0 }), pollfd(self.wake.as_raw_fd(), libc::POLLIN),
                 pollfd(if drain_until.is_some() { -1 } else { pidfd }, libc::POLLIN)];
             let wait = flow.deadline().into_iter().chain(drain_until).min().map_or(-1, |t| (t.saturating_duration_since(now).as_micros().div_ceil(1000)) as i32);
-            if unsafe { libc::poll(fds.as_mut_ptr(), 3, wait) } < 0 { continue; } // interrupted
-            if fds[1].revents != 0 { let mut n = 0u64; unsafe { libc::read(fds[1].fd, (&raw mut n).cast(), 8); } }
-            if fds[2].revents != 0 { drain_until = Some(Instant::now() + EXIT_DRAIN); }
+            if ready(&mut fds, wait) < 0 { continue; } // interrupted
+            if fds[1].revents != 0 { let mut n = [0u64; 64]; unsafe { libc::read(fds[1].fd, (&raw mut n).cast(), 512); } }
+            if fds[2].revents != 0 || drain_until.is_none() && self.gone.load(SeqCst) { drain_until = Some(Instant::now() + EXIT_DRAIN); }
             if fds[0].revents & libc::POLLOUT != 0 {
                 let mut q = self.input.lock().unwrap();
                 let n = unsafe { libc::write(fd, q.as_ptr().cast(), q.len()) };

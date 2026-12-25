@@ -25,7 +25,7 @@ pub struct Beside { pub pages: Vec<Page>, pub at: usize, pub open: bool, pub ter
 impl Default for Beside { fn default() -> Beside { Beside { pages: vec![], at: 0, open: false, terms: vec![], term_at: 0, low: false, high: 35.0, made: 0, slid: 0, slid_low: 0, see: false, away: HashSet::new() } } }
 /// The parts of a chat's place: what is said, what is at its right, what is under it. Without width: not there.
 #[derive(Clone, Copy, Default, Debug)] pub struct Cut { pub chat: Rect, pub side: Rect, pub low: Rect }
-#[derive(Clone, Copy, PartialEq, Debug)] pub enum Part { Low, Open, Back, SideSash, LowSash, Strip, Tab(usize), TabX(usize), Term(usize), TermX(usize), TermStrip, More, Hide, Start(u8), Ground, El(u32) }
+#[derive(Clone, Copy, PartialEq, Debug)] pub enum Part { Low, Open, Back, SideSash, LowSash, Strip, Tab(usize), TabX(usize), Sound(usize), Term(usize), TermX(usize), TermStrip, More, Hide, Start(u8), Ground, El(u32) }
 pub const STRIP: f32 = 36.0; pub const LOW: f32 = 28.0; const MOST: usize = 12;
 const WIDE: &str = "tv-chat-panel-width";
 
@@ -277,8 +277,9 @@ impl App {
             (MouseButton::Left, Part::Low) => { self.focus(h); self.toggle_low(h); } (MouseButton::Left, Part::Open) => { self.focus(h); self.toggle_panel(h); } (MouseButton::Left, Part::Back) => self.side_back(h),
             (MouseButton::Left, Part::SideSash) => if n == 2 { self.panel_w = 40.0; self.layout(); } else { self.drag = Some(Drag::Beside(h.into(), 0, 0)); },
             (MouseButton::Left, Part::LowSash) => if n == 2 { if let Some(b) = self.beside.get_mut(h) { b.high = 35.0; } self.layout(); } else { self.drag = Some(Drag::Beside(h.into(), 1, 0)); },
-            (MouseButton::Left, Part::Tab(i)) => { self.show_page(h, i); self.drag = Some(Drag::Beside(h.into(), 2, i as i32)); } (MouseButton::Left, Part::TabX(i)) | (MouseButton::Middle, Part::Tab(i) | Part::TabX(i)) => self.shut_page(h, i),
-            (MouseButton::Right, Part::Tab(i) | Part::TabX(i)) => self.page_tab_menu(h, i),
+            (MouseButton::Left, Part::Tab(i)) => { self.show_page(h, i); self.drag = Some(Drag::Beside(h.into(), 2, i as i32)); } (MouseButton::Left, Part::Sound(i)) => { if let Some(Kind::Web(w)) = self.beside.get(h).and_then(|b| b.pages.get(i)).map(|p| &p.kind) { let w = w.clone(); self.web.hush(&[w]); self.all = true; } }
+            (MouseButton::Left, Part::TabX(i)) | (MouseButton::Middle, Part::Tab(i) | Part::TabX(i) | Part::Sound(i)) => self.shut_page(h, i),
+            (MouseButton::Right, Part::Tab(i) | Part::TabX(i) | Part::Sound(i)) => self.page_tab_menu(h, i),
             (MouseButton::Left, Part::Term(i)) => { let Some(t) = self.beside.get(h).and_then(|b| b.terms.get(i).cloned()) else { return }; if n == 2 { return self.rename_low(h, &t); } self.focus_inside(&t); self.drag = Some(Drag::Beside(h.into(), 3, i as i32)); }
             (MouseButton::Left, Part::TermX(i)) | (MouseButton::Middle, Part::Term(i) | Part::TermX(i)) => if let Some(t) = self.beside.get(h).and_then(|b| b.terms.get(i).cloned()) { self.ask_close_term(&t); },
             (MouseButton::Right, Part::Term(i) | Part::TermX(i)) => if let Some(t) = self.beside.get(h).and_then(|b| b.terms.get(i).cloned()) { self.low_tab_menu(h, &t); },
@@ -302,12 +303,12 @@ impl App {
     }
     pub fn beside_drop(&mut self, h: &str, w: u8) { match w { 0 => tv_core::store::set(WIDE, Some(&format!("{}", (self.panel_w * 100.0).round() / 100.0))), 2 => self.keep_panel(h), _ => {} } self.all = true; }
     pub fn beside_wheel(&mut self, h: &str, p: Part, x: i32, y: i32) {
-        match p { Part::Tab(_) | Part::TabX(_) | Part::Strip => { if let Some(b) = self.beside.get_mut(h) { b.slid += if x != 0 { x } else { y }; } self.all = true; } Part::Term(_) | Part::TermX(_) | Part::TermStrip | Part::More => { if let Some(b) = self.beside.get_mut(h) { b.slid_low += if x != 0 { x } else { y }; } self.all = true; } Part::El(_) | Part::Ground => { self.page(h, None, |v, a| v.wheel(a, x, y)); } _ => {} }
+        match p { Part::Tab(_) | Part::TabX(_) | Part::Sound(_) | Part::Strip => { if let Some(b) = self.beside.get_mut(h) { b.slid += if x != 0 { x } else { y }; } self.all = true; } Part::Term(_) | Part::TermX(_) | Part::TermStrip | Part::More => { if let Some(b) = self.beside.get_mut(h) { b.slid_low += if x != 0 { x } else { y }; } self.all = true; } Part::El(_) | Part::Ground => { self.page(h, None, |v, a| v.wheel(a, x, y)); } _ => {} }
     }
     pub fn beside_tip(&self, h: &str, p: Part) -> Option<String> {
         let b = self.beside.get(h); let page = |i: usize| b.and_then(|b| b.pages.get(i));
         Some(match p { Part::Low => "Toggle terminal (Ctrl+J)".into(), Part::Open => "Toggle side panel (Ctrl+Alt+B)".into(), Part::Back => "Show beside the thread".into(), Part::Tab(i) => match &page(i)?.kind { Kind::Files(f) => f.place().into(), Kind::Web(t) => self.web.page(t).map(|p| p.url.clone()).filter(|u| !web::is_blank(u)).unwrap_or("New page".into()), Kind::Side(t) => self.page_name(h, i).unwrap_or(t.clone()), Kind::Diff(d) => d.sum() },
-            Part::TabX(_) => "Close tab".into(), Part::TermX(_) => "Close terminal".into(), Part::More => "New terminal".into(), Part::Hide => "Hide terminal (Ctrl+J)".into(), Part::El(i) => match &page(b?.at)?.kind { Kind::Files(v) => v.tip(i)?, Kind::Diff(v) => v.tip(i)?, _ => return None }, _ => return None })
+            Part::TabX(_) => "Close tab".into(), Part::Sound(i) => match &page(i)?.kind { Kind::Web(w) => if self.sounds(w)? { "Unmute tab" } else { "Mute tab" }.into(), _ => return None }, Part::TermX(_) => "Close terminal".into(), Part::More => "New terminal".into(), Part::Hide => "Hide terminal (Ctrl+J)".into(), Part::El(i) => match &page(b?.at)?.kind { Kind::Files(v) => v.tip(i)?, Kind::Diff(v) => v.tip(i)?, _ => return None }, _ => return None })
     }
 
     // ── Keys ──
@@ -448,10 +449,11 @@ pub fn paint(a: &mut App, cv: &mut Canvas, h: &str, all: bool, news: bool, age: 
 impl App {
     fn page_paint(&mut self, cv: &mut Canvas, u: &Ui, r: Rect) { let all = self.all; let media = self.files_shown(&u.host).is_some(); self.page(&u.host, None, |v, a| { cv.fill(r, u.t.bg); if !media { u.hit(a, cv, r, Part::Ground); } v.paint(a, cv, u, r); }); self.all = all; }
 }
-fn tab(a: &mut App, cv: &mut Canvas, u: &Ui, r: Rect, on: bool, ic: (u32, Rgb), pic: Option<crate::logos::Logo>, name: &str, p: (Part, Part)) {
-    let (t, k) = (&u.t, u.k); let hot = u.hot(a, p.0) || u.hot(a, p.1); if on || hot { cv.round(r, 10.0 * k, t.hover, 1.0, 4.0); } let c = if on || hot { t.fg } else { t.muted }; let h = r.h as f32 / k;
-    if let Some(l) = pic { cv.logo(r.x + u.z(10.0), r.y + (r.h - u.z(14.0)) / 2, u.z(14.0), &l, c); } else { cv.icon(r.x as f32 + 17.0 * k, r.y as f32 + r.h as f32 / 2.0, ic.0, 14.0 * k, if ic.1 == 0 { c } else { ic.1 }, false); }
+fn tab(a: &mut App, cv: &mut Canvas, u: &Ui, r: Rect, on: bool, ic: (u32, Rgb), pic: Option<crate::logos::Logo>, name: &str, p: (Part, Part, Option<(Part, bool)>)) {
+    let (t, k) = (&u.t, u.k); let hot = u.hot(a, p.0) || u.hot(a, p.1) || p.2.is_some_and(|p| u.hot(a, p.0)); if on || hot { cv.round(r, 10.0 * k, t.hover, 1.0, 4.0); } let c = if on || hot { t.fg } else { t.muted }; let h = r.h as f32 / k;
+    if p.2.is_some() {} else if let Some(l) = pic { cv.logo(r.x + u.z(10.0), r.y + (r.h - u.z(14.0)) / 2, u.z(14.0), &l, c); } else { cv.icon(r.x as f32 + 17.0 * k, r.y as f32 + r.h as f32 / 2.0, ic.0, 14.0 * k, if ic.1 == 0 { c } else { ic.1 }, false); }
     u.fit(cv, Rect::new(r.x + u.z(30.0), r.y, r.w - u.z(60.0), r.h), name, REGULAR, 12.0, c); u.hit(a, cv, r, p.0); let _ = h;
+    if let Some((q, mute)) = p.2 { let b = Rect::new(r.x + u.z(7.0), r.y + (r.h - u.z(20.0)) / 2, u.z(20.0), u.z(20.0)); let g = if on || hot { t.hover } else { t.sidebar }; crate::view::speaker(cv, t, k, b, mute, u.hot(a, q), g); u.hit(a, cv, b, q); }
     if on || hot { let b = Rect::new(r.x + r.w - u.z(24.0), r.y + (r.h - u.z(20.0)) / 2, u.z(20.0), u.z(20.0)); if !on { cv.pops.push(b.cut(&cv.clip)); } let hot = u.hot(a, p.1); if hot { cv.round(b, 6.0 * k, mix(t.hover, t.fg, 0.1), 1.0, 4.0); } cv.icon(b.x as f32 + b.w as f32 / 2.0, b.y as f32 + b.h as f32 / 2.0, icon("x"), 12.0 * k, if hot { t.fg } else { t.dim }, false); u.hit(a, cv, b, p.1); }
 }
 fn strip(a: &mut App, cv: &mut Canvas, u: &Ui, r: Rect) {
@@ -462,13 +464,13 @@ fn strip(a: &mut App, cv: &mut Canvas, u: &Ui, r: Rect) {
     let lead = |i: usize| if i > 0 && kind[i - 1].2 && !kind[i].2 { u.z(5.0) } else { 0 }; let tall: i32 = (0..n).map(|i| wide[i] + lead(i) + gap).sum::<i32>() - gap; let room = r.w - u.z(12.0); let mut slid = b.slid;
     if see { let x: i32 = (0..at).map(|i| wide[i] + lead(i) + gap).sum(); slid = slid.min(x).max(x + wide.get(at).copied().unwrap_or(0) - room); } slid = slid.clamp(0, (tall - room).max(0)); { let b = a.beside.get_mut(&u.host).unwrap(); b.slid = slid; b.see = false; }
     let mut x = r.x + u.z(6.0) - slid;
-    for i in 0..n { x += lead(i); let q = Rect::new(x, r.y + u.z(4.0) - u.one() / 2, wide[i], u.z(28.0)); let pic = if let Kind::Web(w) = &a.beside[&u.host].pages[i].kind { a.web.page(w).and_then(|p| p.icon.clone()).map(crate::logos::Logo::Picture) } else { None }; tab(a, cv, u, q, i == at, (kind[i].0, kind[i].1), pic, &names[i], (Part::Tab(i), Part::TabX(i))); x += wide[i] + gap; }
+    for i in 0..n { x += lead(i); let q = Rect::new(x, r.y + u.z(4.0) - u.one() / 2, wide[i], u.z(28.0)); let pic = if let Kind::Web(w) = &a.beside[&u.host].pages[i].kind { a.web.page(w).and_then(|p| p.icon.clone()).map(crate::logos::Logo::Picture) } else { None }; tab(a, cv, u, q, i == at, (kind[i].0, kind[i].1), pic, &names[i], (Part::Tab(i), Part::TabX(i), if let Kind::Web(w) = &a.beside[&u.host].pages[i].kind { a.sounds(w).map(|m| (Part::Sound(i), m)) } else { None })); x += wide[i] + gap; }
     cv.clip = was;
 }
 fn low_head(a: &mut App, cv: &mut Canvas, u: &Ui, r: Rect) {
     u.hit(a, cv, r, Part::TermStrip); let was = cv.clip; let (y, w, g) = (r.y + u.z(4.0), u.z(128.0), u.z(2.0)); let b = &a.beside[&u.host]; let (n, at, see) = (b.terms.len() as i32, b.term_at as i32, b.see); let names: Vec<String> = b.terms.iter().map(|t| a.tab(t).map_or(String::new(), |t| t.label().into())).collect();
     let room = r.w - u.z(12.0) - u.z(24.0) * 2 - u.z(10.0); let tall = n * (w + g) - g; let mut slid = a.beside[&u.host].slid_low; if see { slid = slid.min(at * (w + g)).max(at * (w + g) + w - room); } slid = slid.clamp(0, (tall - room).max(0)); { let b = a.beside.get_mut(&u.host).unwrap(); b.slid_low = slid; b.see = false; }
-    let list = Rect::new(r.x + u.z(6.0), r.y, room.min(tall).max(0), r.h); cv.clip = list.cut(&was); for i in 0..n { tab(a, cv, u, Rect::new(list.x - slid + i * (w + g), y, w, u.z(24.0)), i == at, (icon("terminal"), 0), None, &names[i as usize], (Part::Term(i as usize), Part::TermX(i as usize))); } cv.clip = was;
+    let list = Rect::new(r.x + u.z(6.0), r.y, room.min(tall).max(0), r.h); cv.clip = list.cut(&was); for i in 0..n { tab(a, cv, u, Rect::new(list.x - slid + i * (w + g), y, w, u.z(24.0)), i == at, (icon("terminal"), 0), None, &names[i as usize], (Part::Term(i as usize), Part::TermX(i as usize), None)); } cv.clip = was;
     for (x, ic, p) in [(list.x + list.w + u.z(8.0), "plus", Part::More), (r.x + r.w - u.z(30.0), "x", Part::Hide)] { let b = Rect::new(x, y, u.z(24.0), u.z(24.0)); let hot = u.hot(a, p); if hot { cv.round(b, 10.0 * u.k, u.t.hover, 1.0, 4.0); } cv.icon(b.x as f32 + b.w as f32 / 2.0, b.y as f32 + b.h as f32 / 2.0, icon(ic), 13.0 * u.k, if hot { u.t.fg } else { u.t.muted }, false); u.hit(a, cv, b, p); }
 }
 /// What can be opened there, while nothing is.

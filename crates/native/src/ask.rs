@@ -16,9 +16,13 @@ pub struct Dialog {
     /// An icon before the label, what an empty field says, a word at the bottom left, and whether nothing is no answer.
     pub mark: u32, pub hold: &'static str, pub hint: String, pub need: bool,
     pub icon: Option<(Kind, Value)>, pub color: Option<String>, pub pop: Pop,
+    /// What runs in what is about to close, and what follows it. `again`: the name under which it isn't asked any more, and whether that is ticked.
+    pub procs: Vec<Proc>, pub tail: String, pub again: Option<(&'static str, bool)>,
     /// The one it came from, which is there again after it.
     pub under: Option<Box<Dialog>>,
 }
+/// A program, as a chip: `bin` has its logo, `agent` its colour.
+#[derive(Default, Clone, Debug, PartialEq)] pub struct Proc { pub name: String, pub bin: String, pub agent: Option<Rgb>, pub meta: String, pub tip: String, pub pid: i64 }
 #[derive(Clone, Copy, PartialEq)] pub enum Kind { Glyph, Picture }
 #[derive(Default)] pub enum Pop { #[default] None, Icons { field: Field, top: i32, list: Vec<usize>, tall: i32 }, Color { hue: f32, sat: f32, val: f32, alpha: f32, field: Field } }
 /// What a line, colour and icon came to.
@@ -29,7 +33,7 @@ pub struct Dialog {
 #[derive(Clone, PartialEq, Debug)] pub struct Wish { pub many: bool, pub folder: bool, pub kinds: Vec<String> }
 
 pub const SWATCHES: [&str; 8] = ["", "#f38ba8", "#fab387", "#f9e2af", "#a6e3a1", "#89b4fa", "#cba6f7", "#f5c2e7"];
-const ICON: u32 = 1; const CLEAR: u32 = 2; const SWATCH: u32 = 10; const OWN: u32 = 18; const GROUND: u32 = 20; const FIND: u32 = 21; const HEX: u32 = 22; const SHADE: u32 = 23; const HUE: u32 = 24; const ALPHA: u32 = 25; const DONE: u32 = 26; const CELL: u32 = 100;
+const ICON: u32 = 1; const CLEAR: u32 = 2; const SWATCH: u32 = 10; const OWN: u32 = 18; const GROUND: u32 = 20; const FIND: u32 = 21; const HEX: u32 = 22; const SHADE: u32 = 23; const HUE: u32 = 24; const ALPHA: u32 = 25; const DONE: u32 = 26; const CELL: u32 = 100; const AGAIN: u32 = 27; const PROC: u32 = 30; const MOST: usize = 6;
 
 /// Hue in turns, the rest 0 to 1.
 fn rgb(h: f32, s: f32, v: f32) -> Rgb { let f = |n: f32| { let k = (n + h * 6.0) % 6.0; ((v - v * s * k.min(4.0 - k).clamp(0.0, 1.0)) * 255.0).round() as u32 }; f(5.0) << 16 | f(3.0) << 8 | f(1.0) }
@@ -61,7 +65,7 @@ impl Dialog {
     pub fn typing(&mut self) -> Option<&mut Field> { match &mut self.pop { Pop::Icons { field, .. } | Pop::Color { field, .. } => Some(field), Pop::None => self.field.as_mut() } }
 }
 impl App {
-    pub fn ask_cursor(&self, p: u32) -> u8 { match p { FIND | HEX => 1, GROUND => 2, _ => 0 } }
+    pub fn ask_cursor(&self, p: u32) -> u8 { match p { FIND | HEX => 1, GROUND | PROC..CELL => 2, _ => 0 } }
     pub fn ask_line(&mut self, d: Dialog) { self.menu = None; self.dialog = Some(d); self.untip(); self.all = true; }
     /// No to it.
     pub fn ask_shut(&mut self) { if let Some(Act::Path(File::Page(t, _))) = self.dialog.as_ref().map(|d| d.act.clone()) { self.web.say(&t, "files", json!({ "files": [] })); } self.dialog = self.dialog.take().and_then(|d| d.under).map(|d| *d); self.all = true; }
@@ -116,7 +120,7 @@ impl App {
             }
             SWATCH..OWN => { d.color = Some(SWATCHES[(p - SWATCH) as usize].into()); d.pop = Pop::None; }
             SHADE..=ALPHA => { self.ask_drag(p); self.drag_ask(p); }
-            DONE => d.pop = Pop::None,
+            DONE => d.pop = Pop::None, AGAIN => if let Some(a) = &mut d.again { a.1 = !a.1; },
             CELL.. => { let got = if let Pop::Icons { list, .. } = &d.pop { list.get((p - CELL) as usize).map(|i| &icons::all()[*i]) } else { None }; if let Some((n, c)) = got { d.icon = Some((Kind::Glyph, json!({ "lucide": n, "cp": c }))); d.pop = Pop::None; } }
             _ => {}
         }
@@ -134,6 +138,7 @@ impl App {
     pub fn ask_wheel(&mut self, by: i32) { if let Some(Dialog { pop: Pop::Icons { top, tall, .. }, .. }) = &mut self.dialog { *top = (*top - by).clamp(0, *tall); self.all = true; } }
     pub fn ask_tip(&self, p: u32) -> Option<String> {
         let d = self.dialog.as_ref()?;
+        if (PROC..CELL).contains(&p) { let i = (p - PROC) as usize; return if i < MOST { d.procs.get(i).map(|p| p.tip.clone()).filter(|t| !t.is_empty()) } else { Some(d.procs.iter().skip(MOST).map(|p| if p.tip.is_empty() { p.name.as_str() } else { &p.tip }).collect::<Vec<_>>().join(", ")) }; }
         Some(match p { ICON if d.icon.as_ref()?.0 == Kind::Glyph => "Choose an icon".into(), ICON => "Choose a picture".into(), CLEAR => "Remove icon".into(), SWATCH => "None".into(), OWN => "Custom color…".into(),
             CELL.. => { let Pop::Icons { list, .. } = &d.pop else { return None }; icons::all()[*list.get((p - CELL) as usize)?].0.clone() } _ => return None })
     }
@@ -197,7 +202,15 @@ pub fn paint(a: &mut App, cv: &mut Canvas) {
     let (dw, side) = if d.title.is_some() { (z(420.0), 18.0) } else { (z(440.0), 16.0) };
     let dw = dw.min(w - z(16.0)).max(z(120.0));
     let lines = if d.field.is_some() { vec![] } else { wrap(cv, &d.label, dw - z(2.0 * side), 13.0 * k) };
-    let top = z(match (&d.title, &d.field) { (Some(_), _) => 18.0 + 26.0 + 16.0 + 20.0 * lines.len() as f32, (_, Some(_)) => 52.0, _ => 32.0 + 20.0 * lines.len() as f32 }) + one;
+    let tail = if d.tail.is_empty() { vec![] } else { wrap(cv, &d.tail, dw - z(2.0 * side), 13.0 * k) };
+    // The chips, in rows: where each lies from the first one's corner.
+    let room = dw - z(2.0 * side); let mut chips: Vec<(Rect, String, String)> = vec![]; { let (mut x, mut y) = (0, 0); let more = d.procs.len().saturating_sub(MOST);
+        for (name, meta) in d.procs.iter().take(MOST).map(|p| (p.name.clone(), p.meta.clone())).chain((more > 0).then(|| (format!("+{more}"), String::new()))) {
+            let plain = chips.len() == MOST; let m = if meta.is_empty() { 0 } else { z(6.6 * meta.chars().count() as f32) + z(5.0) }; let n = (z(if plain { 16.0 } else { 33.0 }) + cv.width(&name, REGULAR, 12.0 * k) + m).min(room);
+            if x > 0 && x + n > room { x = 0; y += z(30.0); } chips.push((Rect::new(x, y, n, z(24.0)), name, meta)); x += n + z(6.0);
+        } }
+    let block = chips.last().map_or(0, |c| c.0.y + c.0.h + z(16.0));
+    let top = if d.title.is_some() { block + z(20.0 * tail.len() as f32) } else { 0 } + z(match (&d.title, &d.field) { (Some(_), _) => 18.0 + 26.0 + 16.0 + 20.0 * lines.len() as f32, (_, Some(_)) => 52.0, _ => 32.0 + 20.0 * lines.len() as f32 }) + one;
     let body = top + if d.color.is_some() { z(73.0) } else { 0 };
     let r = Rect::new((w - dw) / 2, (h - body - z(45.0) + 1) / 2, dw, body + z(45.0));
     a.hits.push((r, Hit::Inside));
@@ -247,7 +260,15 @@ pub fn paint(a: &mut App, cv: &mut Canvas) {
     }
     let mut y = r.y + one + z(16.0);
     if let Some(l) = d.title { y += z(2.0); cv.icon(x as f32 + 8.0 * k, y as f32 + 10.0 * k, WARN, 16.0 * k, t.error, false); cv.text(x + z(24.0), y + z(15.0), l, SEMIBOLD, 14.0 * k, t.fg); y += z(26.0); }
-    for l in lines { let mut x = x; for (word, strong) in l { x += cv.text(x, y + z(13.9), &word, if strong { MEDIUM } else { REGULAR }, 13.0 * k, if strong || d.title.is_none() { t.fg } else { t.muted }); } y += z(20.0); }
+    let mut rows = |cv: &mut Canvas, y: &mut i32, l: Vec<Vec<(String, bool)>>| for l in l { let mut x = x; for (word, strong) in l { x += cv.text(x, *y + z(13.9), &word, if strong { MEDIUM } else { REGULAR }, 13.0 * k, if strong || d.title.is_none() { t.fg } else { t.muted }); } *y += z(20.0); };
+    rows(cv, &mut y, lines); let from = y + z(8.0); y += block;
+    for (i, (c, name, meta)) in chips.iter().enumerate() {
+        let b = Rect { x: x + c.x, y: from + c.y, ..*c }; cv.round(b, 10.0 * k, t.hover, 1.0, 4.0); cv.frame(b, 10.0 * k, k, t.line); let mut x = b.x + z(8.0);
+        if let Some(p) = d.procs.get(i).filter(|_| i < MOST) { let c = p.agent.unwrap_or(t.muted); match a.logos.get(&p.bin, z(12.0)) { Some(l) => cv.logo(x, b.y + z(6.0), z(12.0), l, c), None => cv.icon(x as f32 + 6.0 * k, b.y as f32 + 12.0 * k, icon("terminal-window"), 12.0 * k, c, false) } x += z(17.0); }
+        let m = if meta.is_empty() { 0 } else { z(6.6 * meta.chars().count() as f32) + z(5.0) }; let n = b.x + b.w - z(8.0) - m - x; cv.fit(x, b.y + z(16.2), n + one, name, REGULAR, 12.0 * k, if i < MOST { t.fg } else { t.muted });
+        if m > 0 { cv.mono(b.x + b.w - z(8.0) - m + z(5.0), b.y + z(16.0), m, meta, 11.0 * k, t.dim); } a.hits.push((b, Hit::Ask(PROC + i as u32)));
+    }
+    rows(cv, &mut y, tail);
     let (mut right, y) = (r.x + r.w - z(12.0), r.y + body + one + z(10.0));
     for (l, hit) in [(d.ok, Hit::Ok), ("Cancel", Hit::Cancel)] {
         let (hot, ok) = (a.hover == hit, hit == Hit::Ok);
@@ -257,6 +278,10 @@ pub fn paint(a: &mut App, cv: &mut Canvas) {
         if a.keyed && d.field.is_none() && ok == d.ready { cv.round(b.inset(-z(4.0)), 14.0 * k, mix(t.surface, if d.danger && ok { t.error } else { t.accent }, 0.6), 1.0, 4.0); cv.round(b.inset(-z(2.0)), 12.0 * k, t.surface, 1.0, 4.0); }
         cv.round(b, 10.0 * k, fill, 1.0, 4.0); cv.frame(b, 10.0 * k, k, line); cv.text(b.x + z(11.0), b.y + z(16.4), l, MEDIUM, 13.0 * k, c);
         a.hits.push((b, hit)); right -= bw + z(8.0);
+    }
+    if let Some((_, on)) = d.again {
+        let l = "Don't ask again"; let b = Rect::new(r.x + z(16.0), y + z(5.0), z(14.0), z(14.0)); let all = Rect::new(b.x - z(4.0), y, z(30.0) + cv.width(l, REGULAR, 12.0 * k), z(24.0)); let hot = a.hover == Hit::Ask(AGAIN);
+        tv_ui::Look::new(t.clone(), k).check(cv, b, on as u8 as f32, false, tv_ui::State { hot: hot as u8 as f32, ..Default::default() }); cv.text(b.x + z(22.0), y + z(16.2), l, REGULAR, 12.0 * k, if hot { t.fg } else { t.dim }); a.hits.push((all, Hit::Ask(AGAIN)));
     }
     if !d.hint.is_empty() { cv.fit(r.x + z(16.0), y + z(16.6), right - r.x - z(24.0), &d.hint, REGULAR, 12.0 * k, t.dim); }
     let now = d.icon.as_ref().and_then(|i| i.1["lucide"].as_str()).map(str::to_owned);

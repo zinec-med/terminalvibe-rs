@@ -479,6 +479,11 @@ pub fn hit<'p, T>(p: &'p Part, x: i32, y: i32, slid: &HashMap<String, (i32, i32)
     for o in &p.ops { if let Op::Box(b) = o { if b.r.has(x, y) { let (sx, sy) = b.at(slid); if let Some(h) = hit(&b.part, x - b.r.x + sx, y - b.r.y + sy, slid, of) { return Some(h); } } } }
     of(p).iter().rev().find(|h| h.0.has(x, y)).map(|h| &h.1)
 }
+/// The hint of what is here, and where that is.
+pub fn hint(p: &Part, x: i32, y: i32, slid: &HashMap<String, (i32, i32)>) -> Option<(Rect, String)> {
+    for o in &p.ops { if let Op::Box(b) = o { if b.r.has(x, y) { let (sx, sy) = b.at(slid); if let Some((r, t)) = hint(&b.part, x - b.r.x + sx, y - b.r.y + sy, slid) { return Some((Rect::new(r.x + b.r.x - sx, r.y + b.r.y - sy, r.w, r.h), t)); } } } }
+    p.tips.iter().rev().find(|h| h.0.has(x, y)).cloned()
+}
 impl Inner {
     /// What of that part of the text around is in it.
     fn within(&self, from: usize, to: usize) -> Option<(usize, usize)> { let (f, t) = (from.max(self.text.0), to.min(self.text.1)); (f < t).then(|| (f - self.text.0, t - self.text.0)) }

@@ -357,7 +357,7 @@ impl Sheet for Tasks {
         let mut l = vec![];
         if !t.ports.is_empty() { l.push(i(OUT, "Open in browser tab", "open", false)); }
         if place(a, &t.term).real { l.push(i(TERMINAL, "Go to tab", "tab", false)); }
-        l.push(i(crate::app::COPY, "Copy PID", "pid", false)); l.push(i(crate::app::COPY, "Copy command", "command", false));
+        if !t.ports.is_empty() { l.push(i(crate::app::COPY, "Copy URL", "url", false)); } l.push(i(crate::app::COPY, "Copy command", "command", false)); l.push(i(crate::app::COPY, "Copy PID", "pid", false));
         if !t.own { l.push(i(icon("stop-circle"), "End process", "ask", true)); }
         a.menu = Some(Menu::new(at, l));
     }
@@ -388,7 +388,7 @@ impl Sheet for Tasks {
             return true;
         }
         let Some(t) = self.task(key) else { return true };
-        match what { "open" => return self.open(a, &t), "tab" => return self.go(a, &t), "ask" => self.end(a, &t), "pid" => crate::app::set_clip(t.pid.to_string(), false), "command" => crate::app::set_clip(t.command, false), _ => {} }
+        match what { "open" => return self.open(a, &t), "tab" => return self.go(a, &t), "ask" => self.end(a, &t), "url" => { if let Some(p) = t.ports.first() { crate::app::set_clip(p.1.clone(), false); a.say("Copied"); } } "pid" => { crate::app::set_clip(t.pid.to_string(), false); a.say("Copied"); } "command" => { crate::app::set_clip(t.command, false); a.say("Copied"); } _ => {} }
         true
     }
     fn told(&mut self, _a: &mut App, what: &str, v: Value) {

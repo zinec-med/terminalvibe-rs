@@ -143,8 +143,42 @@ mod vosk {
     impl Drop for Rec { fn drop(&mut self) { unsafe { (self.1.1.rec_free)(self.0) } } }
 }
 
+/// macOS: an audio queue, whose thread fills what `read` waits for.
+#[cfg(target_os = "macos")]
+mod mic {
+    use std::ffi::c_void;
+    use std::sync::{mpsc, Arc, Mutex};
+    type P = *mut c_void;
+    #[repr(C)] struct Format { rate: f64, id: u32, flags: u32, packet: u32, frames: u32, frame: u32, channels: u32, bits: u32, zero: u32 }
+    #[repr(C)] struct Buffer { room: u32, data: *mut i16, bytes: u32, user: P, most: u32, packets: P, n: u32 }
+    type Full = unsafe extern "C" fn(P, P, *mut Buffer, *const c_void, u32, *const c_void);
+    #[link(name = "AudioToolbox", kind = "framework")] unsafe extern "C" {
+        fn AudioQueueNewInput(f: *const Format, full: Full, user: P, run: P, mode: P, flags: u32, q: *mut P) -> i32; fn AudioQueueAllocateBuffer(q: P, n: u32, b: *mut *mut Buffer) -> i32;
+        fn AudioQueueEnqueueBuffer(q: P, b: *mut Buffer, n: u32, d: P) -> i32; fn AudioQueueStart(q: P, at: P) -> i32; fn AudioQueueDispose(q: P, now: u8) -> i32;
+    }
+    type Out = Mutex<mpsc::Sender<Vec<i16>>>;
+    unsafe extern "C" fn full(user: P, q: P, b: *mut Buffer, _: *const c_void, _: u32, _: *const c_void) { unsafe {
+        let v = std::slice::from_raw_parts((*b).data, (*b).bytes as usize / 2).to_vec(); if (&*(user as *const Out)).lock().is_ok_and(|o| o.send(v).is_ok()) { AudioQueueEnqueueBuffer(q, b, 0, std::ptr::null_mut()); }
+    } }
+    pub struct Mic { q: P, got: mpsc::Receiver<Vec<i16>>, rest: Vec<i16>, _out: Arc<Out> }
+    unsafe impl Send for Mic {}
+    impl Mic {
+        pub fn open() -> Result<Mic, String> { unsafe {
+            let none = std::ptr::null_mut(); let (tx, got) = mpsc::channel(); let out: Arc<Out> = Arc::new(Mutex::new(tx)); let mut q = none;
+            // 'lpcm', whole numbers with a sign, packed.
+            let f = Format { rate: super::RATE as f64, id: 0x6c70_636d, flags: 4 | 8, packet: 2, frames: 1, frame: 2, channels: 1, bits: 16, zero: 0 };
+            let e = AudioQueueNewInput(&f, full, Arc::as_ptr(&out) as P, none, none, 0, &mut q); if e != 0 { return Err(format!("macOS gives no microphone (error {e}).")); }
+            let m = Mic { q, got, rest: vec![], _out: out }; for _ in 0..4 { let mut b = std::ptr::null_mut(); if AudioQueueAllocateBuffer(q, super::PART as u32 * 2, &mut b) != 0 || AudioQueueEnqueueBuffer(q, b, 0, none) != 0 { return Err("No microphone was found.".into()); } }
+            let e = AudioQueueStart(q, none); if e != 0 { return Err(format!("The microphone doesn't start (error {e}). Is it allowed in System Settings, Privacy & Security, Microphone?")); } Ok(m)
+        } }
+        /// What came before now doesn't count.
+        pub fn begin(&mut self) { self.rest.clear(); while self.got.try_recv().is_ok() {} }
+        pub fn read(&mut self, b: &mut [i16]) -> Result<(), String> { while self.rest.len() < b.len() { self.rest.extend(self.got.recv_timeout(std::time::Duration::from_secs(3)).map_err(|_| "The microphone went away.".to_owned())?); } let n = b.len(); for (o, i) in b.iter_mut().zip(self.rest.drain(..n)) { *o = i; } Ok(()) }
+    }
+    impl Drop for Mic { fn drop(&mut self) { unsafe { AudioQueueDispose(self.q, 1); } } }
+}
 /// Linux: the sound server's own simple way in, else ALSA. Neither is needed to start the app.
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
 mod mic {
     use libloading::Library;
     use std::ffi::{c_char, c_int, c_long, c_uint, c_void};

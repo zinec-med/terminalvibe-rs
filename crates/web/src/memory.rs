@@ -1,7 +1,13 @@
 //! Memory two programs share: the engine draws into it, the window shows it. The engine tells its number for it, and the
 //! window, which started the engine, gets to it by that number.
 #![allow(dead_code)] // each uses its half
-#[cfg(unix)]
+/// macOS: the engine isn't built for it yet, so there is nobody to share with.
+#[cfg(target_os = "macos")]
+mod os {
+    pub struct Memory { pub at: *mut u8 }
+    impl Memory { pub fn new(_: usize) -> Option<Memory> { None } pub fn number(&self) -> i64 { -1 } pub fn of(_: &std::process::Child, _: i64, _: usize) -> Option<Memory> { None } }
+}
+#[cfg(target_os = "linux")]
 mod os {
     use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
     pub struct Memory { fd: Option<OwnedFd>, pub at: *mut u8, len: usize }

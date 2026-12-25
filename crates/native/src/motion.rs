@@ -48,8 +48,15 @@ fn still() -> bool {
         #[link(name = "user32")] extern "system" { fn SystemParametersInfoW(what: u32, n: u32, v: *mut core::ffi::c_void, f: u32) -> i32; }
         let mut on: i32 = 1; unsafe { SystemParametersInfoW(0x1042, 0, (&mut on as *mut i32).cast(), 0); } on == 0
     }
-    #[cfg(not(windows))] false
+    // What GTK's programs, Chromium too, go by.
+    #[cfg(not(windows))] {
+        std::thread::spawn(|| if std::process::Command::new("gsettings").args(["get", "org.gnome.desktop.interface", "enable-animations"]).stderr(std::process::Stdio::null()).output().is_ok_and(|o| o.stdout.starts_with(b"false")) { STILL.store(true, SeqCst); });
+        let d = std::env::var_os("XDG_CONFIG_HOME").map_or_else(|| tv_core::util::home().join(".config"), Into::into); ["gtk-4.0", "gtk-3.0"].iter().find_map(|v| tells_still(&std::fs::read_to_string(d.join(v).join("settings.ini")).ok()?)) == Some(true)
+    }
 }
+#[cfg(not(windows))] fn tells_still(ini: &str) -> Option<bool> { ini.lines().rev().find_map(|l| { let (k, v) = l.split_once('=')?; (k.trim() == "gtk-enable-animations").then(|| matches!(v.trim(), "false" | "0" | "False" | "FALSE")) }) }
+#[cfg(not(windows))] static STILL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+#[cfg(not(windows))] use std::sync::atomic::Ordering::SeqCst;
 /// CSS's `cubic-bezier`: how far, for how much of the time.
 pub fn bezier(x1: f32, y1: f32, x2: f32, y2: f32, t: f32) -> f32 {
     if t <= 0.0 { return 0.0; } if t >= 1.0 { return 1.0; }
@@ -112,7 +119,7 @@ impl Fade {
 impl App {
     pub fn flows(&mut self) { self.motion.flow = Some(Instant::now() + Duration::from_millis(250)); }
     pub fn flowing(&self) -> bool { self.motion.flow.is_some_and(|t| t > Instant::now()) || self.motion.glide.is_some() || self.sliding() }
-    pub fn animates(&self) -> bool { self.motion.on && self.set["animationsEnabled"] != false }
+    pub fn animates(&self) -> bool { #[cfg(not(windows))] if STILL.load(SeqCst) { return false; } self.motion.on && self.set["animationsEnabled"] != false }
     fn sig(&self) -> Sig { Sig { sheet: self.sheet.is_some(), ask: self.dialog.is_some(), menu: self.menu.is_some(), tip: self.tip.is_some(), toasts: self.toasts.count() } }
     /// Only what is over the window has changed.
     pub fn atop(&mut self) { self.top = true; }

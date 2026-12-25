@@ -23,7 +23,20 @@ impl Catcher {
 /// A width for the next one.
 fn wide() -> i32 { static N: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0); (if cfg!(windows) { 900 } else { 520 }) + N.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % 40 * 14 }
 
-#[cfg(unix)]
+#[cfg(target_os = "macos")]
+#[allow(unused_variables)]
+mod sys {
+    use super::Waiting;
+    pub enum Sys {}
+    impl Sys {
+        pub fn new(_: u32, _: Waiting) -> Option<Sys> { None }
+        pub fn size(&self, w: u64, x: i32, y: i32) { match *self {} }
+        pub fn full(&self, w: u64) { match *self {} }
+        pub fn free(&self, w: u64) { match *self {} }
+        pub fn done(&self) { match *self {} }
+    }
+}
+#[cfg(target_os = "linux")]
 mod sys {
     use super::{wide, Waiting};
     use x11rb::{connection::Connection, protocol::{res::{ClientIdMask, ClientIdSpec, ConnectionExt as _}, xproto::*, Event}, rust_connection::RustConnection, wrapper::ConnectionExt as _};

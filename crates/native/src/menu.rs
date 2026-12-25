@@ -8,7 +8,7 @@ use winit::event::KeyEvent;
 use winit::keyboard::{Key, NamedKey};
 
 #[derive(Default)]
-pub struct Item { pub icon: u32, pub label: std::borrow::Cow<'static, str>, pub keys: String, pub act: Act, pub danger: bool, pub sep: bool, pub sub: Vec<Item>, pub tint: Option<Rgb>, pub logo: Option<(String, Rgb)>,
+pub struct Item { /** Shown beside it when the mouse rests there. */ pub tip: String, pub icon: u32, pub label: std::borrow::Cow<'static, str>, pub keys: String, pub act: Act, pub danger: bool, pub sep: bool, pub sub: Vec<Item>, pub tint: Option<Rgb>, pub logo: Option<(String, Rgb)>,
     /// It is what is chosen now: nothing to do.
     pub on: bool, pub off: bool,
     /// On or off, and the menu stays. `picked`: the one that counts now. Its own picture.
@@ -34,7 +34,7 @@ impl Item {
 }
 impl Menu {
     pub fn new(at: (i32, i32), items: Vec<Item>) -> Menu { Menu { at, items, ..Default::default() } }
-    fn item(&self, n: usize) -> Option<&Item> { if n < SUB { self.items.get(n) } else { self.items.get(self.open?)?.sub.get(n - SUB) } }
+    pub fn item(&self, n: usize) -> Option<&Item> { if n < SUB { self.items.get(n) } else { self.items.get(self.open?)?.sub.get(n - SUB) } }
     /// Another menu for an item, whether it is open or not.
     pub fn other(&mut self, at: usize, l: Vec<Item>) { if self.open == Some(at) && self.sel.is_some_and(|s| s >= SUB + l.len()) { self.sel = Some(at); } self.items[at].sub = l; }
     fn stays(&self, n: usize) -> bool { n + self.tail >= self.items.len() }
@@ -49,6 +49,7 @@ impl App {
     pub fn open_items(&mut self, m: Menu) { self.untip(); let m = if m.pick { Menu { sel: m.items.iter().position(|i| i.on), ..m } } else { m }; self.menu = (!m.items.is_empty()).then_some(m); self.all = true; }
     pub fn menu_wheel(&mut self, by: i32) { if let Some(m) = &mut self.menu { m.top -= by; m.sel = None; self.all = true; } }
     pub fn menu_click(&mut self, n: usize) {
+        self.untip();
         if n >= ASIDE { if let Some(a) = self.menu.take().and_then(|mut m| m.items.get_mut(n - ASIDE)?.aside.take()) { self.act(a.1, false); } self.all = true; return; }
         let Some(m) = &mut self.menu else { return };
         let Some(i) = m.item(n) else { return };

@@ -1,0 +1,5 @@
+#!/bin/sh
+# What the AppImage starter leaves in the environment would reach every shell in the app: zsh takes ARGV0 for its own.
+here=$(dirname "$(readlink -f "$0")")
+unset ARGV0 OWD APPDIR
+exec "$here/app/terminalvibe-native" "$@"

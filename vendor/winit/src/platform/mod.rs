@@ -18,6 +18,8 @@ pub mod wayland;
 pub mod web;
 #[cfg(any(windows_platform, docsrs))]
 pub mod windows;
+#[cfg(any(x11_platform, wayland_platform))]
+pub mod drag;
 #[cfg(any(x11_platform, docsrs))]
 pub mod x11;
 

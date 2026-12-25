@@ -133,7 +133,7 @@ impl App {
         if self.dictate.asks.is_some() && self.dialog.is_none() { self.allowed(false); } if self.dictate.rest.is_some_and(|t| t <= at) { self.dictate.rest = None; self.dictate.ear = None; }
         let Some(r) = &self.dictate.run else { return self.dictate.rest }; let (id, state) = (r.chat.clone(), r.at); if !self.is_chat(&id) || self.cli.contains_key(&id) { self.mic_stop(false); return None; }
         if r.until.is_some_and(|t| t <= at) { self.dictate.ear = None; self.mic_over(); return None; }
-        let still = self.set["animationsEnabled"] == false; let r = self.dictate.run.as_mut().unwrap(); if state == At::Live { r.shown += (r.level - r.shown) * 0.25; r.past.push(r.shown); if r.past.len() > 400 { r.past.drain(..200); } if still { r.past.clear(); } }
+        let still = !self.animates(); let r = self.dictate.run.as_mut().unwrap(); if state == At::Live { r.shown += (r.level - r.shown) * 0.25; r.past.push(r.shown); if r.past.len() > 400 { r.past.drain(..200); } if still { r.past.clear(); } }
         let seen = self.chats.get_mut(&id).filter(|c| c.visible).map(|c| c.news = true).is_some(); Some(at + Duration::from_millis(if state == At::Live { 16 } else if seen { 50 } else { 250 }))
     }
     pub fn mic_wave(&self, cv: &mut Canvas, r: Rect) {

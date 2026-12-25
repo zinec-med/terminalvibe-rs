@@ -34,7 +34,11 @@ fn look() -> Vec<(String, PathBuf)> {
         let dirs: Vec<PathBuf> = ["ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"].iter().filter_map(|v| std::env::var_os(v)).map(PathBuf::from).collect();
         for (name, p) in [("Google Chrome", r"Google\Chrome\Application\chrome.exe"), ("Microsoft Edge", r"Microsoft\Edge\Application\msedge.exe"), ("Brave", r"BraveSoftware\Brave-Browser\Application\brave.exe"), ("Vivaldi", r"Vivaldi\Application\vivaldi.exe"), ("Chromium", r"Chromium\Application\chrome.exe")] { if let Some(p) = dirs.iter().map(|d| d.join(p)).find(|p| p.is_file()) { l.push((name.into(), p)); } }
     }
-    #[cfg(not(windows))] {
+    #[cfg(target_os = "macos")] {
+        let dirs = [PathBuf::from("/Applications"), tv_core::util::home().join("Applications")];
+        for (name, app) in [("Google Chrome", "Google Chrome"), ("Microsoft Edge", "Microsoft Edge"), ("Brave", "Brave Browser"), ("Vivaldi", "Vivaldi"), ("Chromium", "Chromium")] { if let Some(p) = dirs.iter().map(|d| d.join(format!("{app}.app/Contents/MacOS/{app}"))).find(|p| p.is_file()) { l.push((name.into(), p)); } }
+    }
+    #[cfg(target_os = "linux")] {
         let env = tv_core::util::env();
         for (name, files) in [("Google Chrome", &["google-chrome-stable", "google-chrome", "google-chrome-beta"][..]), ("Chromium", &["chromium", "chromium-browser"]), ("Brave", &["brave-browser", "brave-browser-stable", "brave"]), ("Microsoft Edge", &["microsoft-edge-stable", "microsoft-edge"]), ("Vivaldi", &["vivaldi-stable", "vivaldi"])] { if let Some(p) = files.iter().find_map(|f| tv_core::util::which(f, &env)) { l.push((name.into(), p)); } }
     }
@@ -172,6 +176,8 @@ fn pixels(b: &[u8]) -> Option<(i32, i32, Vec<u32>)> {
     /// Its session, and what waits for it. `frame`: its name in the browser. `world`: where our script runs in it.
     line: Option<String>, waiting: Vec<Value>, frame: String, world: Option<i64>, w: i32, h: i32, k: f32, shown: bool, focus: bool, zoom: f64, loading: bool, back: Option<i64>, forward: Option<i64>, closing: bool,
     /// Where the mouse is, and when the user last did something. What is dragged.
+    /// What plays in it, and whether that was told; whether the user muted it, and the players it shows nowhere that were muted then.
+    sound: crate::sound::Sound, loud: bool, mute: bool, hushed: Vec<(String, String)>,
     at: (f64, f64), touched: Option<Instant>, /** When an agent last did something to it. */ steered: Option<Instant>, behind: bool, drag: Option<Value>,
     /// Big pictures come in a quicker, less exact way while things move; an exact one follows. When.
     /** Pictures of another size than it should have, one after another. */ wrong: u32, calm: Option<Instant>, again: Option<Instant>, exact: Option<u64>, asked: Option<Instant>, exact_at: Option<Instant>, second: Option<String>, url: String, find: u64,
@@ -296,8 +302,8 @@ impl Driver {
     }
     /// What every page, and every frame that has a process of its own, is told at first.
     fn settle(&mut self, l: &str) {
-        self.go(l, "Page.enable", json!({})); self.go(l, "Runtime.enable", json!({})); self.go(l, "Runtime.addBinding", json!({ "name": "__tv", "executionContextName": "terminalvibe" }));
-        self.go(l, "Page.addScriptToEvaluateOnNewDocument", json!({ "source": format!("globalThis.__tvOwn = {};{WATCH}", self.own), "worldName": "terminalvibe", "runImmediately": true })); self.go(l, "Page.addScriptToEvaluateOnNewDocument", json!({ "source": if self.own { OPEN } else { COPY }, "runImmediately": true }));
+        self.go(l, "Page.enable", json!({})); self.go(l, "Runtime.enable", json!({})); self.go(l, "Media.enable", json!({})); self.go(l, "Runtime.addBinding", json!({ "name": "__tv", "executionContextName": "terminalvibe" }));
+        self.go(l, "Page.addScriptToEvaluateOnNewDocument", json!({ "source": format!("{}globalThis.__tvOwn = {};{WATCH}", crate::sound::SCRIPT, self.own), "worldName": "terminalvibe", "runImmediately": true })); self.go(l, "Page.addScriptToEvaluateOnNewDocument", json!({ "source": if self.own { OPEN } else { COPY }, "runImmediately": true }));
         self.go(l, "Target.setAutoAttach", json!({ "autoAttach": true, "waitForDebuggerOnStart": false, "flatten": true, "filter": [{ "type": "iframe" }] })); if !self.own && !self.agent.is_null() { let a = self.agent.clone(); self.go(l, "Emulation.setUserAgentOverride", a); }
     }
     /// The same thing for the page, but a browser with a window would also put a bar of its own over it: there the page is told by a line of ours.
@@ -306,6 +312,29 @@ impl Driver {
         if !on { if let Some(n) = self.marks.remove(l) { self.go(l, "Page.removeScriptToEvaluateOnNewDocument", json!({ "identifier": n })); } }
         let code = format!("Object.defineProperty(Navigator.prototype, 'webdriver', {{ get: () => {on}, configurable: true, enumerable: true }})"); self.go(l, "Runtime.evaluate", json!({ "expression": code }));
         if on { let me = l.to_owned(); self.ask(l, "Page.addScriptToEvaluateOnNewDocument", json!({ "source": code }), move |d, v| if let Some(n) = v["result"]["identifier"].as_str() { d.marks.insert(me, n.into()); }); }
+    }
+    /// A new document of a muted page.
+    fn hushed(&mut self, id: &str, l: &str, n: i64) { if self.pages.get(id).is_some_and(|p| p.mute) { self.go(l, "Runtime.evaluate", json!({ "expression": "globalThis.__tvHush?.(true)", "contextId": n })); } }
+    /// Something plays, or stopped to: whether that can be heard.
+    fn heard(&mut self, id: &str) {
+        let Some(p) = self.pages.get_mut(id) else { return }; let on = p.sound.loud();
+        if std::mem::replace(&mut p.loud, on) != on { self.say(id, json!({ "is": "sound", "on": on })); }
+    }
+    /// The browser has no way to mute a tab from here: every player in it is, and only those go loud again.
+    fn hush(&mut self, id: &str, on: bool) {
+        let Some(p) = self.pages.get_mut(id) else { return }; p.mute = on; let held = if on { vec![] } else { std::mem::take(&mut p.hushed) };
+        for (l, o) in held { self.go(&l, "Runtime.callFunctionOn", json!({ "objectId": o, "functionDeclaration": "function () { for (const e of this) e.muted = false; }" })); self.go(&l, "Runtime.releaseObjectGroup", json!({ "objectGroup": "tv-mute" })); }
+        let l: Vec<String> = self.lines.iter().filter(|l| l.1 .0 == id && l.1 .1 != Kind::Tools).map(|l| l.0.clone()).collect();
+        for l in l { for w in self.worlds.get(&l).cloned().unwrap_or_default() { self.go(&l, "Runtime.evaluate", json!({ "expression": format!("globalThis.__tvHush?.({on})"), "contextId": w })); } if on { self.hidden(id, &l); } }
+    }
+    /// The players a page shows nowhere: only the engine knows of them.
+    fn hidden(&mut self, id: &str, l: &str) {
+        fn word(v: &Value, k: &str) -> Option<String> { v["result"][k]["objectId"].as_str().map(str::to_owned) } const OF: &str = "tv-mute"; let (id, l) = (id.to_owned(), l.to_owned());
+        self.ask(&l.clone(), "Runtime.evaluate", json!({ "expression": "HTMLMediaElement.prototype", "objectGroup": OF }), move |d, v| if let Some(o) = word(&v, "result") {
+            d.ask(&l.clone(), "Runtime.queryObjects", json!({ "prototypeObjectId": o, "objectGroup": OF }), move |d, v| if let Some(o) = word(&v, "objects") {
+                d.ask(&l.clone(), "Runtime.callFunctionOn", json!({ "objectId": o, "objectGroup": OF, "functionDeclaration": "function () { return this.filter(e => { try { return !e.isConnected && !e.muted && (e.muted = true); } catch {} }); }" }), move |d, v| if let (Some(o), Some(p)) = (word(&v, "result"), d.pages.get_mut(&id)) { p.hushed.push((l, o)); if !p.mute { d.hush(&id, false); } });
+            });
+        });
     }
     /// Whether an agent steers a page, which the page may know.
     fn steer(&mut self, id: &str, on: bool) { let l: Vec<String> = self.lines.iter().filter(|l| l.1 .0 == id && l.1 .1 != Kind::Tools).map(|l| l.0.clone()).collect(); for l in l { self.mark(&l, on); } }
@@ -368,7 +397,7 @@ impl Driver {
         if what == "press" && p.popup && !std::mem::replace(&mut p.here, true) { self.focus(&id); } let Some(p) = self.pages.get_mut(&id) else { return };
         let (r, zoom) = (p.k / self.k, p.zoom.max(0.01)); let (x, y) = (n("x") * r as f64, n("y") * r as f64); let m = v["m"].as_i64().unwrap_or(0); let mods = held(m);
         match &*what {
-            "size" => self.size(&id), "focus" => self.focus(&id), "zoom" => self.zoomed(&id), "go" => self.open(&id, st(&v, "url")), "show" => { if p.shown && !self.own { self.go(&l, "Page.bringToFront", json!({})); } self.cast(&id); }
+            "size" => self.size(&id), "mute" => self.hush(&id, v["on"] == true), "focus" => self.focus(&id), "zoom" => self.zoomed(&id), "go" => self.open(&id, st(&v, "url")), "show" => { if p.shown && !self.own { self.go(&l, "Page.bringToFront", json!({})); } self.cast(&id); }
             "close" => { p.closing = true; let (t, of, tools) = (p.frame.clone(), p.of.clone(), p.tools.take()); if let Some((_, page)) = tools { self.order(json!({ "do": "close", "page": page })); } if let Some(of) = of { if let Some((l, _)) = self.pages.get_mut(&of).and_then(|p| p.tools.take()) { self.lines.remove(&l); self.go("", "Target.detachFromTarget", json!({ "sessionId": l })); } } self.go("", "Target.closeTarget", json!({ "targetId": t })); }
             "back" | "forward" => if let Some(e) = if what == "back" { p.back } else { p.forward } { self.go(&l, "Page.navigateToHistoryEntry", json!({ "entryId": e })); },
             "reload" => self.go(&l, "Page.reload", json!({})), "fresh" => self.go(&l, "Page.reload", json!({ "ignoreCache": true })), "stop" => self.go(&l, "Page.stopLoading", json!({})),
@@ -462,7 +491,10 @@ impl Driver {
                 let now = Instant::now(); g.calm = Some(now + Duration::from_millis(160)); let late = g.exact_at.get_or_insert(now).elapsed() > Duration::from_millis(1500) && !g.touched.is_some_and(|t| now - t < Duration::from_millis(600));
                 let _ = self.pics.send(Frame { page: id.clone(), line, ack: Some(n), data: data.clone(), exact: None }); if late { self.exact(&id); if let Some(g) = self.pages.get_mut(&id) { g.calm = Some(now + Duration::from_millis(160)); } }
             }
+            "Media.playerEventsAdded" | "Media.playerPropertiesChanged" if known.is_some() => { let Some(g) = self.pages.get_mut(&id) else { return }; let went = g.sound.event(&line, &what, &p) == Some(true); if went && g.mute { self.hidden(&id, &line); } self.heard(&id); }
+            "Page.frameNavigated" if p["frame"]["parentId"].is_null() && !main && known.is_some() => { if let Some(g) = self.pages.get_mut(&id) { g.sound.gone(&line); } self.heard(&id); }
             "Page.frameNavigated" if p["frame"]["parentId"].is_null() && main => {
+                if let Some(g) = self.pages.get_mut(&id) { g.sound = Default::default(); g.hushed.clear(); } self.heard(&id);
                 let f = &p["frame"]; let url = format!("{}{}", st(f, "url"), st(f, "urlFragment")); let Some(g) = self.pages.get_mut(&id) else { return }; (g.pick, g.drag, g.exact) = (None, None, None); let first = !crate::web::is_blank(&url) && !std::mem::replace(&mut g.here, true); let tools = g.of.is_some(); if first { self.focus(&id); } if tools { return; }
                 if let Some(u) = f["unreachableUrl"].as_str().map(str::to_owned) { let i = id.clone(); self.ask(&line, "Runtime.evaluate", json!({ "expression": "globalThis.loadTimeDataRaw?.errorCode || ''" }), move |d, v| { let t = st(&v["result"]["result"], "value").to_owned(); d.say(&i, json!({ "is": "failed", "url": u, "text": if t.is_empty() { "ERR_FAILED".into() } else { t } })); }); }
                 else { let g = self.pages.get_mut(&id).unwrap(); let (old, now) = (crate::web::host(&g.url), crate::web::host(&url)); g.url = url.clone(); if old != now { let z = now.and_then(|h| self.zooms.get(&h).copied()).unwrap_or(1.0); if g.zoom != z { g.zoom = z; self.zoomed(&id); } } self.say(&id, json!({ "is": "went", "url": url })); } self.state(&id);
@@ -485,12 +517,12 @@ impl Driver {
                 });
             },
             "Input.dragIntercepted" => if let Some(g) = self.pages.get_mut(&id) { let (d, (x, y)) = (p["data"].clone(), g.at); g.drag = Some(d.clone()); self.go(&line, "Input.dispatchDragEvent", json!({ "type": "dragEnter", "x": x, "y": y, "data": d })); self.say(&id, json!({ "is": "cursor", "cursor": 42 })); },
-            "Runtime.executionContextDestroyed" => if let (Some(l), Some(n)) = (self.worlds.get_mut(&line), p["executionContextId"].as_i64()) { l.retain(|x| *x != n); }, "Runtime.executionContextsCleared" => { self.worlds.remove(&line); }
-            "Runtime.executionContextCreated" if !main && known.is_some() => if p["context"]["name"] == "terminalvibe" { if let Some(n) = p["context"]["id"].as_i64() { self.worlds.entry(line).or_default().push(n); } },
-            "Runtime.executionContextCreated" if main => { let c = &p["context"]; if let Some(n) = c["id"].as_i64().filter(|_| c["name"] == "terminalvibe") { self.worlds.entry(line.clone()).or_default().push(n); } if c["name"] == "terminalvibe" && mine(self, st(&c["auxData"], "frameId")) { if let Some(g) = self.pages.get_mut(&id) { g.world = c["id"].as_i64(); } } }
+            "Runtime.executionContextDestroyed" => if let (Some(l), Some(n)) = (self.worlds.get_mut(&line), p["executionContextId"].as_i64()) { l.retain(|x| *x != n); if let Some(g) = self.pages.get_mut(&id) { g.sound.left(&line, n); } self.heard(&id); }, "Runtime.executionContextsCleared" => { self.worlds.remove(&line); }
+            "Runtime.executionContextCreated" if !main && known.is_some() => if p["context"]["name"] == "terminalvibe" { if let Some(n) = p["context"]["id"].as_i64() { self.worlds.entry(line.clone()).or_default().push(n); self.hushed(&id, &line, n); } },
+            "Runtime.executionContextCreated" if main => { let c = &p["context"]; if let Some(n) = c["id"].as_i64().filter(|_| c["name"] == "terminalvibe") { self.worlds.entry(line.clone()).or_default().push(n); self.hushed(&id, &line, n); } if c["name"] == "terminalvibe" && mine(self, st(&c["auxData"], "frameId")) { if let Some(g) = self.pages.get_mut(&id) { g.world = c["id"].as_i64(); } } }
             "Runtime.bindingCalled" => self.told(&id, &line, &p, main),
             "Target.attachedToTarget" if known.is_some() => { let l = st(&p, "sessionId").to_owned(); let steered = self.pages.get(&id).is_some_and(|p| p.steered.is_some()); self.lines.insert(l.clone(), (id, Kind::Frame)); self.frames.insert(l.clone(), st(&p["targetInfo"], "targetId").into()); self.settle(&l); if steered { self.mark(&l, true); } }
-            "Target.detachedFromTarget" => { self.lines.remove(st(&p, "sessionId")); self.worlds.remove(st(&p, "sessionId")); self.frames.remove(st(&p, "sessionId")); }
+            "Target.detachedFromTarget" => { let l = st(&p, "sessionId"); if let Some((id, _)) = self.lines.remove(l) { if let Some(g) = self.pages.get_mut(&id) { g.sound.gone(l); } self.heard(&id); } self.worlds.remove(st(&p, "sessionId")); self.frames.remove(st(&p, "sessionId")); }
             "Target.targetCreated" => {
                 let t = &p["targetInfo"]; if t["type"] != "page" || self.pages.values().any(|g| g.frame == st(t, "targetId")) { return; } let (from, url) = match (&self.opened, t["openerId"].as_str()) { (o, Some(f)) => { let Some(i) = self.pages.iter().find(|g| g.1.frame == f).map(|g| g.0.clone()) else { return }; let u = o.as_ref().filter(|o| o.0 == i).map_or(st(t, "url").to_owned(), |o| o.1.clone()); (i, u) } (Some(o), None) if o.2.elapsed() < Duration::from_secs(2) && !crate::web::is_blank(st(t, "url")) => (o.0.clone(), o.1.clone()), _ => return };
                 self.opened = None; let g = &self.pages[&from]; let n = Page { popup: true, shown: true, direct: self.own, url: url.clone(), from: Some(g.url.clone()), zoom: 1.0, w: g.w, h: g.h, k: g.k, ..Default::default() }; let behind = g.behind; let new = format!("popup-{:x}-{}", crate::chat::now(), self.n); self.pages.insert(new.clone(), n); self.say(&from, json!({ "is": "tab", "new": new, "url": url, "behind": behind, "own": self.own })); let t = st(t, "targetId").to_owned(); self.join(&new, &t, None);
@@ -524,6 +556,7 @@ impl Driver {
             "cursor" if g.drag.is_none() => { let c = cursor(st(&v, "name")); self.say(id, json!({ "is": "cursor", "cursor": c })); } "tip" | "wheelzoom" | "wheels" => self.say(id, v),
             "menu" => { v["x"] = json!((g.at.0 * r) as i64); v["y"] = json!((g.at.1 * r) as i64); v["words"] = json!([]); self.say(id, v); }
             "pick" => { let o = if v["inner"] == true { g.at } else { (0.0, 0.0) }; for (k, o) in [("x", o.0), ("y", o.1)] { v[k] = json!(((v[k].as_f64().unwrap_or(0.0) * full + o) * r) as i64); } g.pick = p["executionContextId"].as_i64().map(|c| (line.to_owned(), c)); self.say(id, v); }
+            "quiet" => { if let (Some(c), Some(n)) = (p["executionContextId"].as_i64(), v["n"].as_i64()) { g.sound.silent(line, c, n, v["live"].as_i64().unwrap_or(0)); } self.heard(id); }
             // Only what the user did a moment ago may fill the clipboard.
             "copied" if g.touched.is_some_and(|t| t.elapsed() < Duration::from_secs(5)) => self.say(id, json!({ "is": "taken", "text": v["text"] })),
             "icon" if main => { let (u, i) = (st(&v, "url").to_owned(), id.to_owned()); if !u.is_empty() { self.load(id, &u, move |d, b| if let Some(p) = b.and_then(|b| crate::pics::decode(&b)) { let p: Pic = if p.w > 64 || p.h > 64 { p.sized(64, 64, true) } else { p }; d.say(&i, json!({ "is": "icon", "w": p.w, "h": p.h, "px": p.px.iter().map(|b| format!("{b:02x}")).collect::<String>() })); }); } }

@@ -27,13 +27,18 @@ pub fn play(s: Sound) {
     std::thread::spawn(move || {
         let f = tv_core::util::config_dir().join("sounds").join(match s { Sound::Done => "end-response.wav", Sound::Question => "question.wav", Sound::Dictate => "dictation-ready.wav" }); let b = wav(s);
         if f.metadata().map_or(true, |m| m.len() != b.len() as u64) { let _ = std::fs::create_dir_all(f.parent().unwrap()); if std::fs::write(&f, b).is_err() { return; } }
-        for p in ["pw-play", "paplay", "aplay"] { let mut c = std::process::Command::new(p); if p == "aplay" { c.arg("-q"); } if c.arg(&f).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status().is_ok_and(|s| s.success()) { return; } }
+        for p in if cfg!(target_os = "macos") { &["afplay"][..] } else { &["pw-play", "paplay", "aplay"] } { let mut c = std::process::Command::new(p); if *p == "aplay" { c.arg("-q"); } if c.arg(&f).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status().is_ok_and(|s| s.success()) { return; } }
     });
 }
 fn length(s: u64) -> String { match s { 0 => String::new(), s if s < 60 => format!(" in {s}s"), s if s < 3600 => format!(" in {}m {}s", s / 60, s % 60), s => format!(" in {}h {}m", s / 3600, s % 3600 / 60) } }
 
 /// The desktop's message. A click on it leads to the tab. Where there is none, it is said in the window.
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+fn show(tab: String, title: String, body: String) {
+    // Through the system's script runner, which can't say that it was clicked: the tab's own mark shows where it was.
+    std::thread::spawn(move || { let ok = std::process::Command::new("/usr/bin/osascript").args(["-e", "on run a", "-e", "display notification (item 2 of a) with title (item 1 of a)", "-e", "end run", "--", &title, &body]).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status().is_ok_and(|s| s.success()); if !ok { tell(Ev::Said(tab, title, body)); } });
+}
+#[cfg(target_os = "linux")]
 fn show(tab: String, title: String, body: String) {
     std::thread::spawn(move || {
         let safe = body.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");

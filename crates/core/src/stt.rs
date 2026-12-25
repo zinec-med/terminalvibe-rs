@@ -165,6 +165,7 @@ pub fn unpacked(name: &str) -> Res<(PathBuf, String)> {
 const ENGINE: Option<(&str, &str)> =
     if cfg!(all(windows, target_arch = "x86_64")) { Some(("c0/4c/deb0861f7da9696f8a255f1731bb73e9412cca29c4b3888a3fcb2a930a59/vosk-0.3.45-py3-none-win_amd64.whl", "6994ddc68556c7e5730c3b6f6bad13320e3519b13ce3ed2aa25a86724e7c10ac")) }
     else if cfg!(all(target_os = "linux", target_arch = "x86_64")) { Some(("fc/ca/83398cfcd557360a3d7b2d732aee1c5f6999f68618d1645f38d53e14c9ff/vosk-0.3.45-py3-none-manylinux_2_12_x86_64.manylinux2010_x86_64.whl", "25e025093c4399d7278f543568ed8cc5460ac3a4bf48c23673ace1e25d26619f")) }
+    else if cfg!(target_os = "macos") { Some(("44/19/5e8299237bc2005c3d155d3b48adba6fd6484465ad5c970302fc1d37947d/vosk-0.3.44-py3-none-macosx_10_6_universal2.whl", "029d0b3d6a5cff874c575b8a5814a4cccfb37608cff52e846c02a8c67a882801")) }
     else if cfg!(all(target_os = "linux", target_arch = "aarch64")) { Some(("a4/23/3130a69fa0bf4f5566a52e415c18cd854bf561547bb6505666a6eb1bb625/vosk-0.3.45-py3-none-manylinux2014_aarch64.whl", "54efb47dd890e544e9e20f0316413acec7f8680d04ec095c6140ab4e70262704")) }
     else { None };
 /// The speech engine, fetched the first time.
@@ -172,7 +173,7 @@ pub fn engine() -> Res<PathBuf> {
     static ONE: Mutex<()> = Mutex::new(());
     let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
     let to = dir().join("engine-vosk-0.3.45");
-    let lib = to.join(if cfg!(windows) { "libvosk.dll" } else { "libvosk.so" });
+    let lib = to.join(if cfg!(windows) { "libvosk.dll" } else if cfg!(target_os = "macos") { "libvosk.dyld" } else { "libvosk.so" });
     if lib.is_file() { return Ok(lib); }
     let (at, sum) = ENGINE.ok_or("There is no speech engine for this kind of computer. Whisper works on every one.")?;
     let bad = |e: &str| format!("Could not get the speech engine: {e}");
@@ -180,7 +181,7 @@ pub fn engine() -> Res<PathBuf> {
     use sha2::{Digest, Sha256};
     if Sha256::digest(&p.body).iter().map(|b| format!("{b:02x}")).collect::<String>() != sum { return Err(bad("the file that came is not the right one.")); }
     std::fs::create_dir_all(dir()).map_err(|e| bad(&e.to_string()))?;
-    unpack(&p.body, &to, |n| n.strip_prefix("vosk/").filter(|n| n.ends_with(".dll") || n.ends_with(".so")).map(Into::into)).map_err(|e| bad(&e))?;
+    unpack(&p.body, &to, |n| n.strip_prefix("vosk/").filter(|n| n.ends_with(".dll") || n.ends_with(".so") || n.ends_with(".dyld")).map(Into::into)).map_err(|e| bad(&e))?;
     if lib.is_file() { Ok(lib) } else { Err(bad("it isn't in what was downloaded.")) }
 }
 

@@ -24,7 +24,9 @@ fn is_interpreter(s: &str) -> bool {
 #[cfg(unix)]
 pub struct Stat { pub comm: String, pub pgrp: i32, pub tpgid: i32, pub flags: u64 }
 
-#[cfg(unix)]
+#[cfg(target_os = "macos")]
+pub fn stat(pid: i32) -> Option<Stat> { let p = crate::sys::process(pid)?; Some(Stat { comm: p.name, pgrp: p.pgrp, tpgid: p.tpgid, flags: if p.execed { 0 } else { PF_FORKNOEXEC } }) }
+#[cfg(target_os = "linux")]
 /// /proc/<pid>/stat is "pid (comm) state ppid …"; comm may hold parentheses, so it spans the first '(' to the LAST ')'.
 pub fn stat(pid: i32) -> Option<Stat> {
     let b = std::fs::read(format!("/proc/{pid}/stat")).ok()?;
@@ -35,7 +37,9 @@ pub fn stat(pid: i32) -> Option<Stat> {
 }
 #[cfg(windows)]
 pub use crate::sys::args as argv;
-#[cfg(unix)]
+#[cfg(target_os = "macos")]
+pub fn argv(pid: i32) -> Vec<String> { let mut l = crate::sys::args_env(pid).0; l.retain(|a| !a.is_empty()); l }
+#[cfg(target_os = "linux")]
 pub fn argv(pid: i32) -> Vec<String> {
     let b = std::fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
     b.split(|c| *c == 0).filter(|a| !a.is_empty()).map(|a| String::from_utf8_lossy(a).into_owned()).collect()
@@ -61,6 +65,16 @@ fn display_name(pid: i32, comm: &str) -> String {
     }
     comm.into()
 }
+
+/// The same for a command line as it was typed.
+pub fn short_command(c: &str) -> String {
+    let (mut a, mut now, mut q, mut any) = (vec![], String::new(), None, false);
+    for x in c.trim().chars() { match q { Some(e) if e == x => q = None, None if x == '"' || x == '\'' => { q = Some(x); any = true; } None if x.is_whitespace() => if any { a.push(std::mem::take(&mut now)); any = false; }, _ => { now.push(x); any = true; } } } if any { a.push(now); }
+    let last = |s: &str| s.rsplit(['/', '\\']).next().unwrap_or(s).to_owned(); let Some(first) = a.first().map(|s| last(s)) else { return "Process".into() }; let base = if first.to_lowercase().ends_with(".exe") { first[..first.len() - 4].to_owned() } else { first };
+    if !is_interpreter(base.to_lowercase().trim_end_matches(|c: char| c.is_ascii_digit() || c == '.')) { return if base.is_empty() { "Process".into() } else { base }; }
+    for i in 1..a.len() { if a[i] == "-m" { if let Some(m) = a.get(i + 1) { return m.clone(); } } if a[i].starts_with('-') { continue; } let n = last(&a[i]); let n = strip_script_ext(&n); if !n.is_empty() { return n.into(); } } base
+}
+#[test] fn short_commands() { for (c, n) in [("node /srv/app/server.js --port 3000", "server"), ("python3.12 -m http.server 80", "http.server"), ("\"C:\\Program Files\\nodejs\\node.exe\" vite.mjs", "vite"), ("/usr/bin/redis-server *:6379", "redis-server"), ("node -e 'x'", "x"), ("", "Process")] { assert_eq!(short_command(c), n, "{c}"); } }
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Info { pub running: bool, pub name: Option<String> }
@@ -144,7 +158,7 @@ pub fn working_directory(pid: i32) -> Option<PathBuf> {
     let s = stat(pid);
     if s.as_ref().is_some_and(|s| s.flags & PF_FORKNOEXEC != 0) { return None; }
     let fg = s.map(|s| s.tpgid).filter(|t| *t > 1).unwrap_or(pid);
-    let dir = [fg, pid].into_iter().find_map(|p| std::fs::read_link(format!("/proc/{p}/cwd")).ok().filter(|d| d.is_absolute() && d.is_dir()))?;
+    let dir = [fg, pid].into_iter().find_map(|p| crate::sys::cwd(p).filter(|d| d.is_absolute() && d.is_dir()))?;
     memo.retain(|_, (at, _)| at.elapsed() < Duration::from_secs(1));
     memo.insert(pid, (Instant::now(), dir.clone()));
     Some(dir)

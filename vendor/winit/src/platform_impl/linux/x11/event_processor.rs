@@ -19,6 +19,7 @@ use x11rb::protocol::xproto::{self, ConnectionExt as _, ModMask};
 use x11rb::x11_utils::{ExtensionInformation, Serialize};
 use xkbcommon_dl::xkb_mod_mask_t;
 
+use crate::platform::drag;
 use crate::dpi::{PhysicalPosition, PhysicalSize};
 use crate::event::{
     DeviceEvent, ElementState, Event, Ime, InnerSizeWriter, MouseButton, MouseScrollDelta,
@@ -464,6 +465,7 @@ impl EventProcessor {
             let source_window = xev.data.get_long(0) as xproto::Window;
             let flags = xev.data.get_long(1);
             let version = flags >> 24;
+            self.dnd.reset();
             self.dnd.version = Some(version);
             let has_more_types = flags - (flags & (c_long::MAX - 1)) == 1;
             if !has_more_types {
@@ -505,8 +507,9 @@ impl EventProcessor {
             // Action is specified in versions 2 and up, though we don't need it anyway.
             // let action = xev.data.get_long(4);
 
+            let ours = drag::say(None);
             let accepted = if let Some(ref type_list) = self.dnd.type_list {
-                type_list.contains(&atoms[TextUriList])
+                type_list.contains(&atoms[TextUriList]) || ours && self.dnd.form().is_some()
             } else {
                 false
             };
@@ -522,7 +525,13 @@ impl EventProcessor {
             }
 
             self.dnd.source_window = Some(source_window);
-            if self.dnd.result.is_none() {
+            if ours {
+                self.dnd.place(wt.root, window, xev.data.get_long(2));
+                let time = xev.data.get_long(3) as xproto::Timestamp;
+                wt.xconn.set_timestamp(time);
+                self.dnd.ask(window, time);
+                self.dnd.tell();
+            } else if self.dnd.result.is_none() {
                 let time = if version >= 1 {
                     xev.data.get_long(3) as xproto::Timestamp
                 } else {
@@ -548,6 +557,18 @@ impl EventProcessor {
         }
 
         if xev.message_type == atoms[XdndDrop] as c_ulong {
+            if let (true, Some(source)) = (drag::say(None), self.dnd.source_window) {
+                // Dropped at once, before it was known what it is: it goes on in `selection_notify`.
+                self.dnd.dropped = true;
+                if self.dnd.dragged.is_some() {
+                    self.dnd.tell();
+                    let sent = unsafe { self.dnd.send_finished(window, source, DndState::Accepted) };
+                    sent.expect("Failed to send `XdndFinished` message.");
+                    self.dnd.reset();
+                }
+                return;
+            }
+
             let (source_window, state) = if let Some(source_window) = self.dnd.source_window {
                 if let Some(Ok(ref path_list)) = self.dnd.result {
                     for path in path_list {
@@ -578,6 +599,9 @@ impl EventProcessor {
 
         if xev.message_type == atoms[XdndLeave] as c_ulong {
             self.dnd.reset();
+            if drag::say(Some(drag::Dragged::Gone)) {
+                return;
+            }
             let event = Event::WindowEvent { window_id, event: WindowEvent::HoveredFileCancelled };
             callback(&self.target, event);
         }
@@ -601,6 +625,16 @@ impl EventProcessor {
         }
 
         // This is where we receive data from drag and drop
+        if drag::say(None) {
+            self.dnd.got(window);
+            self.dnd.tell();
+            if let (true, Some(source)) = (self.dnd.dropped, self.dnd.source_window) {
+                let sent = unsafe { self.dnd.send_finished(window, source, DndState::Accepted) };
+                sent.expect("Failed to send `XdndFinished` message.");
+                self.dnd.reset();
+            }
+            return;
+        }
         self.dnd.result = None;
         if let Ok(mut data) = unsafe { self.dnd.read_data(window) } {
             let parse_result = self.dnd.parse_data(&mut data);

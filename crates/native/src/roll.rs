@@ -20,7 +20,7 @@ impl App {
     /// Paint what was scrolled since the last time. None: that is not all there is, or it can't be done so.
     pub fn rolled(&mut self, px: &mut [u32], age: u8) -> Option<Vec<Rect>> {
         if !std::mem::take(&mut self.motion.roll) { if *CHECK && self.motion.flow.is_some_and(|t| t > std::time::Instant::now()) { eprintln!("[roll] not asked: all={} near={} top={} repaint={} again={} beams={} news={}", self.all, self.near, self.top, self.repaint, self.again, self.beams, self.news()); } return None; }
-        let over = self.sheet.is_some() || self.past.is_some(); let plain = self.settled() && age == 1 && self.menu.is_none() && self.dialog.is_none() && self.tip.is_none() && self.refer.is_none() && self.dropped_note.is_none() && !self.toasts.any() && !self.peek && (over || self.find.is_none()) && !self.motion.stirs();
+        let over = self.sheet.is_some() || self.past.is_some(); let plain = self.settled() && age == 1 && self.menu.is_none() && self.dialog.is_none() && self.tip.is_none() && self.refer.is_none() && self.dropped_note.is_none() && self.attach_on.is_none() && self.lift.is_none() && !self.toasts.any() && !self.peek && (over || self.find.is_none()) && !self.motion.stirs();
         let done = if plain && (!over || self.motion.behind.on && self.motion.behind.px.len() == px.len() && (self.sheet.is_none() || self.motion.behind.frost)) { self.roll_on(px) } else { None };
         // What was asked for is painted in the usual way.
         if done.is_none() { if over { self.top = true; } else { self.all = true; } } else if *CHECK && !px.is_empty() { self.compare(px, done.as_ref().unwrap()); }

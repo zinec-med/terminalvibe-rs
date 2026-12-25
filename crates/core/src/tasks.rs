@@ -14,11 +14,13 @@ pub type Table = HashMap<i32, Proc>;
 pub struct Listener { pub address: String, pub port: u16, pub pid: Option<i32>, pub process: Option<String>, pub url: String }
 impl Listener { fn json(&self) -> Value { json!({ "address": self.address, "port": self.port, "pid": self.pid, "process": self.process, "url": self.url }) } }
 
-#[cfg(unix)]
+#[cfg(target_os = "macos")]
+use crate::sys::{memory, pids, processor as sys_cpu};
+#[cfg(target_os = "linux")]
 fn pids() -> Vec<i32> { std::fs::read_dir("/proc").into_iter().flatten().flatten().filter_map(|e| e.file_name().to_str()?.parse().ok()).collect() }
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 fn page() -> u64 { unsafe { libc::sysconf(libc::_SC_PAGESIZE) as u64 } }
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 fn hz() -> f64 { unsafe { libc::sysconf(libc::_SC_CLK_TCK) as f64 } }
 
 /// "node vite.js" → vite.
@@ -49,7 +51,14 @@ fn made(p: &crate::sys::Process) -> Proc {
 fn read_proc(pid: i32) -> Option<Proc> { crate::sys::list().iter().find(|p| p.pid == pid).map(made) }
 #[cfg(windows)]
 pub fn table() -> Table { crate::sys::list().iter().map(|p| (p.pid, made(p))).collect() }
-#[cfg(unix)]
+#[cfg(target_os = "macos")]
+fn read_proc(pid: i32) -> Option<Proc> {
+    let p = crate::sys::process(pid)?; let (mem, cpu) = crate::sys::usage(pid); let mut args = procs::argv(pid); if args.is_empty() { args.push(format!("[{}]", p.name)); }
+    Some(Proc { pid, ppid: p.ppid, mem, cpu, start: p.start, exe: args[0].clone(), name: display_name(&args[0], &args), command: args.join(" ").trim().into(), pane: None })
+}
+#[cfg(target_os = "macos")]
+pub fn pane_env(pid: i32) -> Option<String> { crate::sys::args_env(pid).1.iter().find_map(|v| v.strip_prefix(b"TERMINALVIBE_PANE_ID=")).map(|v| String::from_utf8_lossy(v).into_owned()).filter(|p| !p.is_empty()) }
+#[cfg(target_os = "linux")]
 fn read_proc(pid: i32) -> Option<Proc> {
     let b = std::fs::read(format!("/proc/{pid}/stat")).ok()?;
     let s = String::from_utf8_lossy(&b);
@@ -60,7 +69,7 @@ fn read_proc(pid: i32) -> Option<Proc> {
     if args.is_empty() { args.push(format!("[{}]", &s[open + 1..close])); }
     Some(Proc { pid, ppid: n(1) as i32, mem: n(21) * page(), cpu: (n(11) + n(12)) as f64 / hz(), start: n(19), exe: args[0].clone(), name: display_name(&args[0], &args), command: args.join(" ").trim().into(), pane: None })
 }
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 pub fn pane_env(pid: i32) -> Option<String> {
     let b = std::fs::read(format!("/proc/{pid}/environ")).ok()?;
     b.split(|c| *c == 0).find_map(|v| v.strip_prefix(b"TERMINALVIBE_PANE_ID=")).map(|v| String::from_utf8_lossy(v).into_owned()).filter(|p| !p.is_empty())
@@ -69,14 +78,14 @@ pub fn pane_env(pid: i32) -> Option<String> {
 pub fn table() -> Table { pids().into_iter().filter_map(|p| { let mut x = read_proc(p)?; x.pane = pane_env(p); Some((p, x)) }).collect() }
 
 // ── Listening TCP sockets ──
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 fn hex_addr(s: &str) -> Option<String> {
     let bytes: Vec<u8> = (0..s.len() / 8).map(|i| u32::from_str_radix(&s[i * 8..i * 8 + 8], 16)).collect::<Result<Vec<_>, _>>().ok()?.into_iter().flat_map(u32::to_ne_bytes).collect();
     Some(match bytes.len() { 4 => std::net::Ipv4Addr::from(<[u8; 4]>::try_from(bytes).ok()?).to_string(), 16 => {
         let a = std::net::Ipv6Addr::from(<[u8; 16]>::try_from(bytes).ok()?);
         a.to_ipv4_mapped().map_or(a.to_string(), |m| m.to_string()) } _ => return None })
 }
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 /// (inode, address, port) of each listening row of /proc/net/tcp{,6}.
 fn parse_tcp(text: &str) -> Vec<(u64, String, u16)> {
     text.lines().skip(1).filter_map(|l| {
@@ -91,7 +100,9 @@ fn listeners_of(_: impl Iterator<Item = i32>) -> Vec<Listener> {
     let all = crate::sys::recent();
     normalize(crate::sys::listeners().into_iter().map(|(a, port, pid)| (a, port, Some(pid).filter(|p| *p > 4), all.iter().find(|p| p.pid == pid).map(|p| p.name.clone()))).collect())
 }
-#[cfg(unix)]
+#[cfg(target_os = "macos")]
+fn listeners_of(_: impl Iterator<Item = i32>) -> Vec<Listener> { normalize(crate::sys::listening().into_iter().map(|(a, port, pid)| (a, port, Some(pid).filter(|p| *p > 0), procs::stat(pid).map(|s| s.comm))).collect()) }
+#[cfg(target_os = "linux")]
 fn listeners_of(pids: impl Iterator<Item = i32>) -> Vec<Listener> {
     let rows: Vec<_> = ["tcp", "tcp6"].iter().flat_map(|f| parse_tcp(&std::fs::read_to_string(format!("/proc/net/{f}")).unwrap_or_default())).collect();
     let mut owner: HashMap<u64, i32> = HashMap::new();
@@ -134,7 +145,9 @@ pub fn servers() -> Value {
 }
 #[cfg(windows)]
 pub fn parent(pid: i32) -> Option<i32> { crate::sys::process(pid).map(|p| p.ppid).filter(|p| *p > 0) }
-#[cfg(unix)]
+#[cfg(target_os = "macos")]
+pub fn parent(pid: i32) -> Option<i32> { crate::sys::process(pid).map(|p| p.ppid).filter(|p| *p > 0) }
+#[cfg(target_os = "linux")]
 pub fn parent(pid: i32) -> Option<i32> {
     let b = std::fs::read(format!("/proc/{pid}/stat")).ok()?;
     let s = String::from_utf8_lossy(&b);
@@ -156,7 +169,9 @@ type Kids<'a> = HashMap<i32, Vec<&'a Proc>>;
 fn child_map(t: &Table) -> Kids<'_> { let mut k: Kids = HashMap::new(); let mut l: Vec<_> = t.values().collect(); l.sort_by_key(|p| p.pid); for p in l { k.entry(p.ppid).or_default().push(p); } k }
 /// p and everything it started, without entering another root's tree.
 /// What they use together. Programs of many processes share much of it: added up it would count that again for each.
-#[cfg(unix)]
+#[cfg(target_os = "macos")]
+fn together(l: &[&Proc]) -> u64 { l.iter().map(|p| p.mem).sum() }
+#[cfg(target_os = "linux")]
 fn together(l: &[&Proc]) -> u64 {
     if l.len() < 2 { return l.iter().map(|p| p.mem).sum(); }
     l.iter().map(|p| std::fs::read_to_string(format!("/proc/{}/smaps_rollup", p.pid)).ok().and_then(|t| t.lines().find_map(|l| l.strip_prefix("Pss:")?.split_whitespace().next()?.parse::<u64>().ok())).map_or(p.mem, |kb| kb * 1024)).sum()
@@ -223,14 +238,14 @@ static BEFORE: Mutex<Option<Before>> = Mutex::new(None);
 use crate::sys::processor as sys_cpu;
 #[cfg(windows)]
 fn memory() -> (u64, u64) { crate::sys::memory() }
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 /// All memory, and what is free.
 fn memory() -> (u64, u64) {
     let mem = std::fs::read_to_string("/proc/meminfo").unwrap_or_default();
     let kb = |k: &str| mem.lines().find_map(|l| l.strip_prefix(k)?.strip_prefix(':')?.split_whitespace().next()?.parse::<u64>().ok()).unwrap_or(0) * 1024;
     (kb("MemTotal"), kb("MemAvailable"))
 }
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 fn sys_cpu() -> (u64, u64) {
     let s = std::fs::read_to_string("/proc/stat").unwrap_or_default();
     let v: Vec<u64> = s.lines().next().unwrap_or("").split_whitespace().skip(1).filter_map(|x| x.parse().ok()).collect();

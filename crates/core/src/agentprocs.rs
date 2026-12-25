@@ -21,7 +21,24 @@ type All = HashMap<i32, Proc>;
 fn scan(pane: &str) -> Arc<All> {
     Arc::new(crate::sys::list().into_iter().map(|p| { let d = crate::sys::details(p.pid, p.start); (p.pid, Proc { pid: p.pid, ppid: p.ppid, comm: p.name, mine: d.pane.as_deref() == Some(pane), ticks: (p.cpu * 100.0) as u64, args: Arc::new(d.args.clone()), cwd: None, started: p.start as f64 / 1e4 - 11_644_473_600_000.0 }) }).collect())
 }
-#[cfg(unix)]
+#[cfg(target_os = "macos")]
+fn scan(pane: &str) -> Arc<All> {
+    type Memo = HashMap<i32, (u64, Option<String>, Arc<Vec<String>>)>;
+    static LAST: Mutex<Option<(String, Instant, Arc<All>)>> = Mutex::new(None); static MEMO: LazyLock<Mutex<Memo>> = LazyLock::new(Default::default); let mut last = LAST.lock().unwrap();
+    if let Some((_, _, a)) = last.as_ref().filter(|l| l.0 == pane && l.1.elapsed() < Duration::from_millis(750)) { return a.clone(); }
+    let (mut all, mut memo, mut old, me) = (All::new(), Memo::new(), MEMO.lock().unwrap(), unsafe { libc::getuid() });
+    for pid in crate::sys::pids() {
+        let Some(s) = crate::sys::process(pid) else { continue }; let mut p = Proc { pid, ppid: s.ppid, comm: s.name, ..Default::default() };
+        if s.uid == me && !s.ended {
+            let m = old.remove(&pid).filter(|m| m.0 == s.start).unwrap_or_else(|| (s.start, tasks::pane_env(pid), Arc::new(procs::argv(pid)))); p.args = m.2.clone();
+            if m.1.as_deref() == Some(pane) { p.mine = true; p.ticks = (crate::sys::usage(pid).1 * 100.0) as u64; if p.args.is_empty() { p.args = Arc::new(vec![p.comm.clone()]); } p.cwd = crate::sys::cwd(pid); p.started = s.start as f64 / 1000.0; }
+            memo.insert(pid, m);
+        }
+        all.insert(pid, p);
+    }
+    *old = memo; let all = Arc::new(all); *last = Some((pane.into(), Instant::now(), all.clone())); all
+}
+#[cfg(target_os = "linux")]
 fn scan(pane: &str) -> Arc<All> {
     type Memo = HashMap<i32, (String, Option<String>, Arc<Vec<String>>)>;
     static LAST: Mutex<Option<(String, Instant, Arc<All>)>> = Mutex::new(None);
@@ -178,14 +195,22 @@ pub fn elsewhere(pane: &str, sessions: &[String]) -> Value {
 use crate::sys::holder as writer;
 #[cfg(windows)]
 fn is_codex(pid: i32) -> Res<bool> { Ok(crate::sys::process(pid).is_some_and(|p| p.name.eq_ignore_ascii_case("codex"))) }
+#[cfg(target_os = "macos")]
+fn is_codex(pid: i32) -> Res<bool> { Ok(crate::sys::exe(pid).is_some_and(|e| base(&show(&e)) == "codex") && crate::sys::process(pid).is_some_and(|p| p.uid == unsafe { libc::getuid() })) }
 /// The user's own Codex, not another program that has the file open.
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 fn is_codex(pid: i32) -> Res<bool> {
     use crate::sys::fs::MetadataExt;
     let exe = std::fs::read_link(format!("/proc/{pid}/exe")).map_err(|e| e.to_string())?;
     Ok(base(show(&exe).trim_end_matches(" (deleted)")) == "codex" && std::fs::metadata(format!("/proc/{pid}")).is_ok_and(|m| m.uid() == unsafe { libc::getuid() }))
 }
-#[cfg(unix)]
+#[cfg(target_os = "macos")]
+fn writer(p: &std::path::Path) -> Option<i32> {
+    // Which programs have the file open, and that somebody holds the lock: asked for without taking it for long.
+    use std::os::fd::AsRawFd; let f = std::fs::File::open(p).ok()?; if unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 { return None; } drop(f);
+    let o = std::process::Command::new("/usr/sbin/lsof").args(["-Fp", "--"]).arg(p).output().ok()?; let l: Vec<i32> = String::from_utf8_lossy(&o.stdout).lines().filter_map(|l| l.strip_prefix('p')?.parse().ok()).collect(); l.iter().copied().find(|p| is_codex(*p) == Ok(true)).or(l.first().copied())
+}
+#[cfg(target_os = "linux")]
 /// Who holds the lock, by the kernel's list: the file can outlive its owner.
 fn writer(p: &std::path::Path) -> Option<i32> {
     use crate::sys::fs::MetadataExt;

@@ -36,7 +36,7 @@ fn slug(t: &str) -> String { t.to_lowercase().split(|c: char| !c.is_ascii_alphan
 
 #[derive(Clone, PartialEq, Debug)] enum Row { Own(String), Listed(String), Local }
 #[derive(Default)] pub struct Add { list: Option<Vec<Value>>, busy: bool, error: String, local: String, sel: Option<Row>, due: Option<Instant>, asked: String, top: i32, tall: i32, rows: Vec<Row>, moved: bool }
-#[derive(Default)] pub struct Prov { agents: Value, pub config: Value, at: Option<Instant>, busy: bool, pub known: bool, sel: String, usage: Value, usage_busy: bool, seen: HashSet<String>, error: String, args: usize, vars: Vec<bool>, due: Option<(Instant, bool)>, preparing: String, stage: &'static str, login: bool, pub add: Option<Add> }
+#[derive(Default)] pub struct Prov { agents: Value, pub config: Value, at: Option<Instant>, busy: bool, pub known: bool, sel: String, usage: Value, usage_busy: bool, seen: HashSet<String>, error: String, args: usize, pub vars: Vec<bool>, due: Option<(Instant, bool)>, preparing: String, stage: &'static str, login: bool, pub add: Option<Add> }
 impl Drop for Prov { fn drop(&mut self) { if self.due.take().is_some() { let _ = providers::save(&self.config); } } }
 
 impl Prov {
@@ -210,7 +210,7 @@ impl Settings {
         let full = cv.clip; let side = if w < z(560.0) { w / 2 } else { z(300.0) }; let v = Rect::new(r.x + 1, y, w - side - 1, foot - y); cv.clip = v.cut(&full); let mut at = y + z(6.0) - d.top; let head = |cv: &mut Canvas, at: &mut i32, l: &str, first: bool| { *at += z(if first { 2.0 } else { 8.0 }); cv.text(r.x + z(17.0), *at + z(12.4), l, REGULAR, 12.0 * k, t.dim); *at += z(20.0); };
         let mut section = 0; if matches!(rows[0], Row::Own(_)) { head(cv, &mut at, "TerminalVibe providers", true); section = 1; }
         for i in &rows {
-            if !matches!(i, Row::Own(_)) && section < 2 { head(cv, &mut at, "ACP Registry", section == 0); section = 2; }
+            if !matches!(i, Row::Own(_)) && section < 2 { head(cv, &mut at, "ACP Registry", section == 0); section = 2; if d.list.is_some() && !d.busy && !rows.iter().any(|r| matches!(r, Row::Listed(_))) { cv.text(r.x + z(17.0), at + z(20.4), "No agents match your search.", REGULAR, 12.0 * k, t.muted); at += z(34.0); } }
             let b = Rect::new(r.x + z(7.0), at, v.w - z(12.0), z(32.0)); at += z(34.0); let sel = d.sel.as_ref() == Some(i); if sel && std::mem::take(&mut d.moved) { let (up, down) = (v.y + z(6.0) - b.y, b.y + b.h + z(6.0) - v.y - v.h); if up > 0 { d.top = (d.top - up).max(0); a.again = true; } else if down > 0 { d.top += down; a.again = true; } } if b.y > v.y + v.h || b.y + b.h < v.y { continue; }
             let hot = self.hot(a, cv, p, b, Hot::Do("add-row", match i { Row::Own(i) | Row::Listed(i) => i.clone(), Row::Local => String::new() })); if sel || hot { cv.round(b, 10.0 * k, t.hover, 1.0, 4.0); } let (name, id, bin) = self.look_of(i);
             if *i == Row::Local { cv.icon(b.x as f32 + 18.0 * k, b.y as f32 + 16.0 * k, icon("terminal-window"), 16.0 * k, t.muted, false); } else { Self::picture_in(cv, a, p, &bin, None, b.x + z(10.0), b.y + z(8.0), z(16.0), 0.0, true); if matches!(i, Row::Listed(_)) { self.icon_of(a, &bin); } }

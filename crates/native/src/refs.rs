@@ -207,12 +207,16 @@ impl App {
         // Codex takes a quoted path for a picture when it is all that is pasted.
         for p in l { let p = p.to_string_lossy(); if codex && crate::md::is_image(&p) { self.pasted(id, &crate::app::quoted(&p, &shell, true)); } else { plain.push(crate::app::quoted(&p, &shell, false)); } }
         if !plain.is_empty() { self.pasted(id, &(plain.join(" ") + " ")); } self.focus(id);
-        self.dropped_note = Some((id.into(), if l.len() == 1 { "File added to draft".into() } else { format!("{} files added to draft", l.len()) }, Instant::now() + Duration::from_secs(4))); self.all = true;
+        let s = if l.len() == 1 { "File added to draft".into() } else { format!("{} files added to draft", l.len()) }; self.term_note(id, &s, crate::snapshot::Kind::Done, 4000);
     }
-    pub fn note_tick(&mut self, now: Instant) -> Option<Instant> { let u = self.dropped_note.as_ref()?.2; if u <= now { self.dropped_note = None; self.all = true; return None; } Some(u) }
-    pub fn note_paint(&self, cv: &mut Canvas) {
-        let Some((id, s, _)) = &self.dropped_note else { return }; let Some(p) = self.panes.iter().find(|p| p.tab.as_ref() == Some(id)) else { return }; let (t, k) = (&self.theme, self.scale); let z = |v: f32| (v * k).round() as i32;
-        let w = cv.width(s, MEDIUM, 13.0 * k) + z(28.0 + 26.0 + 2.0); let h = z(50.0); let r = Rect::new(p.area.x + p.area.w - w - z(12.0), p.area.y + z(12.0), w, h); let rad = 16.0 * k; cv.shadow(r, rad, 12.0 * k, z(4.0), 0.2); cv.round(r, rad, t.surface, 1.0, 4.0); cv.frame(r, rad, k, t.line); cv.icon((r.x + z(15.0)) as f32 + 8.0 * k, r.y as f32 + 25.0 * k, icon("check-circle"), 16.0 * k, t.palette[2], false); cv.text(r.x + z(41.0), r.y + z(29.6), s, MEDIUM, 13.0 * k, t.fg);
+    pub fn note_tick(&mut self, now: Instant) -> Option<Instant> { let u = self.dropped_note.as_ref()?.until; if u <= now { self.dropped_note = None; self.all = true; return None; } Some(u) }
+    pub fn note_paint(&mut self, cv: &mut Canvas) {
+        let Some(crate::snapshot::Note { id, text: s, kind, .. }) = &self.dropped_note else { return }; let Some(p) = self.panes.iter().find(|p| p.tab.as_ref() == Some(id)) else { return }; let (t, k) = (&self.theme, self.scale); let z = |v: f32| (v * k).round() as i32;
+        let most = z(356.0).min(p.area.w * 9 / 10); let part = tv_ui::wrap::wrap(cv.fonts, s, most - z(56.0), MEDIUM, 13.0 * k); let l: Vec<&str> = part.into_iter().map(|r| s[r].trim_end()).collect(); let w = l.iter().map(|l| cv.width(l, MEDIUM, 13.0 * k)).max().unwrap_or(0) + z(28.0 + 26.0 + 2.0); let h = z(30.0) + z(20.0) * l.len().max(1) as i32;
+        let r = Rect::new(p.area.x + p.area.w - w - z(12.0), p.area.y + z(12.0), w, h); let rad = 16.0 * k; cv.shadow(r, rad, 12.0 * k, z(4.0), 0.2); cv.round(r, rad, t.surface, 1.0, 4.0); cv.frame(r, rad, k, t.line);
+        for (i, l) in l.iter().enumerate() { cv.text(r.x + z(41.0), r.y + z(29.6) + z(20.0) * i as i32, l, MEDIUM, 13.0 * k, t.fg); }
+        let ic = Rect::new(r.x + z(15.0), r.y + z(17.0), z(16.0), z(16.0)); let (name, c) = match kind { crate::snapshot::Kind::Busy => { crate::shelf::spinner(cv, ic, t.muted, crate::shelf::turn()); let s = (ic, t.surface, t.muted); self.spins.push(s); return; } crate::snapshot::Kind::Done => ("check-circle", t.palette[2]), crate::snapshot::Kind::Bad => ("warning-circle", t.error) };
+        cv.icon(ic.x as f32 + 8.0 * k, r.y as f32 + 25.0 * k, icon(name), 16.0 * k, c, false);
     }
     /// A picture from the clipboard, kept in a file. Claude Code takes it from the clipboard itself when it gets its key for that; others get the path.
     pub fn pasted_pic(&mut self, id: &str, p: &str) {

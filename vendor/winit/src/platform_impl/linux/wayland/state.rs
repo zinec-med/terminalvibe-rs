@@ -12,6 +12,7 @@ use sctk::reexports::client::protocol::wl_surface::WlSurface;
 use sctk::reexports::client::{Connection, Proxy, QueueHandle};
 
 use sctk::compositor::{CompositorHandler, CompositorState};
+use sctk::data_device_manager::DataDeviceManagerState;
 use sctk::output::{OutputHandler, OutputState};
 use sctk::registry::{ProvidesRegistryState, RegistryState};
 use sctk::seat::pointer::ThemedPointer;
@@ -91,6 +92,9 @@ pub struct WinitState {
     /// event loop run.
     pub events_sink: EventSink,
 
+    /// What is dragged in from other programs.
+    pub data_devices: Option<DataDeviceManagerState>,
+
     /// Xdg activation.
     pub xdg_activation: Option<XdgActivationState>,
 
@@ -168,6 +172,7 @@ impl WinitState {
             custom_cursor_pool,
 
             xdg_shell: XdgShell::bind(globals, queue_handle).map_err(WaylandError::Bind)?,
+            data_devices: DataDeviceManagerState::bind(globals, queue_handle).ok(),
             xdg_activation: XdgActivationState::bind(globals, queue_handle).ok(),
 
             windows: Default::default(),

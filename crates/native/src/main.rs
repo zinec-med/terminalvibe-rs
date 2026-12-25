@@ -2,9 +2,9 @@
 //! The complete app (chats, web tabs, tasks, settings) is `terminalvibe-desktop`; both use the same saved workspaces.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 #[cfg(test)] mod speed;
-mod keep;
+mod keep; mod sound; mod snapshot;
 mod app; mod field; mod ask; mod back; mod chat; mod chatmore; mod chatmenu; mod viewer; mod annotate; mod chatview; mod schedule; mod skill; mod sources; mod login; mod cli; mod element; 
-mod dictate; mod hear; mod whisper; mod blocks; mod code; mod driver; mod hands; mod hl; mod remote; mod pointer; mod ask_page; mod secret; mod graph; mod refs; mod phone; mod qr; #[cfg(windows)] mod caption; #[cfg(windows)] mod droptarget; 
+mod dictate; mod hear; mod whisper; mod blocks; mod code; mod driver; mod hands; mod hl; mod remote; mod pointer; mod ask_page; mod secret; mod graph; mod refs; mod phone; mod qr; #[cfg(windows)] mod caption; #[cfg(windows)] mod droptarget; #[cfg(target_os = "linux")] #[path = "dropx.rs"] mod droptarget; 
 
 mod tty; mod veil; mod diffs; mod explorer; mod panel; mod edit; mod files; mod flow; mod groups; mod hints; mod keys; mod logos; mod md; mod mdin; mod menu; mod model; mod models; mod motion; mod roll; mod palette; mod pics; mod picker; mod profiles; mod sheet;
 mod page; mod shelf; mod pulls; mod foot; mod updates; mod agents; mod notices; mod settings; mod side; mod toasts; mod usage; mod tasks; mod trays; mod term; mod theme; mod thread; mod view; mod web; mod slot; mod embed;
@@ -22,7 +22,7 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy,
 use winit::window::{Window, WindowId};
 
 #[derive(Debug)]
-pub enum Ev { News, /** What runs in each terminal, or else the folder it is in. */ Programs(Vec<(String, Option<String>, Option<String>)>), Phone(String, serde_json::Value, phone::Back), Refer(u64, refs::Found), Exit(String, String), Pasted(String, String), #[cfg(windows)] Drag(droptarget::Drag), Freed, Attention, Quit, Finished(serde_json::Value), Go(String), Said(String, String, String), Web(serde_json::Value), WebOver(u32), /** One clicked in a page's own window. */ PageClick(u64), WebPic(String, i32, i32, Vec<u32>), WebCopy(pics::Pic), Look(String, i32, i32, Vec<u32>), Sheet(&'static str, serde_json::Value), File(ask::File, Result<Vec<std::path::PathBuf>, ()>), Chat(String, &'static str, serde_json::Value), ChatPic(String, String, Option<pics::Pic>), Site(String, Option<pics::Pic>), Agent(serde_json::Value), Hands(String, String, serde_json::Value), Pointer(serde_json::Value), Pilot(serde_json::Value), Secret(serde_json::Value), Dead(String) }
+pub enum Ev { News, /** A workspace went to the Claude in a terminal, or why it did not. */ Attached(String, Option<String>), /** What runs in each terminal, or else the folder it is in. */ Programs(Vec<(String, Option<String>, Option<String>)>), Phone(String, serde_json::Value, phone::Back), Refer(u64, refs::Found), Exit(String, String), Pasted(String, String), #[cfg(any(windows, target_os = "linux"))] Drag(droptarget::Drag), Freed, Attention, Quit, Finished(serde_json::Value), Go(String), Said(String, String, String), Web(serde_json::Value), WebOver(u32), /** One clicked in a page's own window. */ PageClick(u64), WebPic(String, i32, i32, Vec<u32>), WebCopy(pics::Pic), Look(String, i32, i32, Vec<u32>), Sheet(&'static str, serde_json::Value), File(ask::File, Result<Vec<std::path::PathBuf>, ()>), Chat(String, &'static str, serde_json::Value), ChatPic(String, String, Option<pics::Pic>), Site(String, Option<pics::Pic>), Agent(serde_json::Value), Hands(String, String, serde_json::Value), Pointer(serde_json::Value), Pilot(serde_json::Value), Secret(serde_json::Value), Dead(String) }
 pub static PROXY: OnceLock<EventLoopProxy<Ev>> = OnceLock::new();
 pub fn tell(e: Ev) { if let Some(p) = PROXY.get() { let _ = p.send_event(e); } }
 /// The app's shortcuts: name, keys, and what they do. The user's own come from the saved settings.
@@ -40,8 +40,8 @@ pub const SHORTCUTS: &[(&str, &str, &str)] = &[
 static WOKEN: AtomicBool = AtomicBool::new(false);
 pub fn news() { if !WOKEN.swap(true, SeqCst) { tell(Ev::News); } }
 /// Whether pages draw in windows of their own, as in any browser, and not through this one's. `TERMINALVIBE_DIRECT=0`: they don't.
-#[cfg(unix)] mod wayland;
-#[cfg(unix)] fn xkb() -> bool { [c"libxkbcommon-x11.so.0", c"libxkbcommon-x11.so"].iter().any(|l| !unsafe { libc::dlopen(l.as_ptr(), libc::RTLD_LAZY) }.is_null()) }
+#[cfg(target_os = "linux")] mod wayland;
+#[cfg(target_os = "linux")] fn xkb() -> bool { [c"libxkbcommon-x11.so.0", c"libxkbcommon-x11.so"].iter().any(|l| !unsafe { libc::dlopen(l.as_ptr(), libc::RTLD_LAZY) }.is_null()) }
 fn direct() -> bool { std::env::var("TERMINALVIBE_DIRECT").as_deref() != Ok("0") }
 struct Here;
 impl host::Host for Here {
@@ -55,7 +55,7 @@ impl host::Host for Here {
 const FRAME: Duration = Duration::from_millis(8);
 type Surface = softbuffer::Surface<OwnedDisplayHandle, Arc<Window>>;
 /// `beat`: the last paint waited for the screen, and the next one need not wait again.
-struct Main { beat: bool, aside: Vec<u32>, #[cfg(windows)] flip: Option<flip::Flip>, /** How often the graphics card gave up: after the third time it is left alone. */ #[cfg(windows)] gave_up: u8, app: App, surface: Option<Surface>, painted: Instant, given_back: bool }
+struct Main { beat: bool, aside: Vec<u32>, #[cfg(windows)] flip: Option<flip::Flip>, /** How often the graphics card gave up: after the third time it is left alone. */ #[cfg(windows)] gave_up: u8, app: App, surface: Option<Surface>, painted: Instant, given_back: bool, /** When the code that only starting needed can go. */ lean: Option<Instant> }
 /// `TERMINALVIBE_FRAMES=1`: how long each picture took goes to the errors: painting, handing over, waiting for the screen, and since the one before.
 pub static FRAMES: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var_os("TERMINALVIBE_FRAMES").is_some());
 /// One line of that. `TERMINALVIBE_FRAMES=FILE`: into a file, for a Windows app has nowhere to write.
@@ -128,15 +128,15 @@ impl Main {
 }
 impl ApplicationHandler<Ev> for Main {
     fn resumed(&mut self, el: &ActiveEventLoop) {
-        #[cfg(unix)] { self.app.wayland = winit::platform::wayland::ActiveEventLoopExtWayland::is_wayland(el); }
+        #[cfg(target_os = "linux")] { self.app.wayland = winit::platform::wayland::ActiveEventLoopExtWayland::is_wayland(el); }
         if self.app.window.is_some() { return; }
         let m = el.primary_monitor().or_else(|| el.available_monitors().next());
         let (k, area) = m.as_ref().map_or((1.0, None), |m| (m.scale_factor(), Some(m.size().to_logical::<f64>(m.scale_factor()))));
         let (w, h) = area.filter(|a| a.width > 0.0).map_or((1200.0, 684.0), |a| (a.width.min(1200.0), a.height.min(684.0)));
         let mut at = Window::default_attributes().with_title("TerminalVibe").with_decorations(false).with_inner_size(LogicalSize::new(w, h)).with_min_inner_size(LogicalSize::new(600.0, 400.0)).with_window_icon(icon());
         if let (Some(m), Some(a)) = (&m, area) { let p = m.position(); at = at.with_position(PhysicalPosition::new(p.x + ((a.width - w) / 2.0 * k) as i32, p.y + ((a.height - h) / 2.0 * k) as i32)); }
-        #[cfg(unix)] { use winit::platform::x11::WindowAttributesExtX11; at = WindowAttributesExtX11::with_name(at, "terminalvibe-native", "terminalvibe-native"); }
-        #[cfg(unix)] { use winit::platform::wayland::WindowAttributesExtWayland; at = WindowAttributesExtWayland::with_name(at, "terminalvibe-native", "terminalvibe-native"); }
+        #[cfg(target_os = "linux")] { use winit::platform::x11::WindowAttributesExtX11; at = WindowAttributesExtX11::with_name(at, "terminalvibe-native", "terminalvibe-native"); }
+        #[cfg(target_os = "linux")] { use winit::platform::wayland::WindowAttributesExtWayland; at = WindowAttributesExtWayland::with_name(at, "terminalvibe-native", "terminalvibe-native"); }
         #[cfg(windows)] { use winit::platform::windows::WindowAttributesExtWindows; at = at.with_drag_and_drop(false).with_undecorated_shadow(true).with_class_name("terminalvibe-native"); }
         let w = match el.create_window(at) { Ok(w) => Arc::new(w), Err(e) => { eprintln!("[window] {e}"); return el.exit(); } };
         w.set_ime_allowed(true);
@@ -149,9 +149,9 @@ impl ApplicationHandler<Ev> for Main {
         self.app.size = (s.width as i32, s.height as i32);
         if let Some(s) = w.current_monitor().or(m.clone()).map(|m| m.size()).filter(|s| s.width > 0 && s.height > 0) { driver::SCREEN.store((s.width as u64) << 32 | s.height as u64, std::sync::atomic::Ordering::Relaxed); }
         if let Some(r) = w.current_monitor().or(m).and_then(|m| m.refresh_rate_millihertz()).filter(|r| *r > 20_000) { self.app.motion.frame = Duration::from_micros((1_000_000_000 / r as u64).clamp(if cfg!(windows) { 4_000 } else { 6_900 }, 16_700)); }
-        #[cfg(windows)] caption::watch(&w); #[cfg(windows)] droptarget::watch(&w);
-        #[cfg(unix)] keep_still(&w);
-        self.app.web.host = { use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle}; match w.window_handle().map(|h| h.as_raw()) { #[cfg(windows)] Ok(RawWindowHandle::Win32(h)) => h.hwnd.get() as u64, #[cfg(unix)] Ok(RawWindowHandle::Xlib(h)) => h.window as u64, _ => 0 } };
+        #[cfg(windows)] caption::watch(&w); #[cfg(any(windows, target_os = "linux"))] droptarget::watch(&w);
+        #[cfg(target_os = "linux")] keep_still(&w);
+        self.app.web.host = { use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle}; match w.window_handle().map(|h| h.as_raw()) { #[cfg(windows)] Ok(RawWindowHandle::Win32(h)) => h.hwnd.get() as u64, #[cfg(target_os = "linux")] Ok(RawWindowHandle::Xlib(h)) => h.window as u64, _ => 0 } };
         if direct() { self.app.web.slots = slot::Slots::new(&w); }
         self.app.window = Some(w);
         self.app.measure(); self.app.layout();
@@ -162,7 +162,7 @@ impl ApplicationHandler<Ev> for Main {
         match e {
             Ev::News => { WOKEN.store(false, SeqCst); self.app.titles(); self.app.programs_soon(500); if self.app.refer_at.is_some() { self.app.refer_look(true); } }
             Ev::Exit(id, code) => self.app.exited(&id, &code),
-            #[cfg(windows)] Ev::Drag(d) => self.app.dragged_in(d),
+            #[cfg(any(windows, target_os = "linux"))] Ev::Drag(d) => self.app.dragged_in(d),
             Ev::Pasted(to, t) => self.app.pasted(&to, &t),
             Ev::Freed => { self.given_back = false; self.painted = Instant::now(); }
             Ev::Attention => if let Some(w) = self.app.window.as_ref().filter(|_| !self.app.focused) { w.request_user_attention(Some(winit::window::UserAttentionType::Informational)); },
@@ -175,6 +175,7 @@ impl ApplicationHandler<Ev> for Main {
             Ev::Programs(l) => self.app.programs_came(l),
             Ev::Site(o, p) => self.app.site_came(o, p),
             Ev::Chat(id, what, v) => self.app.chat_said(&id, what, v), Ev::ChatPic(id, src, p) => self.app.chat_pic(&id, &src, p),
+            Ev::Attached(id, bad) => self.app.attached(&id, bad),
             Ev::Finished(v) => self.app.finished(&v), Ev::Go(id) => self.app.go_to(&id), Ev::Said(id, t, more) => self.app.toast(toasts::Toast::new(toasts::Kind::Plain, t).more(&more).leads(id)),
             Ev::Quit => { over_soon(); self.app.save_now(); el.exit(); }
         }
@@ -195,10 +196,10 @@ impl ApplicationHandler<Ev> for Main {
             WindowEvent::Moved(_) => a.motion.moved = true,
             // A page with a window of its own takes the keyboard from this one: that is still the app.
             WindowEvent::Focused(false) if a.web.slots.typing().is_some() => {}
-            WindowEvent::Focused(on) => { if on { a.keys_back(); a.shown(); } a.focus_window(on); }
+            WindowEvent::Focused(on) => { if !on { self.lean = Some(Instant::now() + Duration::from_secs(10)); } let a = &mut self.app; if on { a.keys_back(); a.shown(); } a.focus_window(on); }
             #[cfg(windows)] WindowEvent::RedrawRequested if caption::TURN.swap(false, SeqCst) => {}
             WindowEvent::RedrawRequested => a.all = true,
-            WindowEvent::ModifiersChanged(m) => a.mods(m.state()), WindowEvent::ThemeChanged(_) => a.relight(),
+            WindowEvent::ModifiersChanged(m) => { let m = held(m.state(), a); a.mods(m) }, WindowEvent::ThemeChanged(_) => a.relight(),
             WindowEvent::KeyboardInput { event, is_synthetic: false, .. } => {
                 a.keyed |= event.state.is_pressed(); use winit::keyboard::{Key, NamedKey};
                 // The engine's own menu has no keyboard: any key puts it away, and Escape is for nothing else.
@@ -230,7 +231,7 @@ impl ApplicationHandler<Ev> for Main {
         if let Some(t) = self.app.programs_at { by(t); }
         let s = Stall::of("ticks"); if !self.app.hidden { if let Some(t) = self.app.toasts_pass(now) { by(t); } }
         if let Some(t) = self.app.chats_tick(now) { by(t); } if let Some(t) = self.app.phone_tick(now) { by(t); }
-        if !self.app.hidden { for t in [self.app.note_tick(now), self.app.shelf_tick(now), self.app.spins_tick(now), self.app.updates_tick(now)].into_iter().flatten() { by(t); } }
+        if !self.app.hidden { for t in [self.app.note_tick(now), self.app.web.tries_tick(now), self.app.shelf_tick(now), self.app.spins_tick(now), self.app.updates_tick(now)].into_iter().flatten() { by(t); } }
         if let Some(t) = self.app.hold_tick(now) { by(t); }
         if self.app.web.rests_at().is_some_and(|t| t <= now) { self.app.web.rest(); if self.app.web.without_card() { self.app.docks.clear(); self.app.all = true; self.app.layout(); } }
         if let Some(t) = self.app.web.rests_at() { by(t); } if let Some(t) = self.app.keys_tick(now) { by(t); }
@@ -249,12 +250,13 @@ impl ApplicationHandler<Ev> for Main {
         else if self.app.gather() { let t = Instant::now(); self.paint(); self.app.place_pages(); self.app.motion.fingers.drew = Some((t, Instant::now())); self.given_back = false; if self.app.due() || self.app.motion.busy(self.app.drag.is_some()) { by(if self.beat { now } else { now + self.app.motion.frame }); } }
         else if self.app.pending() { by(now + Duration::from_millis(20)); }
         // Memory a flood of output needed goes back once it is quiet.
-        if !self.given_back { let t = self.painted + Duration::from_secs(1); if t <= now { self.given_back = true; self.app.rest(); #[cfg(all(unix, target_env = "gnu"))] unsafe { libc::malloc_trim(0); } } else { by(t); } }
+        if !self.given_back { let t = self.painted + Duration::from_secs(1); if t <= now { self.given_back = true; self.lean = self.lean.or(Some(now + Duration::from_secs(20))); self.app.rest(); #[cfg(all(unix, target_env = "gnu"))] unsafe { libc::malloc_trim(0); } } else { by(t); } }
+        if let Some(t) = self.lean { if t > now { by(t); } else if self.given_back { self.lean = None; lighter(); } }
         el.set_control_flow(next.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
     }
 }
 /// X11 throws away what a window shows whenever its size changes, unless it is told to keep it.
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 fn keep_still(w: &Window) {
     use winit::raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle};
     #[repr(C)] struct Attributes { back: libc::c_ulong, paper: libc::c_ulong, border: libc::c_ulong, line: libc::c_ulong, gravity: libc::c_int, more: [libc::c_ulong; 12] }
@@ -267,7 +269,14 @@ fn keep_still(w: &Window) {
     }
 }
 /// Where the mouse is in the window, asked right now.
-#[cfg(unix)]
+#[cfg(target_os = "macos")]
+pub fn pointer_now(w: &Window) -> Option<(i32, i32)> {
+    #[repr(C)] struct P { x: f64, y: f64 }
+    #[link(name = "ApplicationServices", kind = "framework")] unsafe extern "C" { fn CGEventCreate(s: *const libc::c_void) -> *const libc::c_void; fn CGEventGetLocation(e: *const libc::c_void) -> P; fn CFRelease(e: *const libc::c_void); }
+    let p = unsafe { let e = CGEventCreate(std::ptr::null()); if e.is_null() { return None; } let p = CGEventGetLocation(e); CFRelease(e); p };
+    let (k, o) = (w.scale_factor(), w.inner_position().ok()?); Some(((p.x * k) as i32 - o.x, (p.y * k) as i32 - o.y))
+}
+#[cfg(target_os = "linux")]
 pub fn pointer_now(w: &Window) -> Option<(i32, i32)> {
     use winit::raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle}; use libc::{c_int, c_uint, c_ulong, c_void};
     let (RawDisplayHandle::Xlib(d), RawWindowHandle::Xlib(h)) = (w.display_handle().ok()?.as_raw(), w.window_handle().ok()?.as_raw()) else { return None }; let d = d.display?;
@@ -291,6 +300,22 @@ fn icon() -> Option<winit::window::Icon> {
     c.poly(&[p(35.0, 60.0), p(315.0, 200.0), p(35.0, 340.0), p(35.0, 260.0), p(155.0, 200.0), p(35.0, 140.0)], 0xffffff);
     for y in [60.0, 260.0] { c.poly(&[p(228.0, y), p(465.0, y), p(465.0, y + 80.0), p(228.0, y + 80.0)], 0xffffff); }
     winit::window::Icon::from_rgba(px.iter().flat_map(|p| [(p >> 16) as u8, (p >> 8) as u8, *p as u8, 255]).collect(), n as u32, n as u32).ok()
+}
+/// The program's own code and pictures leave this program's memory: the system still has them, and what is really in use comes back by itself.
+#[cfg(target_os = "linux")]
+fn lighter() {
+    let (Ok(me), Ok(maps)) = (std::env::current_exe(), std::fs::read_to_string("/proc/self/maps")) else { return }; let me = me.to_string_lossy();
+    for l in maps.lines().filter(|l| l.ends_with(&*me)) {
+        // Only what nothing was ever written to: the code, and the first part. (The rest holds addresses the start filled in.)
+        let f: Vec<&str> = l.split_whitespace().collect(); if !(f[1] == "r-xp" || f[1] == "r--p" && f[2].bytes().all(|c| c == b'0')) { continue; }
+        if let Some((a, b)) = f[0].split_once('-').and_then(|(a, b)| Some((usize::from_str_radix(a, 16).ok()?, usize::from_str_radix(b, 16).ok()?))) { unsafe { libc::madvise(a as *mut _, b - a, libc::MADV_DONTNEED); } }
+    }
+}
+#[cfg(not(target_os = "linux"))] fn lighter() {}
+/// On a Mac the Command key does what Ctrl does elsewhere. In a terminal Ctrl is the shell's: there Command goes with Shift, as copying and all of this app's own shortcuts do.
+fn held(m: winit::keyboard::ModifiersState, a: &mut App) -> winit::keyboard::ModifiersState {
+    use winit::keyboard::ModifiersState as M; if !cfg!(target_os = "macos") || !m.super_key() { return m; }
+    (m - M::SUPER) | M::CONTROL | if a.in_term() { M::SHIFT } else { M::empty() }
 }
 /// Asked to end from outside: as if the window was closed, without questions.
 #[cfg(unix)]
@@ -323,7 +348,7 @@ fn main() {
     let o = tv_core::cli::parse(&std::env::args().skip(1).collect::<Vec<_>>());
     if let Err(e) = tv_core::cli::prepare(&o) { eprintln!("[cli] {e}"); std::process::exit(1); }
     tv_core::providers::merge_shell_path();
-    #[cfg(unix)] {
+    #[cfg(target_os = "linux")] {
     // On X11 the keyboard needs a small library that not every system has; without it the window's code just stops.
     let set = |k: &str| std::env::var_os(k).is_some_and(|v| !v.is_empty());
     if !set("WAYLAND_DISPLAY") && !set("WAYLAND_SOCKET") && !xkb() {
@@ -333,7 +358,7 @@ fn main() {
     host::set(Here); tv_ui::clip::use_own(tv_ui::clip::Own { set: |t| app::set_clip(t, false), ask: || app::paste(String::new(), false) });
     tv_core::flow::set_window(1 << 20);
     let mut el = EventLoop::<Ev>::with_user_event();
-    #[cfg(unix)] if wayland::bridge() { use winit::platform::x11::EventLoopBuilderExtX11; el.with_x11(); }
+    #[cfg(target_os = "linux")] if wayland::bridge() { use winit::platform::x11::EventLoopBuilderExtX11; el.with_x11(); }
     let el = match el.build() { Ok(e) => e, Err(e) => { eprintln!("[window] {e}"); std::process::exit(1); } };
     let _ = PROXY.set(el.create_proxy());
     #[cfg(unix)] stop_when_told();
@@ -343,7 +368,7 @@ fn main() {
     std::thread::spawn(|| { std::thread::sleep(Duration::from_millis(1500)); tv_core::mobile::start(); });
     let mut app = App::new();
     app.know_agents(); app.layout(); // starts the shells while the window opens
-    let mut m = Main { beat: false, aside: vec![], #[cfg(windows)] flip: None, #[cfg(windows)] gave_up: 0, app, surface: None, painted: Instant::now() - FRAME, given_back: false };
+    let mut m = Main { beat: false, aside: vec![], #[cfg(windows)] flip: None, #[cfg(windows)] gave_up: 0, app, surface: None, painted: Instant::now() - FRAME, given_back: false, lean: Some(Instant::now() + Duration::from_secs(5)) };
     if let Err(e) = el.run_app(&mut m) { eprintln!("[window] {e}"); }
     m.surface = None; #[cfg(windows)] { m.flip = None; } m.app.window = None;
     // Nobody that it started stays: neither the web engine, nor agents at work, nor what runs in the terminals, nor sign-ins.

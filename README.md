@@ -4,12 +4,31 @@
 
 It reads and writes the same files (`~/.terminalvibe`), so both versions see the same workspaces, chats, profiles and settings.
 
-**Platforms: Linux x64 and Windows x64.** macOS is not ported. For Windows, see [below](#windows).
+**Platforms: Linux x64, Windows x64 and macOS 11 or newer** (Apple's and Intel's processors). See [Windows](#windows) and [macOS](#macos) for what differs there.
+
+## Get it
+
+The [releases](../../releases) have, for each version:
+
+| System | File | |
+| --- | --- | --- |
+| Windows | `…-windows-setup.exe` | the installer, for your user only: it asks for no administrator |
+| | `…-windows-x64.zip` | the same without installing: unpack, start `terminalvibe-native.exe` |
+| Linux | `….AppImage` | one file: make it executable and start it |
+| | `terminalvibe_…_amd64.deb` | for Debian and Ubuntu |
+| | `…-linux-x64.tar.gz` | a folder to unpack anywhere |
+| macOS | `…-mac.dmg` | drag TerminalVibe into Applications |
+
+The files called `light` are the program alone, without the browser engine: browser tabs then use a Chrome, Chromium, Edge, Brave or Vivaldi of the computer.
+
+Nothing is signed by a developer account. Windows says so before the first start: "More info", "Run anyway". On a Mac: System Settings, Privacy & Security, "Open Anyway".
+
+## Programs
 
 | Program | What it is |
 | --- | --- |
 | `terminalvibe-desktop` | the complete app |
-| `terminalvibe-native` | the native window: workspaces, tabs, splits, terminals and browser tabs. 10 MB of memory, on screen in 24 ms. See [below](#the-native-window) |
+| `terminalvibe-native` | the native window: workspaces, tabs, splits, terminals and browser tabs. @SHORT@ See [below](#the-native-window) |
 | `terminalvibe-web` | the web pages of the native window: it runs only while a page is open. A browser you have can [take its place](#your-own-browser) |
 | `terminalvibe` | the command line (`new`, `create`, `list`, `attach`, `close`); as `terminalvibe mcp-tools`, the tool server for chat agents |
 | `terminalvibe-server` | browser mode: open <http://localhost:6969> in any browser |
@@ -20,28 +39,46 @@ Rust 1.89 or newer, and on Debian/Ubuntu `build-essential cmake ninja-build libg
 
 ```bash
 cargo build --release -p tv-app -p tv-native -p tv-web -p tv-core --bins   # downloads CEF 152 the first time; or set CEF_PATH to a copy
-scripts/package.sh                                  # release/: a folder, a .tar.gz and a .deb
 ```
 
-For Windows, on the same Linux machine: `rustup target add x86_64-pc-windows-gnu`, `apt install mingw-w64 mingw-w64-tools zip unzip`, then `scripts/package-windows.sh`: a folder and a .zip in `release/`.
+The files of a release, in `release/`:
+
+```bash
+scripts/release/linux.sh      # AppImage, .deb, .tar.gz. Also needs squashfs-tools
+scripts/release/windows.sh    # installer and .zip, built on Linux: rustup target add x86_64-pc-windows-gnu; apt install mingw-w64 mingw-w64-tools nsis zip unzip
+scripts/release/mac.sh        # .dmg, on a Mac with Xcode's command line tools
+```
+
+GitHub does the same for each push to `main` (Actions, the run, Artifacts). A tag makes a release of them: `git tag v0.9.0 && git push origin v0.9.0`.
+
+`scripts/package.sh` and `scripts/package-windows.sh` pack all programs, the complete app too.
 
 ## Test
 
 ```bash
 cargo test -p tv-core --lib
 cargo test -p tv-native
+cargo test -p tv-ui --features bench
 scripts/test-against-original.sh ../TerminalVibe    # the original's own end-to-end tests, against the Rust programs
 scripts/bench/app.py ../TerminalVibe release/TerminalVibe-0.9.0-linux-x64 5   # APPS="native" for one of them
 ```
 
 ## Windows
 
-Built on Linux and tested under Wine, where the native window, the Command Prompt and browser tabs work. On a real Windows PC the native window took 19–23 MB, and about 184 MB with a page open (Task Manager). The complete app cannot be tested under Wine: Chromium's own windows stop there.
+Built on Linux and tested under Wine, where the installer, the native window, the Command Prompt and browser tabs work. On a real Windows PC the native window took 19–23 MB, and about 184 MB with a page open (Task Manager). The complete app cannot be tested under Wine: Chromium's own windows stop there.
 
 - **No Chromium sandbox.** On Windows it needs a start program from Google's own build that the available packages don't have. A page that breaks into Chromium is held back less than in the original. Use another browser for sites you don't trust.
 - The programs are not signed: Windows may warn before the first start.
 - Not ported: programs inside WSL in the task manager, and noticing that a command still runs in a WSL tab before it is closed.
-- Not tested: PowerShell, Git Bash and WSL tabs (Wine has none of them).
+- Not tested by its makers: PowerShell, Git Bash and WSL tabs (Wine has none of them).
+
+## macOS
+
+The native window only, without the browser engine: browser tabs use an installed Chrome, Chromium, Edge, Brave or Vivaldi, hidden. It is built, tested and started by GitHub's Macs; nobody has worked with it on a real one yet.
+
+- The Command key does what Ctrl does elsewhere. In a terminal, Ctrl stays the shell's, and Command stands for Ctrl+Shift: ⌘C and ⌘V copy and paste.
+- A click on a notification doesn't lead to its tab.
+- A page is always a picture that is copied into the window: no other program may draw into it, as it does on Linux and Windows.
 
 ## Layout
 
@@ -73,7 +110,7 @@ Chromium's sandbox is on, except for root or with `--no-sandbox`. The DevTools p
 | Memory after start | 324 MB | 351 MB | **10 MB** |
 | Memory after that `cat` | 411 MB | 404 MB | **28 MB** |
 
-About 150 ms of the `cat` is the system's own: no terminal can be faster than that. The native window still lacks a few features of the other two.
+About 150 ms of the `cat` is the system's own: no terminal can be faster than that.
 
 The same with browser tabs (`WEB=1`, median of 3, a page from the same computer, the original's own scroll behaviour in all three):
 
@@ -110,11 +147,17 @@ The work behind the window: opening an 11 MB chat 99 -> 25 ms, searching history
 
 <a id="your-own-browser"></a>**Your own browser instead.** Settings › General › Browser engine offers the browsers found on the computer (Chrome, Chromium, Brave, Edge, Vivaldi) and any other program based on Chromium; Firefox can't be used. The browser runs hidden, with a profile of its own in `~/.terminalvibe/browsers`, so its bookmarks, extensions and sign-ins aren't in the tabs. It is driven through a private pipe and opens no network port. If `terminalvibe-web` isn't next to `terminalvibe-native`, an installed browser is used by itself: the one file is then enough. Missing with it: spelling suggestions, the choosers of date and color fields, and developer tools in a window of their own.
 
-Pages are drawn by the processor, not the graphics card: that takes less memory, and the picture is needed in main memory anyway. WebGL pages (3D, some maps) don't work that way; `TERMINALVIBE_WEB_GPU=1 terminalvibe-native` turns the graphics card on. `TERMINALVIBE_WEB_LOG=1` shows what Chromium has to say.
+Chromium draws a page in a window of its own inside this one, as fast as it does anywhere, on Windows, on X11 and, through XWayland, on Wayland. An installed browser does the same: its window is taken in. Where that isn't possible, pages come as pictures. To find out about a problem:
+
+| Variable | What it does |
+| --- | --- |
+| `TERMINALVIBE_DIRECT=0` | pages as pictures, not in windows of their own |
+| `TERMINALVIBE_X11=0` / `1` | on Wayland: stay on it (pages as pictures) / use XWayland |
+| `TERMINALVIBE_WEB_GPU=0` / `1` | Chromium without / with the graphics card, whatever Settings › General says |
+| `TERMINALVIBE_GDI=1` | on Windows: the app's own window without the graphics card |
+| `TERMINALVIBE_WEB_LOG=1` | show what Chromium has to say |
 
 It also has agent chats (messages, tool steps, changes, questions, permissions, queue, schedule, attachments), the threads sidebar, pull requests and issues, usage, the task manager, settings, profiles, the command palette, snippets, tab groups, floating tabs and backgrounds. There is also the panel beside a chat (files, changes, a web page) with the terminal under it, dictation, "Ask the browser", agents that work with panes and pages, secrets, streamer mode, images in terminals, phone access, live blocks in replies, and agents that only run in a terminal.
-
-On Windows it has so far been tested only under Wine, not on a real computer by its author. The browser engine that comes with it runs there without Chromium's sandbox. Still open: some details of the settings' imports, SSH hosts and sign-ins have not been checked against the original.
 
 Don't keep both open for long on the same profile: each saves the workspaces as it knows them, so the last one to save wins.
 
@@ -123,4 +166,11 @@ Don't keep both open for long on the same profile: each saves the workspaces as 
 - Pages without a background of their own are white in browser tabs, as in any browser; the original lets the app's dark colour through.
 - Chromium's own reports to Google are off, among them the question about every downloaded file (Safe Browsing). Electron doesn't have them, CEF does.
 - Web pages in browser tabs can't use the camera, microphone or location: the original allows it without asking.
-- Not tested: dictation with a real microphone, downloading a speech model, the folder dialog, spell-check suggestions, chats with Codex or OpenCode.
+- Its own right-click menu in pages is Chromium's with the built-in engine, the app's with an installed browser.
+- An agent's tab that isn't at work closes without a question, and a workspace always keeps one terminal or chat.
+- Dialogs have no blurred background, and the find bar is the app's own.
+- Not tested: dictation with a real microphone, spell-check suggestions, chats with the real Codex or OpenCode.
+
+## Others' work in here
+
+`vendor/winit` is winit 0.30.13 (Apache-2.0) with small changes marked `TerminalVibe:`: the keyboard while a page's window has it, and dragging files, links and text in from other programs on X11 and Wayland. The grammars for colouring code come from highlight.js 11 (BSD-3-Clause, `crates/native/assets/highlight.js.LICENSE`). The browser engine is Chromium through CEF (BSD-3-Clause, `LICENSE.chromium.txt` in the packages).

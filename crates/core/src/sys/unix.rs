@@ -35,3 +35,5 @@ pub fn addresses() -> Vec<std::net::Ipv4Addr> {
 pub fn hostname() -> String { let mut b = [0u8; 256]; unsafe { libc::gethostname(b.as_mut_ptr().cast(), 255); } String::from_utf8_lossy(b.split(|c| *c == 0).next().unwrap()).into() }
 pub fn set_mode(p: &std::path::Path, mode: u32) -> std::io::Result<()> { use std::os::unix::fs::PermissionsExt; std::fs::set_permissions(p, std::fs::Permissions::from_mode(mode)) }
 pub fn write_all_at(f: &std::fs::File, b: &[u8], at: u64) -> std::io::Result<()> { std::os::unix::fs::FileExt::write_all_at(f, b, at) }
+#[cfg(target_os = "linux")]
+pub fn cwd(pid: i32) -> Option<std::path::PathBuf> { std::fs::read_link(format!("/proc/{pid}/cwd")).ok() }

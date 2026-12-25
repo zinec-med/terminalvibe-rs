@@ -25,7 +25,7 @@ fn paint_(a: &mut App, px: &mut [u32], age: u8) -> (bool, Vec<Rect>) {
     let held = match (&a.drag, &a.hover) { (Some(crate::app::Drag::Rail(r, _)), _) => Some(*r), (None, Hit::Rail(x, y)) => Some((*x, *y)), _ => None }; let dark = !a.blink_on;
     let (w, h) = a.size;
     let whole = Rect::new(0, 0, w, h);
-    let over = a.menu.is_some() || a.dialog.is_some() || a.find.is_some() || a.past.is_some() || a.tip.is_some() || a.refer.is_some() || a.dropped_note.is_some() || a.toasts.any() || a.sheet.is_some() || a.peek;
+    let over = a.menu.is_some() || a.dialog.is_some() || a.find.is_some() || a.past.is_some() || a.tip.is_some() || a.refer.is_some() || a.dropped_note.is_some() || a.attach_on.is_some() || a.lift.as_ref().is_some_and(|l| l.1) || a.toasts.any() || a.sheet.is_some() || a.peek;
     let mut fonts = std::mem::replace(&mut a.fonts, crate::font::Fonts::none());
     // Only what is over the window changed: the window itself is as it was.
     let quick = a.motion.behind.on && !a.all && !a.near && age == 1 && !a.news() && a.motion.behind.px.len() == px.len(); let near = std::mem::take(&mut a.near); a.top = false;
@@ -79,6 +79,11 @@ fn sweep(cv: &mut Canvas, r: Rect, was: &[u32], c: Rgb) {
 }
 
 /// What a pane shows, or what is new of it.
+/// The speaker over a tab's icon, while its page makes sound or is muted.
+pub fn speaker(cv: &mut Canvas, t: &crate::theme::Theme, k: f32, b: Rect, mute: bool, hot: bool, ground: Rgb) {
+    if hot { cv.round(b, 6.0 * k, mix(ground, t.fg, 0.1), 1.0, 4.0); }
+    cv.icon(b.x as f32 + b.w as f32 / 2.0, b.y as f32 + b.h as f32 / 2.0, crate::icons::icon(if mute { "speaker-x" } else { "speaker-high" }), 14.0 * k, if !mute { t.accent } else if hot { t.fg } else { t.muted }, false);
+}
 pub fn pane(a: &mut App, cv: &mut Canvas, i: usize, all: bool, age: u8, act: &Option<String>, done: &mut Vec<Rect>) {
         let p = &a.panes[i];
         let (area, tab, tv) = (p.area, p.tab.clone(), p.tv.clone());
@@ -180,15 +185,17 @@ fn web(a: &mut App, cv: &mut Canvas, area: Rect, tab: &str, all: bool, age: u8, 
         if all { let mut l = vec![(r, Hit::Page(id.clone()))]; let mut f = std::mem::replace(cv.fonts, crate::font::Fonts::none()); l.extend(a.over_hits(&id, r, &mut f)); l.extend(a.pilot_hits(&id, r, &mut f)); *cv.fonts = f; a.hits.splice(0..0, l); }
         let (mid, sz) = ((r.x + r.w / 2, r.y + r.h / 2), 13.0 * k);
         let Some(p) = a.web.pages.get_mut(&id) else { if all { cv.fill(r, t.bg); } continue };
-        let here = p.pic.as_ref().filter(|_| p.failed.is_none());
-        let note = if let Some(f) = &p.failed { f.clone() } else if crate::web::is_blank(&p.url) && !id.ends_with("#tools") { "Enter a URL or search term above".into() } else { String::new() };
+        let here = p.pic.as_ref().filter(|_| !p.off());
+        let (direct, loading) = (p.direct, p.loading); let fault = p.failed.clone(); let note = if fault.is_some() { "!".into() } else if crate::web::is_blank(&p.url) && !id.ends_with("#tools") { "Enter a URL or search term above".into() } else { String::new() };
         let news = if all && cv.deck().is_some() { p.news.clone() } else { vec![] }; let mut parts: Vec<Rect> = if all { vec![r] } else { let l = if age == 2 { &p.last[..] } else { &[] }; p.news.iter().chain(l).map(|n| Rect { x: n.x + r.x, y: n.y + r.y, ..*n }.cut(&r)).filter(|n| n.w > 0 && n.h > 0).collect() };
         p.last = if all { vec![Rect::new(0, 0, r.w, r.h)] } else { std::mem::take(&mut p.news) }; p.news.clear();
         if !note.is_empty() {
             if parts.is_empty() { continue; }
             cv.fill(r, t.bg);
-            cv.icon(mid.0 as f32, (mid.1 - z(32.0)) as f32, if p.failed.is_some() { WARN } else { GLOBE }, 28.0 * k, t.dim, false);
-            let w = cv.width(&note, REGULAR, sz).min(r.w - z(24.0)); cv.fit(mid.0 - w / 2, mid.1 + z(5.0), w + z(2.0), &note, REGULAR, sz, t.muted);
+            if let Some(f) = fault { broken(a, cv, &id, r, &f); } else {
+                cv.icon(mid.0 as f32, (mid.1 - z(32.0)) as f32, GLOBE, 28.0 * k, t.dim, false);
+                let w = cv.width(&note, REGULAR, sz).min(r.w - z(24.0)); cv.fit(mid.0 - w / 2, mid.1 + z(5.0), w + z(2.0), &note, REGULAR, sz, t.muted);
+            }
             parts = vec![r];
         } else if let Some(c) = here {
             // A page that is still being drawn at its new size leaves a part free.
@@ -196,8 +203,8 @@ fn web(a: &mut App, cv: &mut Canvas, area: Rect, tab: &str, all: bool, age: u8, 
             for n in &parts { c.page(cv, &id, r.x, r.y, *n, all, &news); }
         } else { for n in &parts { cv.fill(*n, t.bg); } }
         // From here on it is what lies over the page.
-        if p.direct && !parts.is_empty() { cv.cover(&id, r); }
-        if p.loading && !id.ends_with("#tools") && !parts.is_empty() {
+        if direct && !parts.is_empty() { cv.cover(&id, r); }
+        if loading && !id.ends_with("#tools") && !parts.is_empty() {
             let at = (tv_core::util::now_ms() % 1600) as f32 / 1600.0;
             let (from, to) = ((at * 1.4 - 0.4).clamp(0.0, 1.0), (at * 1.4).clamp(0.0, 1.0));
             cv.fill(Rect::new(r.x + (from * r.w as f32) as i32, r.y, ((to - from) * r.w as f32) as i32, z(2.0)), t.accent);
@@ -206,6 +213,27 @@ fn web(a: &mut App, cv: &mut Canvas, area: Rect, tab: &str, all: bool, age: u8, 
         if (a.over.contains_key(&id) || a.asks_open(&id)) && a.web.page(&id).is_some_and(|p| !p.direct || p.pic.is_some()) { for n in &parts { if parts.len() > 1 { if let Some(c) = a.web.page(&id).and_then(|p| p.pic.as_ref().filter(|_| p.failed.is_none())) { c.paint(cv, r.x, r.y, *n); } } a.over_paint(cv, &id, r, *n); a.pilot_paint(cv, &id, r, *n); } }
         if !all { done.append(&mut parts); }
     }
+}
+/// What is there instead of a page: what went wrong, and what can be done.
+fn broken(a: &mut App, cv: &mut Canvas, id: &str, r: Rect, f: &crate::web::Fault) {
+    use crate::web::Fault; let (t, k) = (a.theme.clone(), a.scale); let z = |v: f32| (v * k).round() as i32; let side = a.extras.contains_key(id) || id.ends_with("#tools"); let was = cv.clip; cv.clip = r.cut(&was); let mid = r.x + r.w / 2;
+    let url = a.web.page(id).map(|p| p.url.clone()).unwrap_or_default(); let own = |u: &str| crate::web::host(u).unwrap_or_else(|| u.to_owned());
+    // Size, height and colour of each line; the address in the letters of code.
+    let (head, lines, again): (String, Vec<(String, f32, bool)>, &str) = match f {
+        Fault::Reach(u, _) if side => (format!("Can\u{2019}t reach {}", own(if u.is_empty() { &url } else { u })), vec![], "Try again"),
+        Fault::Reach(u, why) => { let off = ["CONNECT", "TIMED_OUT", "NOT_RESOLVED", "UNREACHABLE"].iter().any(|w| why.contains(w)); ("Can't reach this page".into(), vec![(if u.is_empty() { url.clone() } else { u.clone() }, 12.0, true), (if off { "Cannot connect to the site. It may be offline or unreachable." } else { "Failed to load page." }.into(), 12.0, false), (why.trim_start_matches("net::").to_owned(), 12.0, false)], "Try again") }
+        Fault::Crash => ("This page crashed".into(), if side { vec![] } else { vec![("The browser process for this tab stopped responding.".into(), 13.0, false)] }, if side { "Try again" } else { "Reload" }),
+        Fault::Engine(l) => ("The page can't be shown".into(), vec![(l.clone(), 13.0, false)], "Try again"),
+    };
+    let wide = (r.w - z(48.0)).min(z(420.0)).max(1); let rows: Vec<(String, f32, bool)> = lines.into_iter().flat_map(|(l, s, m)| if m { let n = ((wide as f32 / (0.6 * s * k)) as usize).max(4); let c: Vec<char> = l.chars().take(n * 4).collect(); c.chunks(n).map(|c| (c.iter().collect(), s, true)).collect::<Vec<_>>() } else { wrap(cv, &l, wide, s * k).into_iter().map(|l| (l.into_iter().map(|w| w.0).collect::<String>().trim_end().to_owned(), s, false)).collect() }).collect();
+    let (ic, hs, gap) = if side { (20.0, 13.0, 12.0) } else { (32.0, 15.0, 12.0) }; let tall = z(ic) + z(gap) + z(20.0) + rows.len() as i32 * z(20.0) + if rows.is_empty() { 0 } else { z(8.0) } + z(12.0) + z(32.0); let mut y = r.y + ((r.h - tall) / 2).max(z(12.0));
+    cv.icon(mid as f32, y as f32 + ic * k / 2.0, WARN, ic * k, if *f == Fault::Crash && !side { t.error } else { t.dim }, false); y += z(ic) + z(gap);
+    let (w, weight, c) = if side { (REGULAR, REGULAR, t.muted) } else { (SEMIBOLD, SEMIBOLD, t.fg) }; let hw = cv.width(&head, w, hs * k).min(wide); cv.fit(mid - hw / 2, y + z(14.6), hw + z(2.0), &head, weight, hs * k, c); y += z(20.0); if !rows.is_empty() { y += z(8.0); }
+    for (l, s, m) in rows { if m { let w = (l.chars().count() as f32 * 0.6 * s * k) as i32; mono(cv, mid - w / 2, y + z(14.2), w + z(8.0), &l, s * k, t.muted); } else { let w = cv.width(&l, REGULAR, s * k); cv.text(mid - w / 2, y + z(14.2), &l, REGULAR, s * k, if s > 12.0 { t.muted } else { t.dim }); } y += z(20.0); }
+    y += z(12.0); let look = tv_ui::Look::new(t.clone(), k); let away = matches!(f, Fault::Reach(..)) && !side; let mut l = vec![]; if away { l.push(("Open in browser", "arrow-square-out", crate::app::On::Away)); } l.push((again, "", crate::app::On::Retry));
+    let ws: Vec<i32> = l.iter().map(|b| look.button_width(cv, b.0, b.1)).collect(); let mut x = mid - (ws.iter().sum::<i32>() + z(8.0) * (l.len() as i32 - 1)) / 2;
+    for ((s, i, on), w) in l.into_iter().zip(ws) { let b = Rect::new(x, y, w, z(32.0)); let hit = Hit::Web(id.to_owned(), on); let tone = if on == crate::app::On::Retry && !side && *f != Fault::Crash { tv_ui::look::Tone::Primary } else { tv_ui::look::Tone::Plain }; look.button(cv, b, s, i, tone, tv_ui::State { hot: (a.hover == hit) as u8 as f32, ..Default::default() }); if !a.hits.iter().any(|h| h.1 == hit) { a.hits.push((b, hit)); } x += w + z(8.0); }
+    cv.clip = was;
 }
 pub fn cut_to(t: &str, n: usize) -> String { if t.chars().count() > n { t.chars().take(n.saturating_sub(1)).chain(['\u{2026}']).collect() } else { t.into() } }
 /// A line in the terminal's letters, cut off where the room ends.
@@ -318,7 +346,7 @@ fn chrome(a: &mut App, cv: &mut Canvas) {
             if tw == 0 { continue; }
             let r = Rect::new(a.motion.place(&tab.id, x), head.y, tw, head.h - one);
             let on = tab.id == g.active;
-            let hot = matches!(&hov, Hit::Tab(i) | Hit::TabClose(i) if *i == tab.id);
+            let hot = matches!(&hov, Hit::Tab(i) | Hit::TabClose(i) | Hit::Sound(i) if *i == tab.id);
             let colour = tab.str("color").and_then(crate::theme::hex);
             let lane = lane.map(|l| crate::groups::lane_colour(l, t.accent));
             let base = |on: bool| match lane { Some(l) => mix(if on { t.bg } else { hb }, l, if on { 0.16 } else { 0.14 }), None => if on { t.bg } else { t.hover } };
@@ -329,7 +357,9 @@ fn chrome(a: &mut App, cv: &mut Canvas) {
             let icon = if tab.str("type") == Some("browser") { GLOBE } else if !tab.plain() { CHAT } else { 0 };
             let mut tx = r.x + z(12.0);
             if tab.is("locked") { cv.icon(tx as f32 + 5.5 * k, r.y as f32 + 15.0 * k, crate::icons::icon("lock-simple"), 11.0 * k, soft(t.accent, hb), false); tx += z(21.0); }
-            if let Some(p) = a.web.page(&tab.id).and_then(|p| p.icon.clone()) { cv.logo(tx, r.y + z(9.0), z(13.0), &crate::logos::Logo::Picture(p), c); tx += z(20.0); }
+            let loud = a.sounds(&tab.id); let own = a.web.page(&tab.id).is_some(); let mut spot = tx + z(6.5);
+            if loud.is_some() && own { tx += z(20.0); }
+            else if let Some(p) = a.web.page(&tab.id).and_then(|p| p.icon.clone()) { cv.logo(tx, r.y + z(9.0), z(13.0), &crate::logos::Logo::Picture(p), c); tx += z(20.0); }
             else if let Some(l) = tab.raw.get("chat").map(|c| a.agents.pick(c).harness).and_then(|h| Some((a.agents.ink(&h, c), logos.get(a.agents.bin(&h), z(13.0))?))) {
                 let live = a.chats.get(&tab.id).and_then(|c| c.live.as_ref()); let v = &tab.raw["chat"]; let yes = |k: &str| v[k] == true; let (ty, y) = (tx, r.y + z(9.0)); if a.agent_runs(&tab.id) { cv.logo(tx, y, z(13.0), l.1, l.0); } else { cv.logo(tx, y, z(13.0), &l.1.grey(), t.dim); } tx += z(20.0);
                 // How its last answer went, at the logo's corner, until it was seen.
@@ -339,6 +369,11 @@ fn chrome(a: &mut App, cv: &mut Canvas) {
             else if let Some(l) = agent(&tab.id).and_then(|p| logos.get(p, z(13.0))) { let ink = a.agent_in(&tab.id).map_or(c, |h| a.agents.ink(h, c)); cv.logo(tx, r.y + z(9.0), z(13.0), l, ink); tx += z(20.0); }
             cv.fit(tx, r.y + z(19.0), r.x + r.w - tx - z(34.0), &crate::veil::tab(tab), if on { MEDIUM } else { REGULAR }, sz, c);
             hits.push((r.cut(&tabs), Hit::Tab(tab.id.clone())));
+            if let Some(mute) = loud {
+                // A chat's: over the end of its name, which fades away under it.
+                if !own { let room = r.x + r.w - tx - z(34.0); let end = tx + cv.width(&crate::veil::tab(tab), if on { MEDIUM } else { REGULAR }, sz).min(room); spot = end - z(10.0); let g = if on || hot || colour.is_some() { ground } else { hb }; let (y, h) = (r.y + z(6.0), z(18.0)); cv.fill(Rect::new(end - z(20.0), y, z(20.0) + 1, h), g); let n = z(12.0); for i in 0..n { cv.shade(Rect::new(end - z(20.0) - n + i, y, 1, h), g, (i as f32 + 0.5) / n as f32); } }
+                let b = Rect::new(spot - z(10.0), r.y + z(5.0), z(20.0), z(20.0)); let hit = Hit::Sound(tab.id.clone()); let h = is(&hit); speaker(cv, &t, k, b, mute, h, ground); hits.push((b.cut(&tabs), hit));
+            }
             {
                 let (c0, cr) = ((r.x + r.w - z(16.0), r.y + z(15.0)), z(20.0));
                 let b = Rect::new(c0.0 - cr / 2, c0.1 - cr / 2, cr, cr);
@@ -351,7 +386,7 @@ fn chrome(a: &mut App, cv: &mut Canvas) {
                     hits.push((b.cut(&tabs), hit));
                 }
             }
-            if tab.raw.get("chat").is_some() && a.chats.get_mut(&tab.id).and_then(|c| c.work()).is_some_and(|w| !w.wait) { let q = r.cut(&tabs); if on && a.set["animationsEnabled"] != false && q.w > 0 && !p.float && !a.panes.iter().any(|f| f.float && { let c = f.rect.cut(&q); c.w > 0 && c.h > 0 }) { let q = q.cut(&cv.whole()); let was: Vec<u32> = if let Some(d) = cv.deck() { d.keep(crate::deck::SWEEP, q); vec![] } else { (q.y..q.y + q.h).flat_map(|y| cv.px[(y * cv.w + q.x) as usize..][..q.w as usize].to_vec()).collect() }; sweep(cv, q, &was, t.accent); a.sweep = Some((q, was)); } else { let c = cv.clip; cv.clip = q; cv.shade(q, t.accent, 0.09); cv.clip = c; } }
+            if tab.raw.get("chat").is_some() && a.chats.get_mut(&tab.id).and_then(|c| c.work()).is_some_and(|w| !w.wait) { let q = r.cut(&tabs); if on && a.animates() && q.w > 0 && !p.float && !a.panes.iter().any(|f| f.float && { let c = f.rect.cut(&q); c.w > 0 && c.h > 0 }) { let q = q.cut(&cv.whole()); let was: Vec<u32> = if let Some(d) = cv.deck() { d.keep(crate::deck::SWEEP, q); vec![] } else { (q.y..q.y + q.h).flat_map(|y| cv.px[(y * cv.w + q.x) as usize..][..q.w as usize].to_vec()).collect() }; sweep(cv, q, &was, t.accent); a.sweep = Some((q, was)); } else { let c = cv.clip; cv.clip = q; cv.shade(q, t.accent, 0.09); cv.clip = c; } }
             x += tw;
         }
         spots.push((g.tabs.len(), flat)); a.motion.bars.insert(g.id.clone(), spots);
@@ -505,7 +540,7 @@ fn overlay(a: &mut App, cv: &mut Canvas, frosted: bool) {
         for g in &tip.agents { if let Some(l) = a.logos.get(&g.0, z(14.0)) { cv.logo(r.x + px, y + z(3.0), z(14.0), l, g.1); } else { cv.icon((r.x + px) as f32 + 7.0 * k, y as f32 + 10.0 * k, crate::icons::icon("robot"), 14.0 * k, g.1, false); } cv.text(r.x + px + z(22.0), y + z(14.6), &g.2, REGULAR, 12.0 * k, t.muted); let e = cv.width(&g.3, REGULAR, 12.0 * k); cv.text(r.x + r.w - px - e, y + z(14.6), &g.3, REGULAR, 12.0 * k, t.dim); y += z(21.0); }
         for p in &tip.programs { if let Some(l) = a.logos.get(p, z(14.0)) { cv.logo(r.x + px, y + z(3.0), z(14.0), l, t.muted); } else { cv.icon((r.x + px) as f32 + 7.0 * k, y as f32 + 10.0 * k, TERMINAL, 14.0 * k, t.dim, false); } cv.text(r.x + px + z(22.0), y + z(14.6), p, REGULAR, 12.0 * k, t.muted); y += z(21.0); }
     }
-    a.note_paint(cv); a.refer_paint(cv); if a.toasts.any() { crate::toasts::paint(a, cv); }
+    a.lift_paint(cv); a.attach_paint(cv); a.note_paint(cv); a.refer_paint(cv); if a.toasts.any() { crate::toasts::paint(a, cv); }
 }
 
 /// Something personal, made unreadable: soft bars instead of the words.

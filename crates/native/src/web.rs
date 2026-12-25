@@ -55,9 +55,11 @@ impl Picture {
     }
 }
 
+/// Why a page isn't there: it could not be reached (where, the engine's word for why), its own process ended, or there is no engine.
+#[derive(Clone, PartialEq, Debug)] pub enum Fault { Reach(String, String), Crash, Engine(String) }
 #[derive(Default)]
 pub struct Page {
-    pub bar: Field, pub url: String, pub title: String, pub loading: bool, pub back: bool, pub forward: bool, pub failed: Option<String>, pub pic: Option<Picture>, pub zoom: i32, pub level: f64, pub cursor: u32, pub found: Option<(i64, i64)>,
+    pub bar: Field, pub url: String, pub title: String, pub loading: bool, pub back: bool, pub forward: bool, pub failed: Option<Fault>, /** How often it was tried again by itself, and when it is next. */ pub tries: u8, pub again: Option<Instant>, pub pic: Option<Picture>, pub zoom: i32, pub level: f64, pub cursor: u32, pub found: Option<(i64, i64)>, /** Whether it makes sound, and whether the user muted it. */ pub sound: bool, pub mute: bool,
     /// Parts of the picture that changed since the last two times it was painted.
     pub news: Vec<Rect>, pub last: Vec<Rect>,
     /** What it does with the wheel is its own affair: it gets whole notches. */ pub takes: bool, pub picking: bool, pub tip: String, pub icon: Option<Vec<u8>>, live: bool, shown: bool, size: (i32, i32, u32), focus: bool, buttons: u32,
@@ -71,6 +73,8 @@ pub struct Page {
     fit: f64, hand: bool, sized: Option<Instant>,
 }
 impl Page {
+    /// What the engine has there isn't shown: it is its own word for a page that could not be loaded.
+    pub fn off(&self) -> bool { self.failed.is_some() || self.tries > 0 }
     pub fn told(&mut self, level: f64) { (self.level, self.zoom) = (level, percent(level)); }
     /// How wide it is shown, in points.
     fn wide(&self) -> f64 { self.size.0 as f64 / f32::from_bits(self.size.2).max(0.1) as f64 }
@@ -99,7 +103,16 @@ static PLAIN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new
 pub fn engine_gpu() -> bool { match std::env::var("TERMINALVIBE_WEB_GPU").as_deref() { Ok("0") => false, Ok(_) => true, _ => gpu() && !PLAIN.load(SeqCst) } }
 /// The engine that comes with this program, if it is there.
 pub fn built_in() -> Option<std::path::PathBuf> { static LAST: std::sync::Mutex<Option<(Instant, Option<std::path::PathBuf>)>> = std::sync::Mutex::new(None); let mut l = LAST.lock().unwrap(); if let Some((at, p)) = &*l { if at.elapsed() < Duration::from_secs(5) { return p.clone(); } } let new = beside(); *l = Some((Instant::now(), new.clone())); new }
-fn beside() -> Option<std::path::PathBuf> { std::env::current_exe().ok().and_then(|p| Some(p.parent()?.join(concat!("terminalvibe-web", env!("TV_EXE"))))).filter(|p| p.is_file()) }
+fn beside() -> Option<std::path::PathBuf> { std::env::current_exe().ok().and_then(|p| Some(p.parent()?.join(concat!("terminalvibe-web", env!("TV_EXE"))))).filter(|p| p.is_file() && (cfg!(target_os = "macos") || p.with_file_name(if cfg!(windows) { "libcef.dll" } else { "libcef.so" }).exists())) }
+/// Whether Chromium could lock its pages in: with its helper, or by the kernel's own means where the system lets every program have them (Ubuntu since 23.10 doesn't).
+fn cages(web: &std::path::Path) -> bool {
+    #[cfg(not(target_os = "linux"))] { let _ = web; true }
+    #[cfg(target_os = "linux")] {
+        use std::os::unix::fs::MetadataExt; let says = |f: &str| std::fs::read_to_string(format!("/proc/sys/{f}")).ok().and_then(|t| t.trim().parse::<i64>().ok());
+        (unsafe { libc::geteuid() } == 0) || std::env::args().any(|a| a == "--no-sandbox") || web.with_file_name("chrome-sandbox").metadata().is_ok_and(|m| m.uid() == 0 && m.mode() & 0o4001 == 0o4001)
+            || says("kernel/apparmor_restrict_unprivileged_userns").unwrap_or(0) == 0 && says("kernel/unprivileged_userns_clone").unwrap_or(1) != 0 && says("user/max_user_namespaces").unwrap_or(1) != 0
+    }
+}
 pub fn tools(tab: &str) -> String { format!("{tab}#tools") }
 /// Sites on the internet are laid out for at least this width, however narrow the pane.
 const DESKTOP: f64 = 1040.0;
@@ -151,7 +164,9 @@ impl Web {
     fn start(&mut self, k: f32) -> Result<(), String> {
         self.idle = None;
         if self.engine.is_some() { return Ok(()); }
-        let own = built_in(); let turn = crate::driver::TURN.fetch_add(1, SeqCst) + 1;
+        let mut own = built_in(); let turn = crate::driver::TURN.fetch_add(1, SeqCst) + 1;
+        // Not without its sandbox: a browser of this computer has the system's leave for one.
+        if own.as_ref().is_some_and(|w| !cages(w)) && self.browser.is_empty() { if crate::driver::browsers().is_empty() { return Err("This system doesn't let the built-in browser engine use its sandbox. Install Chrome, Chromium, Edge or Brave, or the .deb package of TerminalVibe, or start it with --no-sandbox".into()); } own = None; }
         let other = if !self.browser.is_empty() { Some(std::path::PathBuf::from(&self.browser)) } else if own.is_none() { Some(crate::driver::browsers().into_iter().next().ok_or("Web pages need terminalvibe-web and its files next to this program, or a browser like Chrome, Chromium, Edge or Brave on this computer")?.1) } else { None };
         self.alien = other.is_some();
         if let Some(exe) = other { let (child, line) = crate::driver::start(&exe, k, turn, self.takes_windows()).map_err(|e| format!("{} could not start: {e}", exe.display()))?; self.engine = Some(Engine { child, line }); return Ok(()); }
@@ -185,8 +200,8 @@ impl Web {
             if is_blank(&p.url) || p.failed.is_some() { return Ok(()); }
             (p.live, p.shown, p.size, p.focus, p.heard) = (true, true, size, false, false);
             let url = p.url.clone(); if id != crate::blocks::PAGE { if std::mem::replace(&mut p.was, true) { crate::hands::fresh(id, &url); } crate::hands::number_for(id, &url); }
-            if let Err(e) = self.start(k) { let p = self.pages.get_mut(id).unwrap(); (p.live, p.failed) = (false, Some(e.clone())); return Err(e); }
-            let win = self.slot(id, w, h); self.say(id, "open", json!({ "url": url, "w": w, "h": h, "k": k, "win": win }));
+            if let Err(e) = self.start(k) { let p = self.pages.get_mut(id).unwrap(); (p.live, p.failed) = (false, Some(Fault::Engine(e.clone()))); return Err(e); }
+            let win = self.slot(id, w, h); let mute = self.pages.get_mut(id).is_some_and(|p| { p.sound = false; p.mute }); self.say(id, "open", json!({ "url": url, "w": w, "h": h, "k": k, "win": win })); if mute { self.say(id, "mute", json!({ "on": true })); }
             return Ok(());
         }
         self.slots.size(id, (w, h));
@@ -235,13 +250,21 @@ impl Web {
     pub fn extent(&self, id: &str) -> (f32, f32, bool) { self.pages.get(id).map_or((0.0, 0.0, false), |p| { let k = f32::from_bits(p.size.2); if p.size.0 > 1 { (p.size.0 as f32 / k, p.size.1 as f32 / k, p.live) } else { (0.0, 0.0, p.live) } }) }
     pub fn go(&mut self, id: &str, url: &str) {
         let Some(p) = self.pages.get_mut(id) else { return };
-        p.url = url.into(); p.bar = Field { text: url.into(), ..Default::default() }; p.failed = None;
+        p.url = url.into(); p.bar = Field { text: url.into(), ..Default::default() }; (p.failed, p.tries, p.again) = (None, 0, None);
         if p.live { p.loading = true; self.say(id, "go", json!({ "url": url })); }
+    }
+    /// Pages that could not be loaded are tried again a few times: a server may be starting.
+    pub fn tries_tick(&mut self, now: Instant) -> Option<Instant> {
+        let due: Vec<(String, String)> = self.pages.iter_mut().filter(|p| p.1.again.is_some_and(|t| t <= now)).map(|(i, p)| { p.again = None; (i.clone(), p.url.clone()) }).collect(); for (id, url) in due { self.say(&id, "go", json!({ "url": url })); } self.pages.values().filter_map(|p| p.again).min()
     }
     pub fn close_tools(&mut self, tab: &str) { let id = tools(tab); if self.pages.remove(&id).is_some() { self.say(&id, "close", json!({})); } }
     pub fn close(&mut self, id: &str) {
         for id in [tools(id), id.to_owned()] { self.held.remove(&id); crate::hands::gone(&id); if self.pages.remove(&id).is_some_and(|p| p.live) { self.say(&id, "close", json!({})); } }
         if self.engine.is_some() && !self.pages.values().any(|p| p.live) { self.idle = Some(Instant::now() + Duration::from_secs(5)); }
+    }
+    /// Muted or not, for all of these: all are, once one still made sound.
+    pub fn hush(&mut self, l: &[String]) {
+        let on = l.iter().any(|id| self.pages.get(id).is_some_and(|p| !p.mute)); for id in l { if let Some(p) = self.pages.get_mut(id) { p.mute = on; if p.live { self.say(id, "mute", json!({ "on": on })); } } }
     }
     /// A page has arrived: with the graphics card there is a picture of it soon, or the card doesn't do.
     pub fn arrived(&mut self, id: &str) { if engine_gpu() && std::env::var_os("TERMINALVIBE_WEB_GPU").is_none() { if let Some(p) = self.pages.get_mut(id).filter(|p| p.live && p.shown && !p.direct && p.pic.is_none() && p.due.is_none()) { p.due = Some(Instant::now() + Duration::from_secs(4)); } } }
@@ -261,7 +284,7 @@ impl Web {
     pub fn over(&mut self, pid: u32) -> bool {
         if self.engine.as_ref().is_none_or(|e| e.child.id() != pid) { return false; }
         self.slots.over(); if let Some(mut e) = self.engine.take() { std::thread::spawn(move || e.child.wait()); } crate::hands::unanswered(None);
-        for p in self.pages.values_mut().filter(|p| p.live) { (p.live, p.pic, p.loading, p.picking) = (false, None, false, false); p.failed = Some(if self.alien { "The browser stopped. Is it one based on Chromium?" } else { "The browser engine stopped. Reload to start it again." }.into()); }
+        for p in self.pages.values_mut().filter(|p| p.live) { (p.live, p.pic, p.loading, p.picking) = (false, None, false, false); p.failed = Some(Fault::Engine(if self.alien { "The browser stopped. Is it one based on Chromium?" } else { "The browser engine stopped." }.into())); }
         true
     }
     pub fn focus(&mut self, on: Option<&str>) {
@@ -336,7 +359,8 @@ impl Web {
             (_, false) => e.text.as_ref().filter(|t| !t.chars().any(|c| c < ' ' || c == '\u{7f}')).map(|t| t.to_string()).unwrap_or_default(),
             _ => String::new(),
         };
-        #[cfg(unix)] let code = e.physical_key.to_scancode().map_or(0, |c| c + 8);
+        #[cfg(target_os = "macos")] let code = e.physical_key.to_scancode().unwrap_or(0);
+        #[cfg(target_os = "linux")] let code = e.physical_key.to_scancode().map_or(0, |c| c + 8);
         #[cfg(windows)] let code = e.physical_key.to_scancode().map_or(0, |c| (1 | (c & 0xff) << 16 | ((c > 0xff) as u32) << 24 | if up { 3 << 30 } else { 0 }) as i32); // as Windows' own messages say it
         let mut f = flags(m); if e.repeat { f |= 1 << 13; } if e.location == KeyLocation::Numpad { f |= 1 << 9; }
         self.say(id, "key", json!({ "vk": virtual_key(e), "code": code, "m": f, "text": text, "up": up, "key": match &e.logical_key { Key::Character(c) => c.to_string(), Key::Named(NamedKey::Space) => " ".into(), Key::Named(NamedKey::Super) => "Meta".into(), Key::Named(n) => format!("{n:?}"), Key::Dead(_) => "Dead".into(), _ => "Unidentified".into() }, "name": match e.physical_key { PhysicalKey::Code(KeyCode::SuperLeft) => "MetaLeft".into(), PhysicalKey::Code(KeyCode::SuperRight) => "MetaRight".into(), PhysicalKey::Code(c) => format!("{c:?}"), _ => String::new() } }));

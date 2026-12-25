@@ -75,6 +75,11 @@ fn line(j: Job, start: bool) {
     let mut l = LINE.lock().unwrap(); let j = match &*l { Some(t) => match t.send(j) { Ok(()) => return, Err(e) => e.0 }, None => j }; if !start { *l = None; return; }
     let (tx, rx) = channel(); let _ = tx.send(j); let me = tx.clone(); *l = Some(tx); let _ = std::thread::Builder::new().name("hands".into()).stack_size(4 << 20).spawn(move || run(rx, me));
 }
+/// Something the app itself wants to know of a page. The answer is what an agent would get.
+pub fn ask_own(pane: Value, params: Value) -> Receiver<Value> {
+    static N: AtomicU64 = AtomicU64::new(0); let id = format!("own:{}", N.fetch_add(1, SeqCst)); let (tx, rx) = channel(); OWN.lock().unwrap().push((id.clone(), tx)); ask(pane, json!({ "id": id, "method": "read", "params": params })); rx
+}
+static OWN: Mutex<Vec<(String, Sender<Value>)>> = Mutex::new(vec![]);
 /// Something for an agent to do in a page. `pane` tells how things are there now.
 pub fn ask(pane: Value, req: Value) { line(Job::Sync(pane), true); line(Job::Ask(req), true); }
 pub fn sync(pane: Value) { line(Job::Sync(pane), false); }
@@ -99,7 +104,7 @@ fn set_up(c: &Ctx, me: Sender<Job>, timers: std::rc::Rc<std::cell::RefCell<Binar
     g.set("__native", Function::new(c.clone(), move |id: u32, op: String, a: String| native(&me, id, &op, &a))?)?;
     g.set("__timer", Function::new(c.clone(), move |id: u32, ms: f64| timers.borrow_mut().push(Timer(std::cmp::Reverse(Instant::now() + Duration::from_micros((ms.min(1e9) * 1000.0) as u64)), std::cmp::Reverse(id))))?)?;
     g.set("__say", Function::new(c.clone(), |key: String, what: String, v: String| tell(Ev::Hands(key, what, serde_json::from_str(&v).unwrap_or_default())))?)?;
-    g.set("__answer", Function::new(c.clone(), |v: String| if let Ok(v) = serde_json::from_str::<Value>(&v) { BUSY.fetch_sub(1, SeqCst); tv_core::control::result(&v); })?)?;
+    g.set("__answer", Function::new(c.clone(), |v: String| if let Ok(v) = serde_json::from_str::<Value>(&v) { BUSY.fetch_sub(1, SeqCst); let mut l = OWN.lock().unwrap(); if let Some(i) = v["id"].as_str().and_then(|id| l.iter().position(|o| o.0 == id)) { let _ = l.remove(i).1.send(v); } else { drop(l); tv_core::control::result(&v); } })?)?;
     // A new page beside a chat: it has its names at once, and the window makes it.
     g.set("__new", Function::new(c.clone(), |pane: String, url: String| { let key = crate::model::uuid(); let n = number_for(&key, &url); let t = tab_id(&key, &url); tell(Ev::Hands(key.clone(), "new".into(), json!({ "pane": pane, "url": url }))); json!({ "key": key, "tabId": t, "wc": n }).to_string() })?)?;
     c.eval::<(), _>(code())

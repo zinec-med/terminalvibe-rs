@@ -53,7 +53,7 @@ impl App {
         let at = self.foot_at(id, "branch").map_or(self.pointer(), |r| (r.x + r.w, r.y - self.z(6.0))); self.open_items(Menu { up: true, right: true, chip: Some((id.into(), "branch")), tail, find: Some((Default::default(), "Search branches…")), none: "No matching branches", ..Menu::new(at, l) });
     }
     fn pulls_menu(&mut self, id: &str) {
-        let Some(v) = self.pulls.get(&self.chat_cwd(id)).map(|p| p.v.clone()) else { return }; let l: Vec<Item> = v["pulls"].as_array().into_iter().flatten().map(|p| { let l = format!("#{} {}{}", p["number"], if p["draft"] == true { "Draft · " } else { "" }, st(p, "title")); Item { aside: Some(("Merge", Act::Chat(id.into(), format!("merge:{}|{}", p["number"], st(p, "url"))))), ..Item::new(icon("git-pull-request"), l, Act::Chat(id.into(), format!("pull:{}|{}", p["number"], st(p, "url")))) } }).collect();
+        let Some(v) = self.pulls.get(&self.chat_cwd(id)).map(|p| p.v.clone()) else { return }; let l: Vec<Item> = v["pulls"].as_array().into_iter().flatten().map(|p| { let l = format!("#{} {}{}", p["number"], if p["draft"] == true { "Draft · " } else { "" }, st(p, "title")); Item { tip: l.clone(), aside: Some(("Merge", Act::Chat(id.into(), format!("merge:{}|{}", p["number"], st(p, "url"))))), ..Item::new(icon("git-pull-request"), l, Act::Chat(id.into(), format!("pull:{}|{}", p["number"], st(p, "url")))) } }).collect();
         if l.is_empty() { let e = v["error"].as_str().unwrap_or("No open pull requests").to_owned(); return self.say(&e); } let at = self.foot_at(id, "pr").map_or(self.pointer(), |r| (r.x + r.w, r.y - self.z(6.0))); self.open_items(Menu { up: true, chip: Some((id.into(), "pr")), right: true, pick: true, ..Menu::new(at, l) });
     }
     /// What those menus say. False: it isn't one of them.
@@ -71,7 +71,7 @@ impl App {
     }
     pub fn foot_tip(&self, id: &str, b: &str) -> Option<String> {
         let (c, cwd) = (self.chat_of(id), self.chat_cwd(id)); let cur = self.branch_known(&cwd); let saved = st(&c, "branch");
-        Some(match b { "cwd" => if c["scratch"] == true || cwd.is_empty() { "No project".into() } else { cwd }, "pr" => if self.pulls.get(&cwd)?.v["auth"] == true { "Sign in to GitHub to see pull requests".into() } else { "Show open pull requests".into() },
+        Some(match b { "cwd" if self.chats.get(id).is_some_and(|c| c.fresh()) => format!("Working folder: {}", if c["scratch"] == true || cwd.is_empty() { "a new scratch folder" } else { &cwd }), "cwd" => if c["scratch"] == true || cwd.is_empty() { "No project".into() } else { cwd }, "pr" => if self.pulls.get(&cwd)?.v["auth"] == true { "Sign in to GitHub to see pull requests".into() } else { "Show open pull requests".into() },
             _ => if c["worktree"] == true { format!("A new worktree and branch from {}, made when you send", cur.unwrap_or("HEAD".into())) } else if !c["worktree"].is_null() { format!("Worktree: {cwd}") } else if !saved.is_empty() && cur.as_deref().is_some_and(|b| b != saved) { format!("Thread branch: {saved}. Project branch: {}.", cur.unwrap()) } else { "Switch branch".into() } })
     }
 }

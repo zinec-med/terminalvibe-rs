@@ -81,7 +81,7 @@ pub fn folder(id: &str) -> Option<PathBuf> {
         let (pid, told) = { let t = TERMS.lock().unwrap(); let t = t.get(id)?; let f = t.shared.folder.lock().unwrap().clone(); (t.pty.pid, f) };
         told.filter(|d| d.is_dir()).or_else(|| crate::sys::cwd(pid))
     }
-    #[cfg(unix)] std::fs::read_link(format!("/proc/{}/cwd", pid(id)?)).ok()
+    #[cfg(unix)] crate::sys::cwd(pid(id)?)
 }
 fn send_data(id: &str, text: String) { host::data(id, text); }
 

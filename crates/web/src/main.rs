@@ -8,6 +8,8 @@ mod util;
 #[path = "../../app/src/os.rs"]
 mod os;
 mod memory;
+#[path = "../../native/src/sound.rs"]
+mod sound;
 use memory::Memory;
 use cef::{args::Args, rc::*, *};
 #[cfg(windows)] use sys::MSG as Event; #[cfg(not(windows))] use sys::XEvent as Event;
@@ -44,7 +46,7 @@ impl Picture {
 }
 
 #[derive(Default)]
-struct Page { /** Where the right button went down on the screen (on X11: in the window), when the engine may show its menu for it; and where that menu is. */ own: Option<(i32, i32, std::time::Instant)>, own_at: Option<(i32, i32)>, take: u64, cut: bool, closing: bool, of: Option<String>, spot: Option<(i32, i32)>, n: u64, /** How often it went out of sight. */ hid: u32, find: Option<(String, bool)>, browser: Option<Browser>, w: i32, h: i32, k: f32, shown: bool, focus: bool, /** It has a window of its own in the app's window: then the mouse, the keys and what it draws are its own affair. */ direct: bool, /** The keys that are the app's also in there: the held ones, and which. */ keys: Vec<(u32, String)>, zoom: f64, pic: Option<Picture>, old: VecDeque<Picture>, menu: Option<Rect>, menu_px: (Vec<u8>, i32, i32), watch: Option<Registration>, waiting: Vec<Value> }
+struct Page { /** Listens to its players, once it made a sound. */ ear: Option<Ear>, /** Where the right button went down on the screen (on X11: in the window), when the engine may show its menu for it; and where that menu is. */ own: Option<(i32, i32, std::time::Instant)>, own_at: Option<(i32, i32)>, take: u64, cut: bool, closing: bool, of: Option<String>, spot: Option<(i32, i32)>, n: u64, /** How often it went out of sight. */ hid: u32, find: Option<(String, bool)>, browser: Option<Browser>, w: i32, h: i32, k: f32, shown: bool, focus: bool, /** It has a window of its own in the app's window: then the mouse, the keys and what it draws are its own affair. */ direct: bool, /** The keys that are the app's also in there: the held ones, and which. */ keys: Vec<(u32, String)>, zoom: f64, pic: Option<Picture>, old: VecDeque<Picture>, menu: Option<Rect>, menu_px: (Vec<u8>, i32, i32), watch: Option<Registration>, waiting: Vec<Value> }
 thread_local! { static PAGES: RefCell<HashMap<String, Page>> = RefCell::default(); static OVER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
 fn with<R>(id: &str, f: impl FnOnce(&mut Page) -> R) -> Option<R> { PAGES.with(|p| p.borrow_mut().get_mut(id).map(f)) }
 fn browser(id: &str) -> Option<Browser> { with(id, |p| p.browser.clone())? }
@@ -222,6 +224,7 @@ fn deliver(tools: &str, v: &Value) { order(tools, "Runtime.evaluate", json!({ "e
 fn untooled(of: &str) { for (m, p) in [("Debugger.disable", json!({})), ("Overlay.disable", json!({})), ("Target.setAutoAttach", json!({ "autoAttach": false, "waitForDebuggerOnStart": false, "flatten": true })), ("Emulation.clearDeviceMetricsOverride", json!({})), ("Network.disable", json!({})), ("CSS.disable", json!({})), ("DOM.disable", json!({})), ("Runtime.disable", json!({}))] { order(of, m, p); } }
 fn message(id: &str, v: Value) {
     if std::env::var_os("TV_WEB_TRACE").is_some() { eprintln!("[cdp] {} {}", id, v.to_string().chars().take(220).collect::<String>()); }
+    if ear(id, &v) { return; }
     let n = v["id"].as_u64();
     if let Some(of) = with(id, |p| p.of.clone()).flatten() {
         if v["method"] == "Runtime.bindingCalled" && v["params"]["name"] == "__tvSend" {
@@ -258,7 +261,56 @@ wrap_client! { struct PageClient { id: String } impl Client {
     fn jsdialog_handler(&self) -> Option<JsdialogHandler> { Some(Dialogs::new()) }
     fn download_handler(&self) -> Option<DownloadHandler> { Some(Downloads::new(self.id.clone())) }
     fn permission_handler(&self) -> Option<PermissionHandler> { Some(Allows::new(self.id.clone())) }
+    fn audio_handler(&self) -> Option<AudioHandler> { Some(Sounds::new(self.id.clone())) }
 } }
+// ── Whether a page makes sound ──
+// The engine only tells when it starts (it asks whether somebody wants a copy; with one, nothing would be heard any more). From then on
+// the page's players are followed, over a line of their own, until it has been silent for a while.
+/// `lines`: its session, and those of frames with a process of their own. `by_itself`: something is heard that is no player's, and `runs`: the page makes it.
+#[derive(Default)]
+struct Ear { lines: Vec<String>, sound: sound::Sound, by_itself: bool, runs: bool, told: bool, /** How often it was told, and how often a sound started. */ n: u64, m: u64 }
+const EAR: u64 = 2_147_000_000; // (No number may be over 2³¹.)
+wrap_audio_handler! { struct Sounds { id: String } impl AudioHandler {
+    fn audio_parameters(&self, _b: Option<&mut Browser>, _p: Option<&mut AudioParameters>) -> i32 { let id = self.id.clone(); on_ui(move || started(&id)); 0 }
+} }
+fn raw(id: &str, mut v: Value) { if v["id"] == EAR { static N: AtomicU32 = AtomicU32::new(0); v["id"] = json!(EAR + 10 + (N.fetch_add(1, Relaxed) % 400_000) as u64); } if with(id, |p| p.closing) != Some(false) { return; } if let Some(h) = browser(id).and_then(|b| b.host()) { watch(id, &h); h.send_dev_tools_message(Some(v.to_string().as_bytes())); } }
+fn started(id: &str) {
+    if with(id, |p| p.closing || p.of.is_some()) != Some(false) { return; }
+    let (new, m) = with(id, |p| { let new = p.ear.is_none(); let e = p.ear.get_or_insert_default(); (e.by_itself, e.runs) = (true, false); e.m += 1; (new, e.m) }).unwrap(); hear(id);
+    if new { raw(id, json!({ "id": EAR + 1, "method": "Target.getTargetInfo" })); }
+    // By now it is known whether a player makes it. If not, and nothing of the page's own runs either, there is only a moment of it.
+    for ms in [1200, 3000, 8000] { let id = id.to_owned(); util::later(ms, move || { with(&id, |p| if let Some(e) = p.ear.as_mut().filter(|e| e.m == m) { if e.sound.loud() { e.by_itself = false; } else if ms == 1200 {} else if e.sound.runs() { e.runs = true; } else if ms == 8000 || e.sound.any() { e.by_itself = false; } }); hear(&id); }); }
+}
+/// Tells the window when it changed.
+fn hear(id: &str) {
+    let Some(Some((on, n))) = with(id, |p| p.ear.as_mut().and_then(|e| { if e.runs && !e.sound.runs() { (e.runs, e.by_itself) = (false, false); } let on = e.sound.loud() || e.by_itself; (std::mem::replace(&mut e.told, on) != on).then(|| { e.n += 1; (on, e.n) }) })) else { return };
+    say(json!({ "is": "sound", "on": on }), id); if on { return; }
+    let id = id.to_owned(); util::later(60_000, move || if let Some(Some(l)) = with(&id, |p| p.ear.take_if(|e| e.n == n).map(|e| e.lines)) { if let Some(l) = l.first() { raw(&id, json!({ "id": EAR, "method": "Target.detachFromTarget", "params": { "sessionId": l } })); } });
+}
+/// What comes over the ear's line, or about it. True when it was.
+fn ear(id: &str, v: &Value) -> bool {
+    let st = |v: &Value, k: &str| v[k].as_str().unwrap_or("").to_owned(); let (line, m, p) = (st(v, "sessionId"), st(v, "method"), &v["params"]);
+    let open = |l: String| {
+        with(id, |p| if let Some(e) = &mut p.ear { e.lines.push(l.clone()); });
+        for (m, p) in [("Page.enable", json!({})), ("Runtime.enable", json!({})), ("Media.enable", json!({})), ("WebAudio.enable", json!({})), ("Runtime.addBinding", json!({ "name": "__tvSound", "executionContextName": "tvsound" })),
+            ("Page.addScriptToEvaluateOnNewDocument", json!({ "source": format!("{}__tvSounds((n, live) => __tvSound(n + ' ' + live));", sound::SCRIPT), "worldName": "tvsound", "runImmediately": true })),
+            ("Target.setAutoAttach", json!({ "autoAttach": true, "waitForDebuggerOnStart": false, "flatten": true, "filter": [{ "type": "iframe" }] }))] { raw(id, json!({ "id": EAR, "method": m, "params": p, "sessionId": l })); }
+    };
+    if v["id"].as_u64().is_some_and(|n| n >= EAR + 10) { return true; }
+    if v["id"] == EAR + 1 { raw(id, json!({ "id": EAR + 2, "method": "Target.attachToTarget", "params": { "targetId": v["result"]["targetInfo"]["targetId"], "flatten": true } })); return true; }
+    if v["id"] == EAR + 2 { let l = st(&v["result"], "sessionId"); if !l.is_empty() { open(l); } return true; }
+    // (Told about the ear itself.)
+    if line.is_empty() { return m == "Target.attachedToTarget" && p["targetInfo"]["type"] == "page" && with(id, |p| p.ear.is_some()) == Some(true) || m == "Target.detachedFromTarget" && with(id, |q| q.ear.as_ref().is_some_and(|e| e.lines.first().is_some_and(|l| p["sessionId"] == **l))) == Some(true); }
+    if with(id, |p| p.ear.as_ref().is_some_and(|e| e.lines.contains(&line))) != Some(true) { return false; }
+    match &*m {
+        "Target.attachedToTarget" => open(st(p, "sessionId")),
+        "Target.detachedFromTarget" => { let l = st(p, "sessionId"); with(id, |p| if let Some(e) = &mut p.ear { e.lines.retain(|x| *x != l); e.sound.gone(&l); }); }
+        "Page.frameNavigated" if p["frame"]["parentId"].is_null() || line != with(id, |p| p.ear.as_ref().and_then(|e| e.lines.first().cloned())).flatten().unwrap_or_default() => { with(id, |p| if let Some(e) = &mut p.ear { e.sound.gone(&line); (e.by_itself, e.runs) = (false, false); }); }
+        "Runtime.bindingCalled" => { let t = st(p, "payload"); let mut n = t.split(' ').filter_map(|n| n.parse().ok()); if let (Some(q), Some(l), Some(c)) = (n.next(), n.next(), p["executionContextId"].as_i64()) { with(id, |p| if let Some(e) = &mut p.ear { e.sound.silent(&line, c, q, l); }); } }
+        _ => { if with(id, |q| q.ear.as_mut().and_then(|e| e.sound.event(&line, &m, p))).flatten().is_none() { return true; } }
+    }
+    hear(id); true
+}
 wrap_download_image_callback! { struct CopyImage { id: String } impl DownloadImageCallback {
     fn on_download_image_finished(&self, _u: Option<&CefString>, _code: i32, i: Option<&mut Image>) {
         let (mut w, mut h) = (0, 0);

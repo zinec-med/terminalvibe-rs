@@ -1,6 +1,8 @@
-//! What Linux and Windows do each in their own way. The rest of the code uses Unix's names; on Windows this gives them a meaning.
+//! What Linux, macOS and Windows do each in their own way. The rest of the code uses Unix's names; on Windows this gives them a meaning.
 #[cfg(unix)] mod unix;
 #[cfg(unix)] pub use unix::*;
+#[cfg(target_os = "macos")] mod mac;
+#[cfg(target_os = "macos")] pub use mac::*;
 #[cfg(windows)] mod windows;
 #[cfg(windows)] pub use windows::*;
 

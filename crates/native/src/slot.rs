@@ -62,7 +62,31 @@ fn left((w, h): (i32, i32), holes: &[Rect]) -> Vec<Rect> {
     } l
 }
 
-#[cfg(unix)]
+/// macOS: another program can't draw in a window of ours; pages come as pictures.
+#[cfg(target_os = "macos")]
+#[allow(unused_variables)]
+mod sys {
+    use super::Rect;
+    pub enum Sys {}
+    impl Sys {
+        pub fn new(_: &winit::window::Window) -> Option<Sys> { None }
+        pub fn put(&self, w: u64, at: Rect) { match *self {} }
+        pub fn size(&self, w: u64, s: (i32, i32)) { match *self {} }
+        pub fn show(&self, w: u64, on: bool) { match *self {} }
+        pub fn adopt(&self, w: u64, into: u64) { match *self {} }
+        pub fn leave(&self, w: u64) { match *self {} }
+        pub fn awake(&self, w: u64, on: bool, guest: bool) { match *self {} }
+        pub fn cut(&self, w: u64, size: (i32, i32), holes: &[Rect], deaf: bool) { match *self {} }
+        pub fn end(&self, w: u64) { match *self {} }
+        pub fn typing(&self) -> Vec<u64> { match *self {} }
+        pub fn here(&self) -> bool { match *self {} }
+        pub fn take_keys(&self) { match *self {} }
+        pub fn done(&self) { match *self {} }
+        pub fn make(&self, w: i32, h: i32, guest: bool) -> Option<u64> { match *self {} }
+        pub fn grab(&self, w: u64, x: i32, y: i32) -> Option<Vec<u32>> { match *self {} }
+    }
+}
+#[cfg(target_os = "linux")]
 mod sys {
     use super::{left, Rect};
     use as_raw_xcb_connection::AsRawXcbConnection;

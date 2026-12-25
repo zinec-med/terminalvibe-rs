@@ -33,7 +33,7 @@ arboard = { version = "3", default-features = false, features = ["wayland-data-c
 [dev-dependencies]
 tv-ui = { path = "../ui", features = ["bench"] }
 
-[target.'cfg(unix)'.dependencies]
+[target.'cfg(target_os = "linux")'.dependencies]
 # Pages in windows of their own, on X11: over the connection the window has.
 x11rb = { version = "0.13", default-features = false, features = ["allow-unsafe-code", "dl-libxcb", "shape", "res"] }
 tiny-xlib = { version = "0.2", default-features = false, features = ["dlopen"] }
