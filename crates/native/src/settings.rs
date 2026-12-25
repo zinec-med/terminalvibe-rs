@@ -525,7 +525,7 @@ impl Settings {
             "scheme" => a.choose("colorScheme", json!(v)), "theme" => { self.theme_no.clear(); a.choose("theme", json!(v)); }
             "tint" => a.act(crate::app::Act::Tint(match &*v { "bg" => "bg", "fg" => "fg", _ => "accent" }), false), "untint" => a.set_tint(&v, ""), "tint.save" => a.prompt("Theme name", "", crate::app::Act::SaveTheme),
             "theme-del" => { a.warn("Delete theme?", format!("\u{1}{v}\u{2} and its file will be gone."), "Delete", crate::app::Act::DropTheme(v)); }
-            "theme-file" => crate::files::choose(File::Theme), "speech" => a.mic_models(None), "browserGet" => match &*v { "stop" => a.stop_engine(), "drop" => a.drop_engine(), _ => a.get_engine() }, "importFont" => crate::files::choose(File::Font), "folder" => crate::files::choose(File::Folder), "picture" => crate::files::choose(if v == "chatBackgroundImage" { File::ChatBack } else { File::Back }),
+            "theme-file" => crate::files::choose(File::Theme), "speech" => a.mic_models(None), "browserGet" => match &*v { "stop" => a.stop_engine(), "drop" => { let n = tv_core::engine::version().unwrap_or_default(); let own = a.web.exe().is_some_and(|e| tv_core::engine::is_own(&e)); a.dialog = Some(Dialog { ready: true, title: Some(format!("Remove Chromium {n}?").into()), label: format!("{}Its files are deleted from TerminalVibe's own folder. Your logins on websites stay, and you can download it again at any time.", if own { "Open pages load again in another browser, if there is one. " } else { "" }), ok: "Remove", danger: true, act: Act::Sheet("browser-del".into()), ..Default::default() }) }, _ => a.get_engine() }, "importFont" => crate::files::choose(File::Font), "folder" => crate::files::choose(File::Folder), "picture" => crate::files::choose(if v == "chatBackgroundImage" { File::ChatBack } else { File::Back }),
             "unpicture" => a.choose(if v == "chatBackgroundImage" { "chatBackgroundImage" } else { "globalBackgroundImage" }, json!("")),
             "unfont" => { let mut f = a.set["customFonts"].clone(); f.as_object_mut().map(|f| f.shift_remove(&v)); if value(a, "fontFamily") == own_font(&v) { a.choose("fontFamily", json!(FONTS[0].1)); } a.choose("customFonts", f); }
             "mcp-flip" => { self.mcp_done(tv_core::mcps::flip(&v)); } "mcp-test" => self.mcp_try(v), "mcp-shut" => self.mcp_form("", "", "", ""),
@@ -692,6 +692,7 @@ impl Sheet for Settings {
         if let Some(n) = what.strip_prefix("mcp-del:") { if self.mcp.2 == n { self.mcp_form("", "", "", ""); } self.mcp.3.clear(); self.mcp_done(tv_core::mcps::remove(n)); }
         if let Some(n) = what.strip_prefix("ssh-del:") { match shells::ssh_remove(n).as_str() { Some(e) => self.host_no = e.into(), None => { if self.host == n { self.ssh_form("", "", "", "22"); } self.host_no.clear(); } } self.hosts_again(); }
         if let Some(e) = what.strip_prefix("theme:") { self.theme_no = e.into(); self.themes.clear(); }
+        if what == "browser-del" { a.drop_engine(); }
         if what == "newkey" { ask("phone", tv_core::mobile::renew); }
         if what == "folder" { let v = value(a, "defaultTerminalPath").as_str().unwrap_or("").to_owned(); self.fields.insert("defaultTerminalPath".into(), Field { cur: v.len(), text: v, all: false, ..Default::default() }); }
         true

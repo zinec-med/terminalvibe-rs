@@ -69,6 +69,8 @@ fn open(zip: &Path, to: &Path) -> Res<()> {
 fn sweep(d: &Path) {
     let Some(now) = version_at(d) else { return }; for f in std::fs::read_dir(d).into_iter().flatten().flatten() { let n = f.file_name(); let Some(n) = n.to_str() else { continue }; if n != "current" && !n.starts_with(&now) { if f.path().is_dir() { let _ = std::fs::remove_dir_all(f.path()); } else { let _ = std::fs::remove_file(f.path()); } } }
 }
+/// Not to be started any more: its files go next.
+pub fn retire() { let _ = std::fs::remove_file(dir().join("current")); }
 pub fn remove() -> Res<()> { let d = dir(); let _ = std::fs::remove_file(d.join("current")); std::fs::remove_dir_all(&d).or_else(|e| if e.kind() == std::io::ErrorKind::NotFound { Ok(()) } else { Err(e.to_string()) }) }
 
 #[cfg(test)]

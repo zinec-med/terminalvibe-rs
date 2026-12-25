@@ -34,9 +34,9 @@ impl App {
         else { self.toast(Toast::new(Kind::Good, format!("Chromium {n} is ready")).more(&"Web pages in tabs open in it from now on.")); }
         crate::settings::put(self, "browserEngine", json!(p));
     }
-    /// Take it away again. Pages go to the engine that is there without it.
+    /// Take it away again: at once it isn't one to choose any more. Pages go to the engine that is there without it.
     pub fn drop_engine(&mut self) {
-        if self.engine_get.is_some() { return; } let own = self.web.exe().is_some_and(|e| engine::is_own(&e)); if own { crate::settings::put(self, "browserEngine", json!("")); }
+        if self.engine_get.is_some() { return; } let own = self.web.exe().is_some_and(|e| engine::is_own(&e)); engine::retire(); crate::driver::forget(); if own { crate::settings::put(self, "browserEngine", json!("")); }
         // (Its programs need a moment to end.)
         std::thread::spawn(move || { let mut r = Ok(()); for _ in 0..20 { if own { std::thread::sleep(Duration::from_millis(150)); } r = engine::remove(); if r.is_ok() { break; } } crate::driver::forget(); tell(Ev::Engine(json!({ "gone": r.err() }))); });
     }
