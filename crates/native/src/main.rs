@@ -7,7 +7,7 @@ mod app; mod field; mod ask; mod back; mod chat; mod chatmore; mod chatmenu; mod
 mod dictate; mod hear; mod whisper; mod blocks; mod code; mod driver; mod hands; mod hl; mod remote; mod pointer; mod ask_page; mod secret; mod graph; mod refs; mod phone; mod qr; #[cfg(windows)] mod caption; #[cfg(windows)] mod droptarget; #[cfg(target_os = "linux")] #[path = "dropx.rs"] mod droptarget; 
 
 mod tty; mod veil; mod diffs; mod explorer; mod panel; mod edit; mod files; mod flow; mod groups; mod hints; mod keys; mod logos; mod md; mod mdin; mod menu; mod model; mod models; mod motion; mod roll; mod palette; mod pics; mod picker; mod profiles; mod sheet;
-mod page; mod shelf; mod pulls; mod foot; mod updates; mod agents; mod notices; mod settings; mod side; mod toasts; mod usage; mod tasks; mod trays; mod term; mod theme; mod thread; mod view; mod web; mod slot; mod embed;
+mod page; mod shelf; mod pulls; mod foot; mod updates; mod agents; mod notices; mod settings; mod side; mod toasts; mod usage; mod tasks; mod trays; mod term; mod theme; mod thread; mod view; mod web; mod slot; mod drawn; mod embed;
 use tv_ui::{deck, font, icons, paint, scroll}; #[cfg(windows)] use tv_ui::flip;
 use app::App;
 use std::num::NonZeroU32;
@@ -22,7 +22,7 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy,
 use winit::window::{Window, WindowId};
 
 #[derive(Debug)]
-pub enum Ev { News, /** A workspace went to the Claude in a terminal, or why it did not. */ Attached(String, Option<String>), /** What runs in each terminal, or else the folder it is in. */ Programs(Vec<(String, Option<String>, Option<String>)>), Phone(String, serde_json::Value, phone::Back), Refer(u64, refs::Found), Exit(String, String), Pasted(String, String), #[cfg(any(windows, target_os = "linux"))] Drag(droptarget::Drag), Freed, Attention, Quit, Finished(serde_json::Value), Go(String), Said(String, String, String), Web(serde_json::Value), WebOver(u32), /** One clicked in a page's own window. */ PageClick(u64), WebPic(String, i32, i32, Vec<u32>), WebCopy(pics::Pic), Look(String, i32, i32, Vec<u32>), Sheet(&'static str, serde_json::Value), File(ask::File, Result<Vec<std::path::PathBuf>, ()>), Chat(String, &'static str, serde_json::Value), ChatPic(String, String, Option<pics::Pic>), Site(String, Option<pics::Pic>), Agent(serde_json::Value), Hands(String, String, serde_json::Value), Pointer(serde_json::Value), Pilot(serde_json::Value), Secret(serde_json::Value), Dead(String) }
+pub enum Ev { News, /** Whether a page is all one color, by the browser's own picture of it. */ Shows(String, bool), /** A workspace went to the Claude in a terminal, or why it did not. */ Attached(String, Option<String>), /** What runs in each terminal, or else the folder it is in. */ Programs(Vec<(String, Option<String>, Option<String>)>), Phone(String, serde_json::Value, phone::Back), Refer(u64, refs::Found), Exit(String, String), Pasted(String, String), #[cfg(any(windows, target_os = "linux"))] Drag(droptarget::Drag), Freed, Attention, Quit, Finished(serde_json::Value), Go(String), Said(String, String, String), Web(serde_json::Value), WebOver(u32), /** One clicked in a page's own window. */ PageClick(u64), WebPic(String, i32, i32, Vec<u32>), WebCopy(pics::Pic), Look(String, i32, i32, Vec<u32>), Sheet(&'static str, serde_json::Value), File(ask::File, Result<Vec<std::path::PathBuf>, ()>), Chat(String, &'static str, serde_json::Value), ChatPic(String, String, Option<pics::Pic>), Site(String, Option<pics::Pic>), Agent(serde_json::Value), Hands(String, String, serde_json::Value), Pointer(serde_json::Value), Pilot(serde_json::Value), Secret(serde_json::Value), Dead(String) }
 pub static PROXY: OnceLock<EventLoopProxy<Ev>> = OnceLock::new();
 pub fn tell(e: Ev) { if let Some(p) = PROXY.get() { let _ = p.send_event(e); } }
 /// The app's shortcuts: name, keys, and what they do. The user's own come from the saved settings.
@@ -167,7 +167,7 @@ impl ApplicationHandler<Ev> for Main {
             Ev::Freed => { self.given_back = false; self.painted = Instant::now(); }
             Ev::Attention => if let Some(w) = self.app.window.as_ref().filter(|_| !self.app.focused) { w.request_user_attention(Some(winit::window::UserAttentionType::Informational)); },
             Ev::Web(v) => self.app.web_said(&v),
-            Ev::WebPic(id, w, h, px) => self.app.web.put(&id, web::Picture::own(w, h, px)), Ev::WebCopy(p) => app::clip_pic(p), Ev::Look(id, w, h, px) => self.app.looked(&id, w, h, px),
+            Ev::WebPic(id, w, h, px) => self.app.web.put(&id, web::Picture::own(w, h, px)), Ev::WebCopy(p) => app::clip_pic(p), Ev::Look(id, w, h, px) => self.app.looked(&id, w, h, px), Ev::Shows(id, plain) => self.app.compared(&id, plain),
             Ev::PageClick(w) => self.app.page_clicked(w), Ev::WebOver(pid) => if self.app.web.over(pid) { self.app.engine_over(); },
             Ev::Sheet(what, v) => { self.app.sheet(|s, a| { s.told(a, what, v); !s.over() }); }
             Ev::File(what, r) => self.app.file_came(what, r),
@@ -234,7 +234,7 @@ impl ApplicationHandler<Ev> for Main {
         if !self.app.hidden { for t in [self.app.note_tick(now), self.app.web.tries_tick(now), self.app.shelf_tick(now), self.app.spins_tick(now), self.app.updates_tick(now)].into_iter().flatten() { by(t); } }
         if let Some(t) = self.app.hold_tick(now) { by(t); }
         if self.app.web.rests_at().is_some_and(|t| t <= now) { self.app.web.rest(); if self.app.web.without_card() { self.app.docks.clear(); self.app.all = true; self.app.layout(); } }
-        if let Some(t) = self.app.web.rests_at() { by(t); } if let Some(t) = self.app.keys_tick(now) { by(t); }
+        if let Some(t) = self.app.drawn_tick(now) { by(t); } if let Some(t) = self.app.web.rests_at() { by(t); } if let Some(t) = self.app.keys_tick(now) { by(t); }
         self.app.site_icons(); self.app.blocks_sync(); self.app.blocks_end(); if let Some(t) = self.app.blocks_rest() { by(t); }
         if crate::veil::NEWS.swap(false, std::sync::atomic::Ordering::SeqCst) { self.app.all = true; } self.app.secrets_tick(); self.app.over_hover(); for t in [self.app.over_tick(now), self.app.ask_turns(now), self.app.fit_pages(now)].into_iter().flatten() { by(t); }
         for t in [self.app.web_loads(now), self.app.tips(now), self.app.drops(now)].into_iter().flatten() { by(t); }
