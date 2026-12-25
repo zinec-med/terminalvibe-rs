@@ -168,7 +168,7 @@ impl ApplicationHandler<Ev> for Main {
             Ev::Attention => if let Some(w) = self.app.window.as_ref().filter(|_| !self.app.focused) { w.request_user_attention(Some(winit::window::UserAttentionType::Informational)); },
             Ev::Web(v) => self.app.web_said(&v),
             Ev::WebPic(id, w, h, px) => self.app.web.put(&id, web::Picture::own(w, h, px)), Ev::WebCopy(p) => app::clip_pic(p), Ev::Look(id, w, h, px) => self.app.looked(&id, w, h, px),
-            Ev::PageClick(w) => self.app.page_clicked(w), Ev::WebOver(pid) => if self.app.web.over(pid) { self.app.all = true; },
+            Ev::PageClick(w) => self.app.page_clicked(w), Ev::WebOver(pid) => if self.app.web.over(pid) { self.app.engine_over(); },
             Ev::Sheet(what, v) => { self.app.sheet(|s, a| { s.told(a, what, v); !s.over() }); }
             Ev::File(what, r) => self.app.file_came(what, r),
             Ev::Agent(v) => self.app.agent_asked(v), Ev::Hands(k, what, v) => self.app.hands(&k, &what, v), Ev::Pointer(v) => self.app.pointer_event(&v), Ev::Pilot(v) => self.app.pilot_said(&v), Ev::Secret(v) => self.app.secret_asked(v), Ev::Phone(m, v, b) => self.app.phone_asked(&m, v, b), Ev::Refer(n, f) => self.app.refer_found(n, f), Ev::Dead(id) => { self.app.ended.insert(id); },

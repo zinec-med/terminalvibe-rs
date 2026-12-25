@@ -81,11 +81,45 @@ fn version(exe: &Path) -> Option<u32> {
 fn identity(dir: &Path) -> Value { std::fs::read(dir.join("identity.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or(Value::Null) }
 /// How big the user's screen is, in pixels.
 pub static SCREEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// What it said last, should it stop.
+static WORDS: std::sync::Mutex<Vec<u8>> = std::sync::Mutex::new(vec![]);
+/// Why it stopped, as well as can be told.
+pub fn why(code: Option<std::process::ExitStatus>) -> String {
+    let t = String::from_utf8_lossy(&WORDS.lock().unwrap()).into_owned(); let find = |w: &[&str]| t.lines().rev().find(|l| w.iter().any(|w| l.contains(w)) && !l.to_lowercase().contains("dbus")); let last = find(&["FATAL", "rror while loading"]).or_else(|| find(&["ERROR"]));
+    // [123:123:1225/010203.4:FATAL:some/file.cc:12] What was wrong.
+    let last = last.map(|l| l.split_once("] ").map_or(l, |x| x.1).trim().chars().take(220).collect::<String>()).filter(|l| !l.is_empty());
+    #[cfg(unix)] let end = code.map(|c| { use std::os::unix::process::ExitStatusExt; c.signal().map_or_else(|| format!("code {}", c.code().unwrap_or(0)), |n| format!("signal {n}")) });
+    #[cfg(windows)] let end = code.and_then(|c| c.code()).map(|c| if c < 0 { format!("code 0x{:08X}", c as u32) } else { format!("code {c}") });
+    match (end, last) { (Some(e), Some(l)) => format!("It ended with {e}: {l}"), (Some(e), None) => format!("It ended with {e}."), (None, Some(l)) => l, _ => String::new() }
+}
+/// The program itself. Brave's is behind a script that hides how it ended.
+fn real(exe: &Path) -> PathBuf {
+    if !cfg!(target_os = "linux") { return exe.into(); } let to = std::fs::canonicalize(exe).unwrap_or(exe.into()); let starts = |p: &Path, w: &[u8]| { let mut b = [0u8; 4]; std::fs::File::open(p).and_then(|mut f| f.read_exact(&mut b)).is_ok() && b.starts_with(w) };
+    let own = to.with_file_name("brave"); if to.file_name().is_some_and(|n| n.to_string_lossy().starts_with("brave")) && starts(&to, b"#!") && starts(&own, b"\x7fELF") { own } else { exe.into() }
+}
+/// An empty profile next to the usual one, once a browser didn't start with that. Which one it is now is in a file beside them.
+fn anew(dir: &Path, stage: u32) -> (PathBuf, Option<(PathBuf, u32)>) {
+    let note = dir.with_extension("now"); let n = std::fs::read_to_string(&note).ok().and_then(|t| t.trim().parse::<u32>().ok()).unwrap_or(0); let name = |n: u32| if n == 0 { dir.to_path_buf() } else { dir.with_file_name(format!("{}-new{n}", dir.file_name().unwrap_or_default().to_string_lossy())) };
+    if stage < 2 { return (name(n), None); } let to = name(n + 1); if stage == 2 { let _ = std::fs::remove_dir_all(&to); } (to, Some((note, n + 1)))
+}
+/// Before it starts: one of ours that still has this profile is ended (a second one would only hand over to it and stop), and what it had open the last time is
+/// forgotten. That is never shown again here, and Brave 1.101 doesn't start with it after it was ended the hard way.
+fn ready(dir: &Path) {
+    let mut l: Vec<i32> = vec![]; let kept = std::fs::read_to_string(dir.join("running")).unwrap_or_default(); let mut kept = kept.split_whitespace().filter_map(|n| n.parse::<u64>().ok()); let (pid, _start) = (kept.next().unwrap_or(0) as i32, kept.next().unwrap_or(0));
+    #[cfg(windows)] if pid > 4 && tv_core::sys::list().iter().any(|p| p.pid == pid && p.start == _start) { l.push(pid); }
+    #[cfg(unix)] { let lock = std::fs::read_link(dir.join("SingletonLock")).ok().and_then(|t| t.to_string_lossy().rsplit('-').next()?.parse::<i32>().ok()); let mine = format!("--user-data-dir={}", dir.display()); for p in [Some(pid), lock].into_iter().flatten() { if p > 1 && !l.contains(&p) && tv_core::procs::argv(p).contains(&mine) { l.push(p); } } }
+    if !l.is_empty() {
+        let end = Instant::now() + Duration::from_millis(1200); let left = |l: &[i32]| l.iter().any(|p| tv_core::procs::alive(*p)); #[cfg(unix)] for p in &l { unsafe { libc::kill(*p, libc::SIGTERM); } }
+        while left(&l) && Instant::now() < end { std::thread::sleep(Duration::from_millis(15)); }
+        for p in l.iter().filter(|p| tv_core::procs::alive(**p)) { #[cfg(unix)] unsafe { libc::kill(*p, libc::SIGKILL); } #[cfg(windows)] tv_core::sys::kill_tree(*p); } std::thread::sleep(Duration::from_millis(30));
+    }
+    for n in ["Sessions", "Sessions_Encrypted"] { let _ = std::fs::remove_dir_all(dir.join("Default").join(n)); }
+}
 /// Start it. `k`: the window's scale.
-/// `own`: its windows are to be in ours.
-pub fn start(exe: &Path, k: f32, turn: u32, own_windows: bool) -> std::io::Result<(Child, Box<dyn Write + Send>)> {
+/// `own`: its windows are to be in ours. `stage`: how often it has stopped before it said anything. The second time it gets only what it can't do without, from the third on an empty profile too.
+pub fn start(exe: &Path, k: f32, turn: u32, own_windows: bool, stage: u32) -> std::io::Result<(Child, Box<dyn Write + Send>)> {
     let (theirs, to) = std::io::pipe()?; let (mut from, out) = std::io::pipe()?;
-    let mut c = tv_core::sys::command(exe); let (dir, lock) = own(profile(exe))?;
+    let mut c = tv_core::sys::command(real(exe)); let (dir, fresh) = anew(&profile(exe), stage); let (dir, lock) = own(dir)?; ready(&dir); WORDS.lock().unwrap().clear();
     #[cfg(unix)] unsafe {
         use std::os::{fd::AsRawFd, unix::process::CommandExt}; let (a, b) = (theirs.as_raw_fd(), out.as_raw_fd());
         c.pre_exec(move || { let (a, b) = (libc::fcntl(a, libc::F_DUPFD_CLOEXEC, 10), libc::fcntl(b, libc::F_DUPFD_CLOEXEC, 10)); if a < 0 || b < 0 || libc::dup2(a, 3) < 0 || libc::dup2(b, 4) < 0 { return Err(std::io::Error::last_os_error()); } Ok(()) });
@@ -96,10 +130,16 @@ pub fn start(exe: &Path, k: f32, turn: u32, own_windows: bool) -> std::io::Resul
         c.arg(format!("--remote-debugging-io-pipes={},{}", l[0] as usize, l[1] as usize));
     }
     if own_windows { c.args(["--kiosk", "--window-position=-32000,-32000", "--disable-infobars"]); if cfg!(unix) { c.arg("--ozone-platform=x11"); } } else { c.arg("--headless=new"); }
-    c.args(["--remote-debugging-pipe", "--no-first-run", "--no-default-browser-check", "--no-startup-window", "--disable-component-update", "--disable-background-networking", "--disable-sync", "--disable-domain-reliability", "--no-pings", "--disable-backgrounding-occluded-windows", "--hide-crash-restore-bubble", "--disable-extensions", "--disable-features=BackForwardCache,SpareRendererForSitePerProcess,AutofillServerCommunication,AimServerEligibilityEnabled,AimServerRequestOnStartupEnabled,AimEnabled,NetworkTimeServiceQuerying,PreconnectToSearch,OptimizationHints,MediaRouter,Translate,CalculateNativeWinOcclusion,PreloadTopChromeWebUI,InitialWebUI,WebUIReloadButton,WebUIOmniboxPopup",
-        // Parts of it nobody sees here, each a process of its own.
-        "--disable-component-extensions-with-background-pages", "--disable-default-apps"]);
-    if exe.file_stem().is_some_and(|n| n.to_string_lossy().to_lowercase().contains("brave")) { c.args(["--disable-brave-rewards-extension", "--disable-brave-wayback-machine-extension", "--disable-webtorrent-extension", "--disable-brave-update"]); }
+    c.args(["--remote-debugging-pipe", "--no-first-run", "--no-default-browser-check", "--no-startup-window", "--disable-backgrounding-occluded-windows", "--hide-crash-restore-bubble"]);
+    // On Windows some start themselves once more, and lose the line to us: as somebody else when this program is run by an administrator, or (Edge) to be rid of a compatibility mode.
+    if cfg!(windows) { c.args(["--do-not-de-elevate", "--edge-skip-compat-layer-relaunch"]); }
+    if stage > 0 { c.arg("--disable-features=BackForwardCache,CalculateNativeWinOcclusion,Translate"); }
+    else {
+        c.args(["--disable-component-update", "--disable-background-networking", "--disable-sync", "--disable-domain-reliability", "--no-pings", "--disable-extensions", "--disable-features=BackForwardCache,SpareRendererForSitePerProcess,AutofillServerCommunication,AimServerEligibilityEnabled,AimServerRequestOnStartupEnabled,AimEnabled,NetworkTimeServiceQuerying,PreconnectToSearch,OptimizationHints,MediaRouter,Translate,CalculateNativeWinOcclusion,PreloadTopChromeWebUI,InitialWebUI,WebUIReloadButton,WebUIOmniboxPopup",
+            // Parts of it nobody sees here, each a process of its own.
+            "--disable-component-extensions-with-background-pages", "--disable-default-apps"]);
+        if exe.file_stem().is_some_and(|n| n.to_string_lossy().to_lowercase().contains("brave")) { c.args(["--disable-brave-rewards-extension", "--disable-brave-wayback-machine-extension", "--disable-webtorrent-extension", "--disable-brave-update"]); }
+    }
     c.arg(format!("--user-data-dir={}", dir.display())).arg(format!("--force-device-scale-factor={k}"));
     // It is the user who browses: without this, a browser with another program at its controls tells each page that a robot is there, and sites answer
     // with their "are you human" pages. While an agent does steer a page, that page is told so (`steered`).
@@ -110,10 +150,12 @@ pub fn start(exe: &Path, k: f32, turn: u32, own_windows: bool) -> std::io::Resul
     let v = if own_windows { None } else { version(exe) }; let mut said = identity(&dir); let agent = if own_windows { json!({}) } else if v.is_some() && said["version"].as_u64() == v.map(u64::from) { said["agent"].take() } else { Value::Null }; if let Some(n) = agent["userAgent"].as_str() { c.arg(format!("--user-agent={n}")); }
     let s = SCREEN.load(Relaxed); if s > 0 && !own_windows { c.arg(format!("--screen-info={{{}x{}}}", s >> 32, s as u32)); }
     if !crate::web::engine_gpu() && !own_windows { c.arg("--disable-gpu"); }
-    if tv_core::config::low_memory() { c.args(["--renderer-process-limit=1", "--process-per-site", "--enable-low-end-device-mode"]); }
+    if stage == 0 && tv_core::config::low_memory() { c.args(["--renderer-process-limit=1", "--process-per-site", "--enable-low-end-device-mode"]); }
     if std::env::args().any(|a| a == "--no-sandbox") { c.arg("--no-sandbox"); }
-    if std::env::var_os("TERMINALVIBE_WEB_LOG").is_none() { c.stderr(Stdio::null()); }
-    let child = c.stdin(Stdio::null()).stdout(Stdio::null()).spawn()?; drop((theirs, out));
+    let mut says = None; if std::env::var_os("TERMINALVIBE_WEB_LOG").is_none() { let (from, to) = std::io::pipe()?; c.stderr(to); says = Some(from); }
+    let child = c.stdin(Stdio::null()).stdout(Stdio::null()).spawn()?; drop((theirs, out, c));
+    if let Some(mut from) = says { std::thread::spawn(move || { let mut b = [0u8; 2048]; while let Ok(n @ 1..) = from.read(&mut b) { if TURN.load(SeqCst) != turn { continue; } let mut w = WORDS.lock().unwrap(); w.extend_from_slice(&b[..n]); if w.len() > 8192 { let cut = w.len() - 4096; w.drain(..cut); } } }); }
+    { let (dir, pid) = (dir.clone(), child.id()); std::thread::spawn(move || { #[cfg(windows)] let start = tv_core::sys::list().iter().find(|p| p.pid == pid as i32).map_or(0, |p| p.start); #[cfg(unix)] let start = 0; let _ = std::fs::write(dir.join("running"), format!("{pid} {start}")); }); }
     let (tx, rx) = channel(); let pid = child.id(); let got = tx.clone(); let catcher = own_windows.then(|| crate::embed::Catcher::new(pid)).flatten();
     std::thread::spawn(move || {
         let (mut b, mut part, mut seen) = (vec![0u8; 1 << 16], Vec::<u8>::new(), 0);
@@ -121,7 +163,7 @@ pub fn start(exe: &Path, k: f32, turn: u32, own_windows: bool) -> std::io::Resul
         let _ = got.send(In::Over); if TURN.load(SeqCst) == turn { tell(Ev::WebOver(pid)); }
     });
     let (pics, frames) = channel(); { let back = tx.clone(); std::thread::spawn(move || draw(frames, back, turn)); }
-    let mut d = Driver { catcher, own: own_windows, taken: HashMap::new(), to: Box::new(to), n: OWN, wait: HashMap::new(), pages: HashMap::new(), lines: HashMap::new(), worlds: HashMap::new(), marks: HashMap::new(), frames: HashMap::new(), k, turn, zooms: HashMap::new(), pics, held: vec![], dir, agent, downloads: HashMap::new(), opened: None, over: false, late: Some(Instant::now() + Duration::from_secs(20)), look: None };
+    let mut d = Driver { catcher, own: own_windows, taken: HashMap::new(), to: Box::new(to), n: OWN, wait: HashMap::new(), pages: HashMap::new(), lines: HashMap::new(), worlds: HashMap::new(), marks: HashMap::new(), frames: HashMap::new(), k, turn, zooms: HashMap::new(), pics, held: vec![], dir, agent, downloads: HashMap::new(), opened: None, over: false, late: Some(Instant::now() + Duration::from_secs(20)), look: None, fresh };
     std::thread::spawn(move || { d.run(rx); drop(lock); }); Ok((child, Box::new(Line(tx, vec![]))))
 }
 
@@ -191,7 +233,7 @@ struct Driver { /** Takes the browser's windows, when they go into ours, and whi
     /// Sessions: the page each belongs to, and what it is for.
     lines: HashMap<String, (String, Kind)>, /** Where our script runs: in every frame of each session. */ worlds: HashMap<String, Vec<i64>>, /** The scripts that tell pages an agent is at work. */ marks: HashMap<String, String>, frames: HashMap<String, String>, k: f32, turn: u32, zooms: HashMap<String, f64>, pics: Sender<Frame>, /** What waits until we know who the browser is. */ held: Vec<Value>, dir: PathBuf, agent: Value, downloads: HashMap<String, (String, PathBuf)>, opened: Option<(String, String, Instant)>, over: bool,
     /// When it should have said something.
-    late: Option<Instant>, /** When to see whether it opened something else. */ look: Option<Instant> }
+    late: Option<Instant>, /** When to see whether it opened something else. */ look: Option<Instant>, /** Where to note that this profile is the one from now on, once it has answered. */ fresh: Option<(PathBuf, u32)> }
 #[derive(Clone, Copy, PartialEq)] enum Kind { Page, Frame, Tools, /** Where the exact pictures of a page come from. */ Second }
 
 /// Chromium's own flags for keys held, as the DevTools protocol counts them.
@@ -215,7 +257,7 @@ impl Driver {
 
     fn run(&mut self, rx: Receiver<In>) {
         self.ask("", "Browser.getVersion", json!({}), |d, v| {
-            d.late = None; if !d.agent.is_null() { return; }
+            d.late = None; if let Some((f, n)) = d.fresh.take() { let turn = d.turn; std::thread::spawn(move || { std::thread::sleep(Duration::from_secs(8)); if TURN.load(SeqCst) == turn { let _ = std::fs::write(f, n.to_string()); } }); } d.say("", json!({ "is": "here" })); if !d.agent.is_null() { return; }
             let v = &v["result"]; let major = st(v, "product").rsplit('/').next().unwrap_or("").split('.').next().unwrap_or("").to_owned(); let ua = st(v, "userAgent").replace("HeadlessChrome", "Chrome");
             d.ask("", "Target.createTarget", json!({ "url": "chrome://version", "background": true }), move |d, v| { let t = st(&v["result"], "targetId").to_owned(); d.ask("", "Target.attachToTarget", json!({ "targetId": t, "flatten": true }), move |d, v| { let l = st(&v["result"], "sessionId").to_owned(); d.meet(l, t, ua, major, 40); }); });
         });

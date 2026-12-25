@@ -86,7 +86,7 @@ struct Engine { child: Child, line: Box<dyn Write + Send> }
 #[derive(Default)]
 pub struct Web { /** The page whose own menu is open. */ pub own_menu: Option<String>, /** This window, by the number other programs know it by (0: none), and where it is on the screen (on X11 the engine finds that out itself). */ pub host: u64, pub spot: (i32, i32), engine: Option<Engine>, /** Places for pages that have a window of their own. */ pub slots: crate::slot::Slots, given: u64, pub pages: HashMap<String, Page>, idle: Option<Instant>,
     /// The user's own browser to draw pages with, if one was chosen. Whether such a one is in use: it has a clipboard of its own.
-    pub browser: String, pub alien: bool, /** Its windows can't be had here: it sends pictures. */ pictures: bool,
+    pub browser: String, pub alien: bool, /** Its windows can't be had here: it sends pictures. */ pictures: bool, /** It has answered since it was started, and how often it stopped before that. */ here: bool, stage: u32, since: Option<Instant>,
     /// The pages on the screen. Whether the one with the live parts of chats draws too.
     seen: Vec<String>, pub keep: bool,
     /// Pages an agent uses, for how long yet: they go on being drawn, seen or not.
@@ -169,7 +169,7 @@ impl Web {
         if own.as_ref().is_some_and(|w| !cages(w)) && self.browser.is_empty() { if crate::driver::browsers().is_empty() { return Err("This system doesn't let the built-in browser engine use its sandbox. Install Chrome, Chromium, Edge or Brave, or the .deb package of TerminalVibe, or start it with --no-sandbox".into()); } own = None; }
         let other = if !self.browser.is_empty() { Some(std::path::PathBuf::from(&self.browser)) } else if own.is_none() { Some(crate::driver::browsers().into_iter().next().ok_or("Web pages need terminalvibe-web and its files next to this program, or a browser like Chrome, Chromium, Edge or Brave on this computer")?.1) } else { None };
         self.alien = other.is_some();
-        if let Some(exe) = other { let (child, line) = crate::driver::start(&exe, k, turn, self.takes_windows()).map_err(|e| format!("{} could not start: {e}", exe.display()))?; self.engine = Some(Engine { child, line }); return Ok(()); }
+        if let Some(exe) = other { self.here = false; self.since = Some(Instant::now()); let (child, line) = crate::driver::start(&exe, k, turn, self.takes_windows(), self.stage).map_err(|e| format!("{} could not start: {e}", exe.display()))?; self.engine = Some(Engine { child, line }); return Ok(()); }
         let exe = own.unwrap();
         let mut c = tv_core::sys::command(exe);
         // Pages are copied from the main memory: drawing them there is lighter than fetching them from a graphics card, unless that is wanted.
@@ -280,11 +280,22 @@ impl Web {
     /// The app ends: the engine may begin to, while other things are put away.
     pub fn bye(&mut self) { if self.engine.is_some() { self.say("", "end", json!({})); } }
     pub fn end(&mut self) { self.say("", "end", json!({})); if let Some(mut e) = self.engine.take() { std::thread::spawn(move || { for _ in 0..50 { if !matches!(e.child.try_wait(), Ok(None)) { return; } std::thread::sleep(std::time::Duration::from_millis(100)); } let _ = e.child.kill(); let _ = e.child.wait(); }); } }
+    /// It has answered.
+    pub fn answered(&mut self) { self.here = true; if self.stage > 0 { eprintln!("[web] the browser runs now, at the {} start", ["second", "third", "fourth"][self.stage.min(3) as usize - 1]); } }
     /// The engine has ended by itself. True when that was the one in use.
     pub fn over(&mut self, pid: u32) -> bool {
         if self.engine.as_ref().is_none_or(|e| e.child.id() != pid) { return false; }
-        self.slots.over(); if let Some(mut e) = self.engine.take() { std::thread::spawn(move || e.child.wait()); } crate::hands::unanswered(None);
-        for p in self.pages.values_mut().filter(|p| p.live) { (p.live, p.pic, p.loading, p.picking) = (false, None, false, false); p.failed = Some(Fault::Engine(if self.alien { "The browser stopped. Is it one based on Chromium?" } else { "The browser engine stopped." }.into())); }
+        let mut code = None; if let Some(mut e) = self.engine.take() { if self.alien { for _ in 0..40 { code = e.child.try_wait().ok().flatten(); if code.is_some() { break; } std::thread::sleep(Duration::from_millis(5)); } } std::thread::spawn(move || e.child.wait()); }
+        self.slots.over(); crate::hands::unanswered(None); let why = if self.alien { crate::driver::why(code) } else { String::new() };
+        if self.alien {
+            // (Some answer, and fall over what they find in their profile a moment later.)
+            let soon = !self.here || self.since.is_some_and(|t| t.elapsed() < Duration::from_secs(6));
+            eprintln!("[web] the browser stopped{}. {why}", if self.here { "" } else { " before it said anything" });
+            // It is tried again in other ways: with less asked of it, then with an empty profile, then without windows.
+            if soon && self.stage < 3 { self.stage += 1; if self.stage == 3 { self.pictures = true; } for p in self.pages.values_mut() { (p.live, p.pic, p.loading, p.picking, p.shown, p.failed) = (false, None, false, false, false, None); } return true; }
+            if soon { self.stage = 0; self.pictures = false; }
+        }
+        for p in self.pages.values_mut().filter(|p| p.live) { (p.live, p.pic, p.loading, p.picking) = (false, None, false, false); p.failed = Some(Fault::Engine(if !self.alien { "The browser engine stopped.".into() } else if self.here && self.since.is_some_and(|t| t.elapsed() >= Duration::from_secs(6)) { format!("The browser stopped. {why}") } else { format!("The browser stops as soon as it is started. Is it one based on Chromium? {why}") })); }
         true
     }
     pub fn focus(&mut self, on: Option<&str>) {
@@ -303,7 +314,7 @@ impl Web {
     pub fn put(&mut self, id: &str, c: Picture) { if let Some(p) = self.pages.get_mut(id) { p.news = vec![Rect::new(0, 0, c.w, c.h)]; p.pic = Some(c); } }
     /// Another engine from now on: the pages load again in it, once they are seen.
     pub fn other(&mut self, browser: String) {
-        self.browser = browser; if self.engine.is_none() { return; } crate::driver::TURN.fetch_add(1, SeqCst); self.end(); self.slots.over(); crate::hands::unanswered(None); self.pages.retain(|id, _| !id.ends_with("#tools"));
+        if browser != self.browser { self.stage = 0; self.pictures = false; } self.browser = browser; if self.engine.is_none() { return; } crate::driver::TURN.fetch_add(1, SeqCst); self.end(); self.slots.over(); crate::hands::unanswered(None); self.pages.retain(|id, _| !id.ends_with("#tools"));
         for p in self.pages.values_mut() { (p.live, p.pic, p.loading, p.picking, p.shown, p.failed) = (false, None, false, false, false, None); }
     }
     pub fn picture(&mut self, id: &str, v: &Value) {
