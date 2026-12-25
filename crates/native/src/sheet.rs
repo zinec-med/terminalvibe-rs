@@ -18,6 +18,8 @@ pub trait Sheet {
     fn text(&mut self, _a: &mut App, _t: &str) {}
     /// The field that is typed in: the mouse marks in it.
     fn typing(&mut self) -> Option<&mut Field> { None }
+    /// A list is open, or a shortcut is being asked for: Enter is for that, not for the field.
+    fn listing(&self) -> bool { false }
     /// The right button on a part.
     fn right(&mut self, _a: &mut App, _part: u32, _at: (i32, i32)) {}
     /// What its menu or its question said (`Act::Sheet`), and whether it stays open.

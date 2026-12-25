@@ -222,6 +222,8 @@ impl Job {
     }
 }
 
+/// Without the command it begins with: chosen from the list, that is a chip among the files, and the app's own commands mind files.
+fn besides(t: &str, files: Vec<Value>) -> Vec<Value> { let w = t.split_whitespace().next().unwrap_or(""); if !["/clear", "/login", "/side", "/btw"].iter().any(|c| w.eq_ignore_ascii_case(c)) { return files; } files.into_iter().filter(|f| f["skill"] != "command" || !st(f, "mention").eq_ignore_ascii_case(w)).collect() }
 /// What is asked with "/side …" or "/btw …".
 pub fn side_ask(t: &str) -> Option<&str> { let n = t.find(char::is_whitespace).unwrap_or(t.len()); (t[..n].eq_ignore_ascii_case("/side") || t[..n].eq_ignore_ascii_case("/btw")).then(|| t[n..].trim()) }
 
@@ -413,7 +415,7 @@ impl App {
         match mode { "Continue" => return self.resume_chat(id), "Stop" => return, _ if c.edge.away != 0 => return self.say("This thread is working in another app"), "Schedule message" => return self.schedule_chat(id), _ => {} }
         if c.editing.is_none() && self.switching.as_ref().is_some_and(|d| *d == self.chat_cwd(id)) { return self.say("Wait for the project branch switch to finish."); } let Some(c) = self.chats.get_mut(id) else { return };
         if c.editing.is_none() && c.edit.text.trim().eq_ignore_ascii_case("/skills") { self.set_draft(id, "$", vec![]); return self.hint(id); }
-        let typed = c.edit.text.trim().to_owned(); let files = c.files.clone(); let text = message(&typed, &files); if text.is_empty() { return; }
+        let typed = c.edit.text.trim().to_owned(); let files = besides(&typed, c.files.clone()); let text = message(&typed, &files); if text.is_empty() { return; }
         if let Some(q) = c.editing.take() { self.chat_set(id, |c| if let Some(m) = list(c, "queuedMessages").iter_mut().find(|m| m["id"] == q.as_str()) { m["text"] = json!(text); m["typed"] = json!(typed); m["files"] = json!(files); }); let v = self.chat_of(id); let c = self.chats.get_mut(id).unwrap(); c.edit.set(st(&v, "draft")); c.files = v["draftFiles"].as_array().cloned().unwrap_or_default(); c.chips(); return self.redraw_chat(id); }
         // A question that takes words: they are typed here.
         if let Some(i) = c.live.as_ref().and_then(|l| l.ask.as_ref()).and_then(|a| a["options"].as_array()?.iter().position(|o| yes(&o["input"]))).filter(|_| !typed.starts_with('/')) { self.clear_draft(id); return self.answer_chat(id, i, Some(text)); }
@@ -426,7 +428,7 @@ impl App {
     pub fn resume_chat(&mut self, id: &str) { let v = self.chat_of(id); if let Some(c) = self.chats.get_mut(id) { c.resuming = true; } let last = v["stopped"].as_array().and_then(|s| s.iter().rev().find(|m| !yes(&m["resume"]) && yes(&m["text"]))).map(|m| st(m, "text").to_owned()); let t = last.map_or(RESUME.into(), |l| format!("{RESUME}. The interrupted request was: {l}")); self.deliver(id, json!({ "id": crate::model::uuid(), "text": t, "typed": t, "files": [], "resume": true, "after": now() }), false, false); }
     /// Give a message to the agent: to the one that runs, or to one that is started for it.
     pub fn deliver(&mut self, id: &str, m: Value, steer: bool, queued: bool) {
-        let typed = m["typed"].as_str().unwrap_or(st(&m, "text")).trim().to_owned(); let files = m["files"].as_array().cloned().unwrap_or_default();
+        let typed = m["typed"].as_str().unwrap_or(st(&m, "text")).trim().to_owned(); let files = besides(&typed, m["files"].as_array().cloned().unwrap_or_default());
         if files.is_empty() && typed.eq_ignore_ascii_case("/clear") { return self.new_thread(id); } if files.is_empty() && typed.eq_ignore_ascii_case("/login") { return self.chat_sign_in(id); }
         self.leave_cli(id);
         self.chat_set(id, |c| { if !yes(&c["title"]) && !typed.is_empty() { c["title"] = json!(typed.lines().next().unwrap_or("").chars().take(80).collect::<String>()); c["untitled"] = json!(true); } c["updatedAt"] = json!(now()); c.as_object_mut().map(|c| for k in ["lastFailed", "unseenError", "unseenCompletion"] { c.remove(k); }); for s in c["stopped"].as_array_mut().into_iter().flatten() { if s["nextAt"].is_null() { s["nextAt"] = json!(now()); } } });
@@ -678,6 +680,11 @@ impl App {
         let mut c = Chat::default(); assert!(!c.runs()); c.live = Some(Live { idle_at: now(), ..Default::default() }); assert!(!c.runs(), "it waits for the next message"); let mut on = |f: &dyn Fn(&mut Live)| { let mut l = Live { idle_at: now(), ..Default::default() }; f(&mut l); c.live = Some(l); c.runs() };
         assert!(on(&|l| l.busy = true)); assert!(on(&|l| l.ask = Some(json!({})))); assert!(on(&|l| l.compacting = true)); assert!(on(&|l| l.tasks = vec![json!({ "id": "a" })])); assert!(!on(&|_| {}));
         c.turn = Some(Turn { since: now() + 5, ..Default::default() }); assert!(c.runs(), "sent, and not begun"); c.turn = Some(Turn { since: now() - 5000, ..Default::default() }); assert!(!c.runs(), "answered");
+    }
+    #[test]
+    fn a_command_from_the_list_is_no_file() {
+        let chip = json!({ "at": true, "skill": "command", "mention": "/clear", "name": "/clear" }); let file = json!({ "mention": "[File 1]", "path": "/a" });
+        assert!(besides("/clear", vec![chip.clone()]).is_empty()); assert_eq!(besides("/clear", vec![chip.clone(), file.clone()]).len(), 1); assert_eq!(besides("tell me what /clear does", vec![chip]).len(), 1); assert_eq!(besides("", vec![file]).len(), 1);
     }
     #[test] fn messages() { assert_eq!(message("look at [File 1]now", &[json!({ "mention": "[File 1]", "path": "/a b.rs" })]), "look at \"/a b.rs\" now"); assert_eq!(message("yes", &[json!({ "cite": "one\ntwo", "reply": true })]), ">\n> one\n> two\n\nyes"); }
 }

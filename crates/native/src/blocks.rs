@@ -196,6 +196,8 @@ impl App {
     pub fn block_pic(&self) -> Option<&crate::web::Picture> { Some(self.planned()?.0) }
     /// A block's place in the page's picture, in pixels.
     pub fn block_at(&self, id: u64) -> Option<Rect> { let p = self.planned()?.1.at.get(&id).filter(|p| p.0 >= 0.0 && p.1 > 0.0)?; let k = self.scale; Some(Rect::new(0, (p.0 * k).round() as i32, i32::MAX / 4, (p.1 * k).round() as i32)) }
+    /// A picture in another size comes, and is often empty at first: until it isn't, the last one shows.
+    pub fn blocks_keep(&mut self, id: &str) { if id != PAGE { return; } let Some(q) = self.page_plan().map(|(_, q)| Plan { gen: q.gen, h: q.h, at: q.at.clone() }) else { return }; if let Some(p) = self.web.pages.get_mut(PAGE).and_then(|p| p.pic.take()) { self.blocks.still = Some((p, q)); } }
     /// What the engine says of the page: it has painted, or it is gone.
     pub fn blocks_web(&mut self, is: &str) {
         match is { "paint" | "picture" => { if self.page_plan().is_some() && self.blocks.still.take().is_some() && self.hover == Hit::Page(PAGE.into()) { self.to_page(PAGE, "move", json!({})); } if self.blocks.big.is_some() { self.all = true; } if let Some(p) = self.web.pages.get_mut(PAGE) { p.news.clear(); } let l: HashSet<String> = self.blocks.shown.iter().map(|s| s.0.clone()).chain(self.blocks.near.keys().cloned()).collect(); for c in l { if let Some(c) = self.chats.get_mut(&c) { c.news = true; } } }

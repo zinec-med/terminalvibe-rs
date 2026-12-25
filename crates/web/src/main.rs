@@ -46,7 +46,7 @@ impl Picture {
 }
 
 #[derive(Default)]
-struct Page { /** Listens to its players, once it made a sound. */ ear: Option<Ear>, /** Where the right button went down on the screen (on X11: in the window), when the engine may show its menu for it; and where that menu is. */ own: Option<(i32, i32, std::time::Instant)>, own_at: Option<(i32, i32)>, take: u64, cut: bool, closing: bool, of: Option<String>, spot: Option<(i32, i32)>, n: u64, /** How often it went out of sight. */ hid: u32, find: Option<(String, bool)>, browser: Option<Browser>, w: i32, h: i32, k: f32, shown: bool, focus: bool, /** It has a window of its own in the app's window: then the mouse, the keys and what it draws are its own affair. */ direct: bool, /** The keys that are the app's also in there: the held ones, and which. */ keys: Vec<(u32, String)>, zoom: f64, pic: Option<Picture>, old: VecDeque<Picture>, menu: Option<Rect>, menu_px: (Vec<u8>, i32, i32), watch: Option<Registration>, waiting: Vec<Value> }
+struct Page { /** How often its size changed. */ sizes: u32, /** Listens to its players, once it made a sound. */ ear: Option<Ear>, /** Where the right button went down on the screen (on X11: in the window), when the engine may show its menu for it; and where that menu is. */ own: Option<(i32, i32, std::time::Instant)>, own_at: Option<(i32, i32)>, take: u64, cut: bool, closing: bool, of: Option<String>, spot: Option<(i32, i32)>, n: u64, /** How often it went out of sight. */ hid: u32, find: Option<(String, bool)>, browser: Option<Browser>, w: i32, h: i32, k: f32, shown: bool, focus: bool, /** It has a window of its own in the app's window: then the mouse, the keys and what it draws are its own affair. */ direct: bool, /** The keys that are the app's also in there: the held ones, and which. */ keys: Vec<(u32, String)>, zoom: f64, pic: Option<Picture>, old: VecDeque<Picture>, menu: Option<Rect>, menu_px: (Vec<u8>, i32, i32), watch: Option<Registration>, waiting: Vec<Value> }
 thread_local! { static PAGES: RefCell<HashMap<String, Page>> = RefCell::default(); static OVER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
 fn with<R>(id: &str, f: impl FnOnce(&mut Page) -> R) -> Option<R> { PAGES.with(|p| p.borrow_mut().get_mut(id).map(f)) }
 fn browser(id: &str) -> Option<Browser> { with(id, |p| p.browser.clone())? }
@@ -131,7 +131,7 @@ fn told(v: Value) {
     } }
     let mouse = || MouseEvent { x: (n("x") as f32 * k) as i32, y: (n("y") as f32 * k) as i32, modifiers: n("m") as u32 };
     match &*what {
-        "size" => { let k = with(&id, |p| { let k = p.k; size(&v, p); k != p.k }); if k == Some(true) { h.notify_screen_info_changed(); if flat() { h.set_zoom_level(with(&id, |p| p.zoom + scales(p.k).1).unwrap_or(0.0)); } } h.was_resized(); }
+        "size" => { let k = with(&id, |p| { let k = p.k; size(&v, p); k != p.k }); if k == Some(true) { h.notify_screen_info_changed(); if flat() { h.set_zoom_level(with(&id, |p| p.zoom + scales(p.k).1).unwrap_or(0.0)); } } h.was_resized(); if !direct(&id) { fits(id.clone(), 0); } }
         "show" => { let on = v["on"] == true; if !on { rests(id.clone()); } if with(&id, |p| std::mem::replace(&mut p.shown, on)) != Some(on) { h.was_hidden((!on).into()); if on { h.invalidate(PaintElementType::VIEW); } } }
         "focus" => { let on = v["on"] == true; with(&id, |p| p.focus = on); h.set_focus(on.into()); }
         // The engine's menu goes when the page loses the keyboard; that comes back at once.
@@ -366,6 +366,15 @@ wrap_render_handler! { struct Draw { id: String } impl RenderHandler {
         match new { None => {} Some(Some(fd)) => say(json!({ "is": "picture", "fd": fd, "w": w, "h": h }), id), Some(None) => { let l: Vec<[i32; 4]> = parts.unwrap_or(&whole).iter().map(|r| [r.x, r.y, r.width, r.height]).collect(); say(json!({ "is": "paint", "parts": l }), id); } }
     }
 } }
+/// Many sizes in a row, and the engine may leave out the last one: then its picture is asked for again.
+fn fits(id: String, n: u32) {
+    let Some(at) = with(&id, |p| { if n == 0 { p.sizes += 1; } p.sizes }) else { return };
+    util::later(if n == 0 { 120 } else { 300 }, move || {
+        let Some((want, got)) = with(&id, |p| (p.sizes == at && p.shown && !p.closing).then(|| ((p.w, p.h), p.pic.as_ref().map(|c| (c.w, c.h))))).flatten() else { return }; let Some(h) = browser(&id).and_then(|b| b.host()) else { return };
+        // The first picture in a size can be an empty one.
+        if n == 0 { h.invalidate(PaintElementType::VIEW); } if got.is_none_or(|g| (g.0 - want.0).abs() > 2 || (g.1 - want.1).abs() > 2) { h.was_resized(); h.invalidate(PaintElementType::VIEW); if n < 8 { fits(id.clone(), n + 1); } }
+    });
+}
 /// A page with its own window zooms by itself, and tells nobody: it is asked now and then.
 fn zooms(id: String) { util::later(500, move || { let Some(h) = browser(&id).and_then(|b| b.host()).filter(|_| with(&id, |p| p.closing) == Some(false)) else { return }; if with(&id, |p| p.shown) == Some(true) { let l = h.zoom_level(); if with(&id, |p| (std::mem::replace(&mut p.zoom, l) - l).abs() > 0.001) == Some(true) { say(json!({ "is": "zoomed", "level": l }), &id); } } zooms(id); }); }
 static POPUPS: AtomicU32 = AtomicU32::new(0);

@@ -164,7 +164,8 @@ impl App {
                 s.fade = if spots.is_empty() || area * 6 > w as i64 * whole.h as i64 { None } else { let mut f = Fade { spots, from: vec![], to: vec![], grow: None, turn: false, at: Instant::now(), ms: 150.0 }; for r in &f.spots { take(&s.old, w, *r, &mut f.from); } f.lit(px, w, &quick); f.learn(px, w); Some(f) };
             } else if hard { s.fade = None; } else if let Some(f) = &mut s.fade { f.learn(px, w); }
         }
-        if let Some(f) = &s.fade { match (card, f.over()) { (true, true) => f.settle_card(self.deck()), (true, _) => f.paint_card(self.deck()), (_, true) => f.settle(px, w), _ => f.paint(px, w) } if f.spots.first() == Some(&whole) { all = true; } else { hurt.extend(&f.spots); } if f.over() { s.fade = None; } }
+        // Asked once: were its time up only after it is painted, it would stay as it is then, not quite there.
+        if let Some(f) = &s.fade { let over = f.over(); match (card, over) { (true, true) => f.settle_card(self.deck()), (true, _) => f.paint_card(self.deck()), (_, true) => f.settle(px, w), _ => f.paint(px, w) } if f.spots.first() == Some(&whole) { all = true; } else { hurt.extend(&f.spots); } if over { s.fade = None; } }
         self.floats(px, &mut s, &mut hurt); self.motion.show = s; if all { vec![] } else if hurt.is_empty() { vec![Rect::new(0, 0, 1, 1)] } else { hurt }
     }
     fn deck(&mut self) -> &mut Deck { self.fonts.deck.as_mut().unwrap() }

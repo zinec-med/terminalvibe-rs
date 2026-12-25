@@ -373,7 +373,7 @@ impl App {
                 else if self.web.pages.remove(&id).is_some() && self.model.of_tab(&id).is_some() { self.drop_tab(&id); self.changed(); }
                 return;
             }
-            "picture" => { self.web.picture(&id, v); if live { self.blocks_web("picture"); } return; } "tab" | "menu" | "state" | "went" | "url" | "title" | "icon" | "asks" if live => return, "gone" | "failed" | "paint" if live => return self.blocks_web(v["is"].as_str().unwrap_or("")),
+            "picture" => { self.blocks_keep(&id); self.web.picture(&id, v); if live { self.blocks_web("picture"); } return; } "tab" | "menu" | "state" | "went" | "url" | "title" | "icon" | "asks" if live => return, "gone" | "failed" | "paint" if live => return self.blocks_web(v["is"].as_str().unwrap_or("")),
             "image" => { if let Some((w, h, px)) = self.web.copied(v) { clip_pic(crate::pics::Pic { w: w as i32, h: h as i32, px }); } return; }
             "file" => return crate::files::choose(crate::ask::File::Page(id, crate::ask::Wish { many: v["many"] == true, folder: v["folder"] == true, kinds: v["kinds"].as_array().into_iter().flatten().filter_map(|k| k.as_str().map(str::to_owned)).collect() })),
             "pick" => return self.page_pick(&id, v),
@@ -568,7 +568,7 @@ impl App {
     fn page_keys(&self, id: &str) -> Value {
         let mut l: Vec<(u32, String)> = crate::SHORTCUTS.iter().map(|s| self.bound(s.0)).filter_map(|s| { let on = |k: &str, n: u32| if s[k] == true { n } else { 0 }; let k = s["key"].as_str().filter(|k| !k.is_empty() && *k != "Click")?; Some((on("shift", 2) | on("ctrl", 4) | on("alt", 8) | on("meta", 128), k.to_owned())) }).collect();
         let mut add = |held: u32, k: &str| if !l.iter().any(|x| x.0 == held && x.1.eq_ignore_ascii_case(k)) { l.push((held, k.into())); };
-        if self.filled.is_some() { add(0, "Escape"); } add(4, "Tab"); add(6, "Tab"); add(0, "F12"); add(6, "i"); if !id.ends_with("#tools") { for (h, k) in [(4, "f"), (4, "l"), (8, "d"), (0, "F6"), (4, "h"), (4, "r"), (0, "F5"), (6, "r"), (4, "F5"), (8, "ArrowLeft"), (8, "ArrowRight"), (4, "="), (6, "="), (4, "+"), (6, "+"), (4, "-"), (6, "-"), (4, "0")] { add(h, k); } }
+        if self.filled.is_some() { add(0, "Escape"); } add(4, "Tab"); add(6, "Tab"); add(4, ","); add(0, "F12"); add(6, "i"); if !id.ends_with("#tools") { for (h, k) in [(4, "f"), (4, "l"), (8, "d"), (0, "F6"), (4, "h"), (4, "r"), (0, "F5"), (6, "r"), (4, "F5"), (8, "ArrowLeft"), (8, "ArrowRight"), (4, "="), (6, "="), (4, "+"), (6, "+"), (4, "-"), (6, "-"), (4, "0")] { add(h, k); } }
         if self.owner().is_some_and(|o| self.talks(&o)) { add(4, "j"); add(12, "b"); add(4, "w"); }
         json!(l)
     }
@@ -579,7 +579,7 @@ impl App {
         if c == "Escape" && self.filled.is_some() { return self.unfill(true); }
         self.untip(); if self.beside_key_(c2, v["again"] == true, m) { return; }
         let pressed = keys::with(m, &key); if let Some((name, _, _)) = crate::SHORTCUTS.iter().find(|s| keys::same(&self.bound(s.0), &pressed)) { if self.shortcut(name) { return; } }
-        if c == "Tab" { return self.next_tab(if m.shift_key() { -1 } else { 1 }); } self.web_key_(&c, m);
+        if c == "," && m.control_key() { return self.settings_page(None); } if c == "Tab" { return self.next_tab(if m.shift_key() { -1 } else { 1 }); } self.web_key_(&c, m);
     }
     /// A page with a window of its own has the keyboard now: as if this window had seen the click on it.
     fn page_takes(&mut self, id: &str) {
@@ -1651,13 +1651,13 @@ impl App {
             self.untip();
             if self.is_key(e, "quitApp") && !self.sheet.as_ref().is_some_and(|s| s.grabs()) { return self.act(Act::Quit, false); }
             // Left alone, its field does nothing with Enter either.
-            let was = self.typing().map(|f| (f as *const Field as usize, f.off.get())); if e.logical_key == Key::Named(NamedKey::Enter) && was.is_some_and(|w| w.1) { return; }
+            let was = self.typing().map(|f| (f as *const Field as usize, f.off.get())); if e.logical_key == Key::Named(NamedKey::Enter) && was.is_some_and(|w| w.1) && !self.sheet.as_ref().is_some_and(|s| s.listing()) { return; }
             self.sheet(|s, a| s.key(a, e, m)); if let Some(f) = self.typing() { if was.map(|w| w.0) != Some(f as *const Field as usize) { f.off.set(false); } } return;
         }
         if self.filled.is_some() && e.logical_key == Key::Named(NamedKey::Escape) { return self.unfill(true); }
         if self.beside_key(e, m) { return self.untip(); }
         if let Some((name, _, _)) = crate::SHORTCUTS.iter().find(|s| self.is_key(e, s.0)) { if self.shortcut(name) { return; } }
-        if m.control_key() && !m.alt_key() && !m.super_key() && matches!(&e.logical_key, Key::Character(c) if c == ",") && self.web_active().is_none() { return self.settings_page(None); }
+        if m.control_key() && !m.alt_key() && !m.super_key() && matches!(&e.logical_key, Key::Character(c) if c == ",") { return self.settings_page(None); }
         if let (Key::Named(NamedKey::Tab), true, false) = (&e.logical_key, m.control_key(), m.alt_key()) { return self.next_tab(if m.shift_key() { -1 } else { 1 }); }
         self.untip();
         if self.shelf.typing != 0 { return self.shelf_key(e); }
