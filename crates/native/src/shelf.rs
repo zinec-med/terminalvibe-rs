@@ -136,6 +136,8 @@ impl App {
     pub fn put_off(&self) -> Vec<(String, i64, bool)> { every(self).filter_map(|(id, _, c, _, _)| { let t = c["snoozedUntil"].as_i64()?; Some((id.to_owned(), t, c["updatedAt"].as_i64().unwrap_or(0) > c["snoozedAt"].as_i64().unwrap_or(0))) }).collect() }
     fn thread_off(&self, id: &str) -> bool { self.thread_chat(id).is_some_and(|c| c["snoozedUntil"].as_i64().unwrap_or(0) > now()) }
     pub fn thread_flag(&mut self, id: &str, k: &str, on: bool) { let k = k.to_owned(); self.thread_set(id, |c| { let Some(o) = c.as_object_mut() else { return }; if on { o.insert(k.clone(), if k == "settledAt" { json!(now()) } else { json!(true) }); if k == "settledAt" { o.remove("keptAt"); } } else { o.remove(&k); if k == "settledAt" { o.insert("keptAt".into(), json!(now())); } } }); }
+    /// Say what became of a thread, with a way back.
+    pub fn put_away(&mut self, what: &str, id: &str, back: &str) { let t: String = self.thread_title(id).chars().take(60).collect(); self.toast(crate::toasts::Toast::new(crate::toasts::Kind::Plain, format!("“{}” is {what}", t.trim())).with("Undo", Act::Shelf(back.into(), id.into()))); }
     /// The title of the chat with this key, open or not.
     /// When the other chats worked in this folder: from, to.
     pub fn others_in(&self, id: &str, cwd: &str) -> Vec<(i64, i64)> {
@@ -182,8 +184,8 @@ impl App {
             On::Filter => self.shelf_filter(), On::New => self.palette(crate::palette::Mode::Projects), On::Edge => self.drag = Some(crate::app::Drag::Shelf(self.pointer().1 - self.shelf_low().map_or(0, |r| r.y))),
             On::Sec(s) => { let was = self.shelf.folds.get(&s).copied().unwrap_or(s == "settled" || s == "snoozed"); self.shelf.folds.insert(s, !was); } On::More(s) => *self.shelf.shown.entry(s).or_insert(10) += 25,
             On::Settle(id) if self.thread_off(&id) => self.snooze(&id, 0),
-            On::Settle(id) => { let c = self.thread_chat(&id).unwrap_or_default(); let up = rows(self).iter().find(|r| r.id == id).map_or(0, |r| r.updated); let on = settled(&c, up, now()) == 0; self.thread_flag(&id, "settledAt", on); }
-            On::Unpin(id) => self.thread_flag(&id, "pinned", false), On::Kids(id) => { let o = self.thread_chat(&id).is_some_and(|c| yes(&c["kidsOpen"])); self.thread_flag(&id, "kidsOpen", !o); }
+            On::Settle(id) => { let c = self.thread_chat(&id).unwrap_or_default(); let up = rows(self).iter().find(|r| r.id == id).map_or(0, |r| r.updated); let on = settled(&c, up, now()) == 0; self.thread_flag(&id, "settledAt", on); if on { self.put_away("settled", &id, "settle"); } }
+            On::Unpin(id) => { self.thread_flag(&id, "pinned", false); self.put_away("no longer pinned", &id, "pin"); } On::Kids(id) => { let o = self.thread_chat(&id).is_some_and(|c| yes(&c["kidsOpen"])); self.thread_flag(&id, "kidsOpen", !o); }
             On::Parent(id) => if let Some(p) = self.thread_chat(&id).and_then(|c| c["forkOf"].as_str().map(str::to_owned)) { self.open_thread(&p); },
             On::Card(id) => if n == 2 && typing != 2 { self.rename_thread(&id); } else { let id2 = id.clone(); self.drag = Some(crate::app::Drag::Thread(id2, false)); },
             On::Kid(id) => self.open_thread(&id), On::Usage => self.open_usage(), On::Updates => self.open_updates(), On::Pulls => self.shortcut_later("pullRequests"), On::Issues => self.shortcut_later("issues"),
@@ -228,7 +230,7 @@ impl App {
             "only" => { self.shelf.only = if id == "*" { None } else { Some(id.into()) }; tv_core::store::set("tv-threads-project", self.shelf.only.as_deref()); self.shelf.top = 0; }
             "shelf" => { let mut h = self.shelves_hidden(); if h.contains(&id.to_owned()) { h.retain(|s| s != id); } else { h.push(id.into()); } crate::settings::put(self, "thread.shelvesHidden", json!(h)); }
             "open" => self.open_thread(id), "parent" => self.shelf_click(On::Parent(id.into()), 1), "rename" => if self.shelf_open() && self.hits.iter().any(|h| h.1 == Hit::Shelf(On::Card(id.into()))) { self.rename_thread(id); } else { let t = self.thread_title(id); self.ask_line(Dialog::line("Rename thread", &t, Act::Shelf("named".into(), id.into()))); },
-            "title" => self.retitle(id), "pin" | "unpin" => self.thread_flag(id, "pinned", what == "pin"), "settle" => self.shelf_click(On::Settle(id.into()), 1), "stop" => { self.end_agent(id); self.leave_cli(id); self.redraw_chat(id); } "terminal" => { self.go_to(id); if self.talks(id) { self.flip(id); } } "copy" => crate::app::set_clip(id.to_owned(), false),
+            "title" => self.retitle(id), "pin" => self.thread_flag(id, "pinned", true), "unpin" => self.shelf_click(On::Unpin(id.into()), 1), "settle" => self.shelf_click(On::Settle(id.into()), 1), "stop" => { self.end_agent(id); self.leave_cli(id); self.redraw_chat(id); } "terminal" => { self.go_to(id); if self.talks(id) { self.flip(id); } } "copy" => crate::app::set_clip(id.to_owned(), false),
             "delete" if !sure => { let t = self.thread_title(id); let what = if self.thread_chat(id).is_some_and(|c| yes(&c["side"])) { "side chat" } else { "thread" }; self.ask_line(Dialog { ready: true, danger: true, label: format!("Delete {what} \"{t}\"? Its saved history is removed."), ok: "Delete", act: Act::Shelf("delete".into(), id.into()), ..Default::default() }); }
             "unread" | "read" => self.set_unread(id, what == "unread"), "wake" => self.snooze(id, 0),
             "snooze" => self.ask_line(Dialog { ok: "Snooze", ..Dialog::line("Snooze for how long, or until when? Like 2h, 45m or 17:30", "1h", Act::Shelf("snooze-for".into(), id.into())) }),

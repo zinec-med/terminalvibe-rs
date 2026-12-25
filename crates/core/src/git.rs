@@ -226,6 +226,18 @@ fn origin(url: &str) -> Option<String> {
 fn github_repo(cwd: &Path) -> Option<String> { let r = git(cwd, &["remote", "get-url", "origin"]); if r.ok { origin(&r.out) } else { None } }
 pub(crate) fn https(v: &Value) -> bool { v["url"].as_str().is_some_and(|u| u.get(..8).is_some_and(|p| p.eq_ignore_ascii_case("https://"))) }
 
+/// The open issues of a project's repository, the newest hundred.
+pub fn issues(cwd: &Path) -> Value {
+    let Some(repo) = github_repo(cwd) else { return json!({ "error": "No github.com origin remote found for this project." }) };
+    let l: Vec<Value> = match gh(&["issue", "list", "--repo", &repo, "--state", "open", "--limit", "100", "--json", "number,title,url"]).map(|o| serde_json::from_str(&o)) {
+        Ok(Ok(l)) => l,
+        _ => match crate::net::get_json(&format!("https://api.github.com/repos/{repo}/issues?state=open&per_page=100"), &[("Accept", "application/vnd.github+json")], 15) {
+            Some(Value::Array(l)) => l.iter().filter(|p| p["pull_request"].is_null()).map(|p| json!({ "number": p["number"], "title": p["title"], "url": p["html_url"] })).collect(),
+            _ => return json!({ "error": "Could not load issues." }),
+        },
+    };
+    json!({ "issues": l.into_iter().filter(https).collect::<Vec<_>>() })
+}
 pub fn pull_requests(cwd: &Path) -> Value {
     let Some(repo) = github_repo(cwd) else { return json!({ "error": "No github.com origin remote found for this project." }) };
     let pulls: Vec<Value> = match gh(&["api", "--hostname", "github.com", "--paginate", "--jq", ".[] | {number,title,url:.html_url,draft}", &format!("repos/{repo}/pulls?state=open&per_page=100")]) {

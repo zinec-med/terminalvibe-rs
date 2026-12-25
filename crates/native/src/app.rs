@@ -525,6 +525,7 @@ impl App {
         if by > now { return Some(by); }
         self.drop_by = None;
         let l = std::mem::take(&mut self.drops);
+        if let Hit::Shelf(crate::shelf::On::Card(t)) = self.at(self.mouse.0, self.mouse.1) { self.open_thread(&t); if let Some(id) = self.active().filter(|a| self.is_chat(a)) { self.chat_attach(&id, l); } return None; }
         if let Some(id) = match self.at(self.mouse.0, self.mouse.1) { Hit::Page(id) if id != crate::blocks::PAGE => Some(id), _ => None } { self.to_page(&id, "drop", json!({ "files": l })); } else if let Hit::Chat(id, _) = self.at(self.mouse.0, self.mouse.1) { self.focus(&id); self.chat_attach(&id, l); } else { let to = if let Hit::Term(t) = self.at(self.mouse.0, self.mouse.1) { Some(t) } else { self.active_tv().map(|t| t.0) }; if let Some(t) = to { self.drop_on_term(&t, &l); } }
         None
     }
@@ -1771,7 +1772,7 @@ impl App {
     pub fn dragged_in(&mut self, d: crate::droptarget::Drag) {
         use crate::droptarget::{Drag as In, TAKES}; use std::sync::atomic::Ordering::SeqCst;
         match d {
-            In::Over(text, x, y) => { self.mouse = (x, y); self.files_over = !text; self.text_over = text; self.drop_light(); TAKES.store(!text || self.text_place().is_some(), SeqCst); }
+            In::Over(text, x, y) => { self.mouse = (x, y); let row = if text { Hit::None } else { Some(self.at(x, y)).filter(|h| matches!(h, Hit::Shelf(crate::shelf::On::Card(_)))).unwrap_or(Hit::None) }; if row != self.hover { self.hover = row; self.all = true; } self.files_over = !text; self.text_over = text; self.drop_light(); TAKES.store(!text || self.text_place().is_some(), SeqCst); }
             In::Gone => { (self.files_over, self.text_over) = (false, false); self.drop_light(); }
             In::Files(l, x, y) => { self.mouse = (x, y); (self.files_over, self.text_over) = (false, false); self.drop_light(); self.drops = l; self.drop_by = Some(Instant::now()); self.drops(Instant::now()); }
             In::Text(t, x, y) => { self.mouse = (x, y); (self.files_over, self.text_over) = (false, false); let to = self.text_place(); self.drop_light(); if let Some(to) = to { self.text_dropped(&to, &t); } }

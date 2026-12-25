@@ -167,6 +167,7 @@ impl App {
         match k {
             "nextLayout" => self.next_plan(), "spreadPanes" => self.spread(), "typeAll" => self.type_all(), "paneNumbers" => self.number(), "swapNext" => self.trade(true), "swapPrev" => self.trade(false), "rotatePanes" => self.turn(true),
             "lastPane" => self.last_seat(true), "lastTab" => self.last_seat(false), "growLeft" => self.grow(-1, 0), "growRight" => self.grow(1, 0), "growUp" => self.grow(0, -1), "growDown" => self.grow(0, 1), "reopenTab" => self.reopen(), "prevPrompt" => return self.to_prompt(true), "nextPrompt" => return self.to_prompt(false), "copyMode" => return self.read_mode(), "nextAlert" => self.next_alert(), "openWork" => { let Some(h) = self.owner().filter(|o| self.talks(o)) else { return false }; if self.in_git(&h) { self.open_work(&h, "git"); } else { self.say("This chat's folder is not in a Git repository"); } } "pasteHistory" => self.palette(crate::palette::Mode::Clips),
+            "chatDetail" => { let v = crate::settings::value(self, "thread.detail"); let (v, t) = match v.as_str() { Some("answers") => ("steps", "Steps and thoughts are shown"), Some("steps") => ("all", "Everything is shown"), _ => ("answers", "Only answers are shown") }; crate::settings::put(self, "thread.detail", serde_json::json!(v)); self.say(t); self.all = true; }
             "shortcutList" => self.settings_page(Some("shortcuts")), "pickModel" | "effortUp" | "effortDown" | "nextAccess" => return self.pick_key(k),
             "restartTerminal" | "saveOutput" | "logOutput" | "watchTalk" | "watchHush" | "copyOutput" => { let Some((t, _)) = self.active_tv() else { return false }; let k = match k { "restartTerminal" => "restart", "saveOutput" => "saveOutput", "logOutput" => "logOutput", "watchTalk" => "watchTalk", "watchHush" => "watchHush", _ => "copyOutput" }; self.more(&t, k); }
             _ => match PLANS.iter().find(|p| p.1 == k) { Some(p) => self.plans(p.0, true), None => return false },
@@ -180,6 +181,9 @@ fn next_level(all: &[String], own: &str, now: &str, up: bool) -> Option<String> 
 }
 #[cfg(test)] mod tests {
     use super::*;
+    #[test] fn no_key_twice() {
+        let mut had = std::collections::HashMap::new(); for (id, key, _) in crate::SHORTCUTS { if !key.is_empty() { if let Some(o) = had.insert(key.to_lowercase(), id) { panic!("{key} is {o} and {id}"); } } }
+    }
     #[test] fn levels() {
         let l: Vec<String> = ["low", "medium", "high"].map(Into::into).into(); let n = |e: &str, up| super::next_level(&l, "medium", e, up); assert_eq!((n("default", true).as_deref(), n("default", false).as_deref()), (Some("high"), Some("low"))); assert_eq!((n("low", true).as_deref(), n("high", false).as_deref()), (Some("default"), Some("default"))); assert_eq!((n("high", true), n("low", false)), (None, None));
         let l = vec!["default".to_string(), "low".into()]; assert_eq!(super::next_level(&l, "default", "default", true).as_deref(), Some("low")); assert_eq!(super::next_level(&l, "default", "low", false).as_deref(), Some("default"));

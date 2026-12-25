@@ -575,6 +575,7 @@ impl App {
             Key::Character(k) if ctrl && !shift && !alt && k.eq_ignore_ascii_case("s") => return self.stash(id), Key::Character(k) if ctrl && !shift && !alt && k.eq_ignore_ascii_case("f") => return self.chat_find(id),
             Key::Character(k) if ctrl && k.eq_ignore_ascii_case("c") && self.chats[id].edit.sel().is_empty() => { if let Some(t) = self.chat_selected(id) { set_clip(t, false); } return; }
             Key::Character(k) if !ctrl && !alt && !self.chats[id].has_input() => { if let Some(i) = k.parse::<usize>().ok().filter(|i| *i > 0) { let there = self.chats[id].live.as_ref().and_then(|l| l.ask.as_ref()).and_then(|a| a["options"].as_array()?.iter().position(|o| o["key"].as_u64() == Some(i as u64) || o["key"].as_str() == Some(k)).or_else(|| a["options"].get(i - 1).filter(|o| !yes(&o["input"]) && !yes(&o["submit"])).map(|_| i - 1))); if let Some(n) = there { return self.answer_chat(id, n, None); } } }
+            Key::Named(NamedKey::ArrowUp) if alt && !shift && !ctrl && self.chats[id].edit.cur == 0 && self.chats[id].editing.is_none() => { let last = self.chat_of(id)["queuedMessages"].as_array().and_then(|l| l.last()).map(|m| st(m, "id").to_owned()); if let Some(m) = last { self.queue_act(id, "edit", &m); self.caret(); } return; }
             Key::Named(n @ (NamedKey::ArrowUp | NamedKey::ArrowDown)) if !shift && !ctrl && !alt => if self.recall(id, *n == NamedKey::ArrowUp) { return; },
             _ => {}
         }
@@ -605,6 +606,7 @@ impl App {
             Do::Copy(t) => { set_clip(t.to_string(), false); self.say("Copied"); } Do::Link(l) => self.chat_link(id, &l), Do::Pic(p) => self.chat_picture(id, &p),
             Do::Reply(t, who) => { if let Some(c) = self.chats.get_mut(id) { c.files.retain(|f| !yes(&f["reply"])); c.files.push(json!({ "cite": &*t, "reply": true, "agent": who })); c.chips(); c.news = true; } self.keep_draft(id); }
             Do::Undo(k) => { let n = self.chats.get(id).and_then(|c| c.laid.range(&k).map(|_| c.laid.files(&k).len())).unwrap_or(0); if n > 0 { self.confirm(format!("Undo this turn's changes to {n} file{}?", if n == 1 { "" } else { "s" }), "Undo", crate::app::Act::Chat(id.into(), format!("undo:{k}"))); } } Do::Act("ask", i) => if let Ok(i) = i.parse() { self.answer_chat(id, i, None); }, Do::Act("askfold", _) => { if let Some(c) = self.chats.get_mut(id) { c.folded = !c.folded; c.news = true; } }
+            Do::Act("shot", v) => { let (t, k) = (self.theme.clone(), self.scale); match flow::table_pic(&mut self.fonts, &t, k, &v) { Some(p) => { crate::app::clip_pic(p); self.say("Copied as a picture"); } None => self.say("This table is too large for a picture") } }
             Do::Act("queue", v) => { let (what, m) = v.split_once(':').unwrap_or((&v, "")); self.queue_act(id, what, m); } Do::Act("edge", v) => self.edge_does(id, &v), Do::Act("sources", v) => self.show_sources(id, crate::sources::unpacked(&v)), Do::Act("signin", h) => self.sign_in_to(&h), Do::Act("figure", v) => { let (what, key) = v.split_once(':').unwrap_or((&v, "")); if let Some(c) = self.chats.get_mut(id) { if what == "reset" { c.pics.views.remove(key); } else { let v = c.pics.views.entry(key.into()).or_insert((0.0, 0.0, 1.0)); let z = (v.2 * if what == "in" { 1.25 } else { 0.8 }).clamp(0.25, 8.0); *v = (v.0 * z / v.2, v.1 * z / v.2, z); } c.news = true; } } Do::Act(b, _) => self.chat_button(id, b), Do::Run(t) => self.run_code(id, &t),
             Do::Fork(s, i) => { self.fork_chat(id, s, i); } Do::Sub(s, i) => self.open_helper(id, s, i), Do::Diff(k) => self.open_diff(id, &k), Do::Skill(s) => self.skill_card(id, &s), Do::Thread(t) => self.open_thread(&t),
         }
@@ -629,6 +631,7 @@ impl App {
         later(id, "undone", move || { let mut r = git::undo_turn(cwd.as_ref(), &from, &to, &paths); r["range"] = json!(range); r["n"] = json!(paths.len()); r });
     }
     pub fn chat_attach(&mut self, id: &str, paths: Vec<std::path::PathBuf>) {
+        if !self.chats.contains_key(id) { self.show_chat(id); }
         for p in paths { let n = p.file_name().map_or(String::new(), |n| n.to_string_lossy().into_owned()); let s = p.to_string_lossy().into_owned();
             if p.is_dir() {
                 // A folder is mentioned, like one picked after an @.

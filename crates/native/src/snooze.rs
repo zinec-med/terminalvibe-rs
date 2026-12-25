@@ -29,6 +29,7 @@ impl App {
     /// Put a thread off, or with 0 take it back.
     pub fn snooze(&mut self, id: &str, until: i64) {
         self.thread_set(id, |c| if let Some(o) = c.as_object_mut() { if until > 0 { o.insert("snoozedUntil".into(), json!(until)); o.insert("snoozedAt".into(), json!(now())); o.remove("settledAt"); o.remove("keptAt"); } else { for k in ["snoozedUntil", "snoozedAt"] { o.remove(k); } } });
+        if until > 0 { self.put_away("snoozed", id, "wake"); }
         self.shelf.wake = None; self.all = true;
     }
     pub fn set_unread(&mut self, id: &str, on: bool) {

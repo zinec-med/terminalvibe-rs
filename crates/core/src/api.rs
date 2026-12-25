@@ -157,6 +157,7 @@ pub fn call(ch: &str, raw: &[Box<RawValue>]) -> Res<String> {
         "git:pull" => dir(a(0)).map_or(null, |d| crate::checks::pull(&d)),
         "git:pull-logs" => dir(a(0)).map_or(null, |d| crate::checks::logs(&d, a(1))),
         "git:pull-merge" => dir(a(0)).map_or(null, |d| crate::checks::merge(&d, a(1))),
+        "git:issues" => dir(a(0)).map_or(null, |d| git::issues(&d)),
         "git:pull-requests" => dir(a(0)).map_or(null, |d| git::pull_requests(&d)),
         "github:all-pull-requests" => git::all_pull_requests(a(0), s(1)),
         "github:login-start" => git::login_start(),
