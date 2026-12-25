@@ -562,7 +562,7 @@ impl Settings {
     fn agents(&self) -> Vec<(String, String)> { self.prov.on().into_iter().map(|g| (g.id, g.name)).collect() }
     fn typed(&mut self, a: &mut App) {
         let t = self.field(&self.on).to_owned();
-        match self.on.as_str() { "find" => self.search(a), k @ ("defaultTerminalPath" | "customSearchUrl" | "thread.branchPrefix") => put(a, k, json!(t.trim())), "ownFont" if !t.trim().is_empty() => put(a, "fontFamily", json!(t.trim())), _ => self.prov_typed() }
+        match self.on.as_str() { "find" => self.search(a), k @ ("defaultTerminalPath" | "customSearchUrl" | "thread.branchPrefix" | "thread.titleWords") => put(a, k, json!(t.trim())), "ownFont" if !t.trim().is_empty() => put(a, "fontFamily", json!(t.trim())), _ => self.prov_typed() }
     }
     /// A key was recorded. Another shortcut that had it gets the old one.
     fn bound(&mut self, a: &mut App, id: &'static str, v: Value) {
@@ -681,6 +681,7 @@ impl Sheet for Settings {
         true
     }
     fn typing(&mut self) -> Option<&mut Field> { self.fields.get_mut(&self.on) }
+    fn listing(&self) -> bool { self.pop.is_some() || self.rec.is_some() }
     fn text(&mut self, a: &mut App, t: &str) { let one; let t = if self.on == "mcpWhat" { one = t.split_whitespace().collect::<Vec<_>>().join(" "); &one } else { t }; if self.rec.is_none() { self.fields.entry(self.on.clone()).or_default().put(t.lines().next().unwrap_or("")); self.typed(a); } }
     #[cfg(test)] fn does(&mut self, a: &mut App, what: &'static str, v: &str) -> bool { self.act(a, what, v.into()) }
     fn over(&self) -> bool { self.done }

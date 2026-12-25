@@ -25,6 +25,7 @@ Agents were tried with stand-ins that speak their protocols, not with real accou
 - Edit from an earlier message, reply to an answer, suggested next prompt, read replies aloud
 - Threads: pin, unread, snooze (also until the limit resets), move to another project, drop files on them, drop a folder on a sidebar
 - Dictation with a speech model of your choice from Hugging Face (Whisper as ONNX, or Vosk): give its name or link, choose the size
+- Say in your own words how thread titles are written (Settings > Threads)
 - MCP servers in the settings; keys for model and effort; all shortcuts on one page (Ctrl+/)
 
 ## Pages and the app
