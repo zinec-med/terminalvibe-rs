@@ -1891,6 +1891,8 @@ pub fn clip<R: Send + 'static>(f: impl FnOnce(&mut arboard::Clipboard) -> R + Se
 fn kind(primary: bool) -> arboard::LinuxClipboardKind { if primary { arboard::LinuxClipboardKind::Primary } else { arboard::LinuxClipboardKind::Clipboard } }
 #[cfg(target_os = "linux")]
 pub fn set_clip(t: String, primary: bool) { use arboard::SetExtLinux; let t = crate::veil::clean(&t, false); if !primary { crate::marks::copied(&t); } clip(move |c| c.set().clipboard(kind(primary)).text(t)); }
+/// The file itself, as a file manager copies it.
+pub fn clip_file(p: String) { clip(move |c| c.set().file_list(&[p])); }
 pub fn clip_pic(p: crate::pics::Pic) { clip(move |c| c.set_image(arboard::ImageData { width: p.w as usize, height: p.h as usize, bytes: p.px.into() })); }
 #[cfg(target_os = "linux")]
 pub fn paste(to: String, primary: bool) { if let Some(id) = to.strip_prefix("chat:").filter(|_| !primary) { return crate::chatmenu::paste_chat(id.into()); } if !primary && term::get(&to).is_some() { return crate::chatmenu::paste_term(to); } use arboard::GetExtLinux; clip(move |c| if let Ok(t) = c.get().clipboard(kind(primary)).text() { PROXY.get().map(|p| p.send_event(Ev::Pasted(to, t))); }); }

@@ -374,7 +374,7 @@ impl App {
         match k {
             "show" => self.show_page(h, i), "shut" => self.shut_page(h, i), "others" => { let n = self.beside.get(h).map_or(0, |b| b.pages.len()); for j in (0..n).rev() { if j != i { self.shut_page(h, j); } } } "rights" => { let n = self.beside.get(h).map_or(0, |b| b.pages.len()); for j in (i + 1..n).rev() { self.shut_page(h, j); } }
             "all" => { let n = self.beside.get(h).map_or(0, |b| b.pages.len()); for j in (0..n).rev() { if !matches!(self.beside[h].pages[j].kind, Kind::Side(_)) { self.shut_page(h, j); } } }
-            "scope" => self.scope_is(v), "copy" => crate::app::set_clip(v.into(), false), "reveal" => crate::chatmenu::reveal(v), "code" => { let p = json!(v); std::thread::spawn(move || api("shell:open-in-vscode", &[p])); }
+            "scope" => self.scope_is(v), "copy" => crate::app::set_clip(v.into(), false), "copyfile" => crate::app::clip_file(v.into()), "reveal" => crate::chatmenu::reveal(v), "code" => { let p = json!(v); std::thread::spawn(move || api("shell:open-in-vscode", &[p])); }
             "floatid" => { let v = v.to_owned(); self.web_out(h, &v, true); } "zin" => self.web.zoom(v, 1), "zout" => self.web.zoom(v, -1), "z0" => self.web.zoom(v, 0),
             "out" | "float" => { let Some(p) = self.beside.get(h).and_then(|b| b.pages.get(i)) else { return }; match &p.kind {
                 Kind::Side(t) => { let t = t.clone(); self.side_out(&t); }

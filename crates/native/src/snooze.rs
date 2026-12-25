@@ -21,11 +21,17 @@ fn times(now: i64) -> Vec<(&'static str, i64)> {
     let day = tm(now).tm_wday as i64; let on = (8 - day) % 7; if on != 1 { l.push(("Next Monday", morning(now, if on == 0 { 7 } else { on }))); } l
 }
 /// What a thread's menu has of this.
-pub fn items(id: &str, unread: bool, off: bool, now: i64) -> Vec<Item> {
+pub fn items(id: &str, unread: bool, off: bool, now: i64, reset: i64) -> Vec<Item> {
     let it = |ic: &str, l: &'static str, w: &str| Item::new(icon(ic), l, Act::Shelf(w.into(), id.into())); let mut l = vec![if unread { it("check-circle", "Mark as read", "read") } else { it("bell", "Mark as unread", "unread") }];
-    if off { l.push(it("arrow-u-up-left", "Stop snoozing", "wake")); } else { let mut sub: Vec<Item> = times(now).into_iter().map(|(l, t)| Item { keys: when(t, now), ..it("clock", l, &format!("snooze:{t}")) }).collect(); sub.push(Item { sep: true, ..it("timer", "Another time…", "snooze") }); l.push(Item { sub, ..it("clock", "Snooze", "") }); } l
+    if off { l.push(it("arrow-u-up-left", "Stop snoozing", "wake")); } else { let mut sub: Vec<Item> = times(now).into_iter().map(|(l, t)| Item { keys: when(t, now), ..it("clock", l, &format!("snooze:{t}")) }).collect(); if reset > now { sub.push(Item { keys: when(reset, now), ..it("gauge", "When the limit resets", &format!("snooze:{}", reset + 60_000)) }); } sub.push(Item { sep: true, ..it("timer", "Another time…", "snooze") }); l.push(Item { sub, ..it("clock", "Snooze", "") }); } l
 }
 impl App {
+    /// When the limit that a thread's agent runs into first is reset. 0: not known.
+    pub fn reset_of(&mut self, id: &str) -> i64 {
+        let p = self.pick_of(id); let n = |w: &Value, k: &str| w[k].as_f64().unwrap_or(0.0); let l: Vec<Value> = self.plan_of(&p.harness, &p.model).into_iter().filter(|w| n(w, "resetsAt") > now() as f64).collect();
+        // The ones that are used up count, the last of them; else the shortest.
+        l.iter().filter(|w| n(w, "used") >= 100.0).map(|w| n(w, "resetsAt")).reduce(f64::max).or_else(|| l.iter().min_by(|a, b| n(a, "mins").total_cmp(&n(b, "mins"))).map(|w| n(w, "resetsAt"))).unwrap_or(0.0) as i64
+    }
     /// Put a thread off, or with 0 take it back.
     pub fn snooze(&mut self, id: &str, until: i64) {
         self.thread_set(id, |c| if let Some(o) = c.as_object_mut() { if until > 0 { o.insert("snoozedUntil".into(), json!(until)); o.insert("snoozedAt".into(), json!(now())); o.remove("settledAt"); o.remove("keptAt"); } else { for k in ["snoozedUntil", "snoozedAt"] { o.remove(k); } } });

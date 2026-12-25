@@ -236,7 +236,7 @@ pub fn commands(harness: &str, cwd: &str, env: &Env) -> Vec<Skill> {
         _ => vec![],
     };
     // The chat's own: a side question opens a side chat instead of the terminal's overlay.
-    let mut chat = table("side|Ask a side question in a new side chat\nbtw|Ask a side question in a new side chat\ngoal|Keep working until a goal is met: /goal all tests pass");
+    let mut chat = table("side|Ask a side question in a new side chat\nbtw|Ask a side question in a new side chat\nfork|Go on in a copy of this thread: /fork try it another way\ngoal|Keep working until a goal is met: /goal all tests pass");
     if ["claude", "codex", "opencode", "antigravity", "cursor-agent"].contains(&harness) { chat.extend(table("login|Sign in to this agent, or switch account")); }
     if ["opencode", "antigravity"].contains(&harness) { chat.extend(table("skills|List available skills")); }
     let mut seen: HashSet<String> = ["model", "effort"].map(Into::into).into(); // the chat's model picker sets these

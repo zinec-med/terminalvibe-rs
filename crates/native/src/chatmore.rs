@@ -46,6 +46,12 @@ impl App {
         let new = self.add_chat(Some(id), c, false); self.show_chat(&new); let t = crate::chat::message(text, &files); if !t.is_empty() { self.deliver(&new, json!({ "id": uuid(), "text": t, "typed": text, "files": files, "after": now() }), false, false); }
         new
     }
+    /// A copy of the thread as it is now, which is asked `ask` right away.
+    pub fn fork_with(&mut self, id: &str, ask: &str, files: Vec<Value>) {
+        let Some((s, i)) = self.chats.get(id).and_then(|c| c.segs.iter().enumerate().rev().find(|(_, s)| !s.items.is_empty()).map(|(n, s)| (n, s.items.len() - 1))) else { return self.say("There is nothing to fork yet") };
+        let Some(new) = self.fork_chat(id, s, i) else { return }; self.clear_draft(id); self.show_chat(&new);
+        let t = crate::chat::message(ask, &files); if !t.is_empty() { self.deliver(&new, json!({ "id": uuid(), "text": t, "typed": ask, "files": files, "after": now() }), false, false); }
+    }
     pub fn fork_chat(&mut self, id: &str, seg: usize, item: usize) -> Option<String> {
         let v = self.chat_of(id); let new = uuid(); let title: String = format!("Fork: {}", v["title"].as_str().or(self.tab(id).map(|t| t.label())).unwrap_or("Chat")).chars().take(80).collect();
         let Ok(l) = tv_core::threads::fork(&json!({ "meta": self.chat_meta(id), "seg": seg, "item": item, "id": new, "title": title })) else { self.say("Could not fork this thread"); return None };

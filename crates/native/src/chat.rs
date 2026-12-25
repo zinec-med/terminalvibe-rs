@@ -225,6 +225,8 @@ impl Job {
 }
 
 /// What is asked with "/side …" or "/btw …".
+/// "/fork", and what the copy is to be asked.
+fn fork_ask(t: &str) -> Option<&str> { let n = t.find(char::is_whitespace).unwrap_or(t.len()); t[..n].eq_ignore_ascii_case("/fork").then(|| t[n..].trim()) }
 pub fn side_ask(t: &str) -> Option<&str> { let n = t.find(char::is_whitespace).unwrap_or(t.len()); (t[..n].eq_ignore_ascii_case("/side") || t[..n].eq_ignore_ascii_case("/btw")).then(|| t[n..].trim()) }
 
 impl App {
@@ -424,6 +426,7 @@ impl App {
         // A question that takes words: they are typed here.
         if let Some(i) = c.live.as_ref().and_then(|l| l.ask.as_ref()).and_then(|a| a["options"].as_array()?.iter().position(|o| yes(&o["input"]))).filter(|_| !typed.starts_with('/')) { self.clear_draft(id); return self.answer_chat(id, i, Some(text)); }
         let low = typed.to_lowercase(); if let Some(ask) = side_ask(&typed) { let ask = ask.to_owned(); self.clear_draft(id); self.side_chat(id, &ask, files); return; }
+        if let Some(ask) = fork_ask(&typed) { let ask = ask.to_owned(); return self.fork_with(id, &ask, files); }
         if !typed.starts_with('/') { self.goal_answered(id); } let c = self.chats.get_mut(id).unwrap();
         let after = c.turn.as_ref().map_or(now(), |t| if t.sent > 0 { t.sent } else { now() }); let m = json!({ "id": crate::model::uuid(), "text": text, "typed": typed, "files": files, "at": now(), "after": after }); let working = c.work().is_some(); let hold = c.starting.is_some() || c.sending; let ctrl = self.mods.control_key(); let queued = self.chat_of(id)["queuedMessages"].as_array().is_some_and(|q| !q.is_empty());
         self.clear_draft(id);
