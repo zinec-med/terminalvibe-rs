@@ -12,7 +12,7 @@ use winit::keyboard::{Key, ModifiersState, NamedKey};
 /// `title`: a warning, with the text under it; names in it stand between \u{1} and \u{2}. `ready`: Enter means yes.
 #[derive(Default)]
 pub struct Dialog {
-    pub title: Option<&'static str>, pub ready: bool, pub label: String, pub field: Option<Field>, pub ok: &'static str, pub danger: bool, pub act: Act,
+    pub title: Option<std::borrow::Cow<'static, str>>, pub ready: bool, pub label: String, pub field: Option<Field>, pub ok: &'static str, pub danger: bool, pub act: Act,
     /// An icon before the label, what an empty field says, a word at the bottom left, and whether nothing is no answer.
     pub mark: u32, pub hold: &'static str, pub hint: String, pub need: bool,
     pub icon: Option<(Kind, Value)>, pub color: Option<String>, pub pop: Pop,
@@ -259,7 +259,7 @@ pub fn paint(a: &mut App, cv: &mut Canvas) {
         }
     }
     let mut y = r.y + one + z(16.0);
-    if let Some(l) = d.title { y += z(2.0); cv.icon(x as f32 + 8.0 * k, y as f32 + 10.0 * k, WARN, 16.0 * k, t.error, false); cv.text(x + z(24.0), y + z(15.0), l, SEMIBOLD, 14.0 * k, t.fg); y += z(26.0); }
+    if let Some(l) = &d.title { y += z(2.0); cv.icon(x as f32 + 8.0 * k, y as f32 + 10.0 * k, WARN, 16.0 * k, t.error, false); cv.text(x + z(24.0), y + z(15.0), l, SEMIBOLD, 14.0 * k, t.fg); y += z(26.0); }
     let mut rows = |cv: &mut Canvas, y: &mut i32, l: Vec<Vec<(String, bool)>>| for l in l { let mut x = x; for (word, strong) in l { x += cv.text(x, *y + z(13.9), &word, if strong { MEDIUM } else { REGULAR }, 13.0 * k, if strong || d.title.is_none() { t.fg } else { t.muted }); } *y += z(20.0); };
     rows(cv, &mut y, lines); let from = y + z(8.0); y += block;
     for (i, (c, name, meta)) in chips.iter().enumerate() {

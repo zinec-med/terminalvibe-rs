@@ -74,6 +74,8 @@ pub struct App {
     pub alerts: Vec<String>, pub watched: HashMap<String, crate::alerts::Watch>, pub watch_at: Option<Instant>, pub sought: String,
     /** The last thing used was a key: what has the keyboard shows it. */ pub keyed: bool,
     pub panes: Vec<Pane>, pub sashes: Vec<Sash>, pub hits: Vec<(Rect, Hit)>, pub hover: Hit, pub menu: Option<Menu>, /** What was clicked to open it: another click there only closes it. */ menu_by: Hit, pub dialog: Option<Dialog>, pub find: Option<Find>, pub past: Option<Drawer>, pub sheet: Option<Box<dyn crate::sheet::Sheet>>, pub toasts: crate::toasts::Toasts, pub backs: Vec<std::rc::Rc<crate::back::Back>>, pub zooms: HashMap<String, (i32, Type)>, pub picked: Vec<String>, chosen: std::collections::BTreeSet<String>, pub pics: crate::pics::Pics, pub front: Vec<String>, pub recent: Vec<String>, pub unnoted: std::collections::HashSet<String>, pub drop_half: Option<(String, Half)>, pub lane_at: Option<(String, bool, Rect)>, pub said: Said, pub side_top: i32, pub side_tall: i32, pub side_spot: Option<crate::side::Spot>,
+    /// The page that has the whole screen (a video, say).
+    pub filled: Option<String>,
     pub focused: bool, pub maximized: bool, pub hidden: bool, pub side: bool, pub peek: bool, pub working: HashMap<String, Instant>, pub cli: HashMap<String, crate::cli::Cli>, pub dictate: crate::dictate::Dictate, pub blocks: crate::blocks::Blocks,
     /// The chat whose composer would take what is dragged. Files from outside are held over the window.
     /// What the text under the mouse points to; the cell that was looked at; the agent that ran last in a terminal; what was just dropped on one.
@@ -99,7 +101,7 @@ impl App {
         let look = Look { scrollback: 10000, cursor: CursorShape::Block, blink: true };
         let mut a = App { keyed: false, reborn: None, numbers: None, gone: vec![], alerts: vec![], watched: HashMap::new(), watch_at: None, sought: String::new(), beside: HashMap::new(), extras: HashMap::new(), cuts: HashMap::new(), inner: None, panel_w: crate::panel::width(), unpacked: Default::default(), chats: HashMap::new(), chat_mode: String::new(), limits: Default::default(), shelf: crate::shelf::Shelf::new(), updates: Default::default(), pulls: HashMap::new(), checks: HashMap::new(), checks_at: None, switching: None, sweep: None, spins: vec![], spin_at: now, lists: HashMap::new(), agents: Default::default(), closed: vec![], fonts: Fonts::new(), theme, model: Model::default(), set: Value::Null, scale: 1.0, size: (1200, 684), ty, look, panes: vec![], sashes: vec![], hits: vec![], hover: Hit::None, menu: None, menu_by: Hit::None, dialog: None, find: None, past: None, sheet: None, toasts: Default::default(), backs: vec![], zooms: HashMap::new(), picked: vec![], chosen: Default::default(), pics: Default::default(), front: vec![], recent: vec![], unnoted: Default::default(), drop_half: None, lane_at: None, said: Said::default(), side_top: 0, side_tall: 0, side_spot: None,
             focused: true, maximized: false, hidden: false, side: true, peek: false, #[cfg(windows)] homes: HashMap::new(), working: HashMap::new(), cli: HashMap::new(), dictate: Default::default(), blocks: Default::default(), refer: None, refer_at: None, last_agent: HashMap::new(), askers: HashMap::new(), room: Default::default(), phoned: HashMap::new(), lift: None, dropped_note: None, attach_on: None, drop_on: None, voice: None, files_over: false, text_over: false, side_w: 200.0, blink_on: true, caret_at: now, typed: now, writes: vec![], motion: Default::default(), near: false, top: false, soft: false, repaint: false, hold: None, reels: vec![], areas: vec![], low: 0, scroll_at: (-1, -1), spot: None, beam: None, beams: false, pops: vec![], popped: vec![], hand: None, tugs: false, grown: false, again_at: 0, all: true, again: false, window: None, quit: false, end_all: false, drop_at: None, slid: HashMap::new(), logos: Default::default(), running: HashMap::new(), programs_at: None,
-            tip: None, tip_at: None, hint: None, tip_warm: now, drops: vec![], drop_by: None, wayland: false, covers: vec![], keys_at: now, keys_gone: false, clicked_page: false, web: Web::default(), over: HashMap::new(), asks: HashMap::new(), ask_at: None, secrets: vec![], under: None, ended: Default::default(), bar: None, web_at: String::new(), docks: HashMap::new(), dock: web::dock(), tick_at: now,
+            tip: None, tip_at: None, hint: None, tip_warm: now, drops: vec![], drop_by: None, wayland: false, covers: vec![], keys_at: now, keys_gone: false, clicked_page: false, filled: None, web: Web::default(), over: HashMap::new(), asks: HashMap::new(), ask_at: None, secrets: vec![], under: None, ended: Default::default(), bar: None, web_at: String::new(), docks: HashMap::new(), dock: web::dock(), tick_at: now,
             scanned: None, mouse: (-1, -1), mods: ModifiersState::empty(), drag: None, clicks: (now, (0, 0), 0), wheel: 0.0, state_seen: seen(), save_at: None, tick: false };
         a.open_state();
         a
@@ -211,7 +213,7 @@ impl App {
             let tv = (t.plain() || self.cli.contains_key(&t.id)).then(|| self.show(&t, size));
             self.panes.push(Pane { sub: false, float: true, group, tab: Some(t.id), rect, area, tv, rows: vec![], last: vec![] });
         }
-        self.place_beside();
+        self.place_beside(); self.fill();
         self.all = true; self.web_engine();
         let mut seen = vec![];
         let k = self.scale;
@@ -230,8 +232,23 @@ impl App {
     }
 
     // ── Web pages ──
+    /// A page with the whole screen is all there is; it is over once another tab is there.
+    fn fill(&mut self) {
+        let Some(id) = &self.filled else { return }; let Some(i) = self.panes.iter().position(|p| p.tab.as_ref() == Some(id)) else { return self.unfill(false) };
+        let all = Rect::new(0, 0, self.size.0, self.size.1); let p = self.panes.swap_remove(i); self.panes = vec![Pane { sub: false, float: false, rect: all, area: all, ..p }]; self.sashes.clear();
+    }
+    /// The page asked for the whole screen, or gives it back.
+    fn filled(&mut self, id: &str, on: bool) {
+        if !on { if self.filled.as_deref() == Some(id) { self.unfill(true); } return; }
+        if self.filled.is_some() || !self.panes.iter().any(|p| p.tab.as_deref() == Some(id)) { return; }
+        self.filled = Some(id.into()); self.untip(); if let Some(w) = &self.window { w.set_fullscreen(Some(winit::window::Fullscreen::Borderless(None))); } self.layout();
+    }
+    pub fn unfill(&mut self, again: bool) {
+        let Some(id) = self.filled.take() else { return }; self.web.say(&id, "unfill", json!({})); if let Some(w) = &self.window { w.set_fullscreen(None); } if again { self.layout(); }
+    }
     /// Under a browser tab's toolbar: its page, and its developer tools with the bar between them.
     pub fn page_rects(&self, tab: &str, a: Rect) -> (Rect, Option<(Rect, Rect)>) {
+        if self.filled.as_deref() == Some(tab) { return (a, None); }
         let top = if self.tab(tab).is_some_and(|t| t.is("bare")) { 0 } else { self.z(BAR).min(a.h) };
         let a = Rect { y: a.y + top, h: a.h - top, ..a };
         let Some((dock, part)) = self.docks.get(tab) else { return (a, None) };
@@ -340,6 +357,7 @@ impl App {
         let agent = crate::hands::number(&id);
         match v["is"].as_str().unwrap_or("") {
             "cdp" if crate::hands::got(&id, &v["got"]) => return,
+            "full" => return self.filled(&id, v["on"] == true),
             "console" => { if let Some(a) = agent { tv_core::page::logs::console(a, &word("level"), &word("text"), &word("from"), n("line") as i32); } return; }
             // What an agent clicks opens no window of its own: the page it works in goes there.
             "tab" if agent.is_some_and(|a| tv_core::page::agent_active(a) || tv_core::page::agent_locked(a)) => { let (new, url) = (word("new"), word("url")); self.web.adopt(&new, &url, v["win"].as_u64().unwrap_or(0), v["own"] == true); self.web.close(&new); if url.starts_with("http://") || url.starts_with("https://") { let from = self.web.page(&id).map(|p| p.url.clone()).unwrap_or_default(); self.web.say(&id, "cdp", json!({ "send": { "id": 1_400_000_000u64, "method": "Page.navigate", "params": { "url": url, "referrer": from } } })); } return; }
@@ -546,7 +564,7 @@ impl App {
     fn page_keys(&self, id: &str) -> Value {
         let mut l: Vec<(u32, String)> = crate::SHORTCUTS.iter().map(|s| self.bound(s.0)).filter_map(|s| { let on = |k: &str, n: u32| if s[k] == true { n } else { 0 }; let k = s["key"].as_str().filter(|k| !k.is_empty() && *k != "Click")?; Some((on("shift", 2) | on("ctrl", 4) | on("alt", 8) | on("meta", 128), k.to_owned())) }).collect();
         let mut add = |held: u32, k: &str| if !l.iter().any(|x| x.0 == held && x.1.eq_ignore_ascii_case(k)) { l.push((held, k.into())); };
-        add(4, "Tab"); add(6, "Tab"); add(0, "F12"); add(6, "i"); if !id.ends_with("#tools") { for (h, k) in [(4, "f"), (4, "l"), (8, "d"), (0, "F6"), (4, "h"), (4, "r"), (0, "F5"), (6, "r"), (4, "F5"), (8, "ArrowLeft"), (8, "ArrowRight"), (4, "="), (6, "="), (4, "+"), (6, "+"), (4, "-"), (6, "-"), (4, "0")] { add(h, k); } }
+        if self.filled.is_some() { add(0, "Escape"); } add(4, "Tab"); add(6, "Tab"); add(0, "F12"); add(6, "i"); if !id.ends_with("#tools") { for (h, k) in [(4, "f"), (4, "l"), (8, "d"), (0, "F6"), (4, "h"), (4, "r"), (0, "F5"), (6, "r"), (4, "F5"), (8, "ArrowLeft"), (8, "ArrowRight"), (4, "="), (6, "="), (4, "+"), (6, "+"), (4, "-"), (6, "-"), (4, "0")] { add(h, k); } }
         if self.owner().is_some_and(|o| self.talks(&o)) { add(4, "j"); add(12, "b"); add(4, "w"); }
         json!(l)
     }
@@ -554,6 +572,7 @@ impl App {
     fn page_hot(&mut self, v: &Value) {
         let (held, key) = (v["held"].as_u64().unwrap_or(0), v["key"].as_str().unwrap_or("").to_owned()); let mut m = ModifiersState::empty(); for (n, f) in [(2, ModifiersState::SHIFT), (4, ModifiersState::CONTROL), (8, ModifiersState::ALT), (128, ModifiersState::SUPER)] { m.set(f, held & n != 0); }
         if self.menu.is_some() || self.dialog.is_some() || self.sheet.is_some() { return; } let c = if key.chars().count() == 1 { key.to_lowercase() } else { key.clone() }; let c2 = if c == "Tab" { "tab" } else { &c };
+        if c == "Escape" && self.filled.is_some() { return self.unfill(true); }
         self.untip(); if self.beside_key_(c2, v["again"] == true, m) { return; }
         let pressed = keys::with(m, &key); if let Some((name, _, _)) = crate::SHORTCUTS.iter().find(|s| keys::same(&self.bound(s.0), &pressed)) { if self.shortcut(name) { return; } }
         if c == "Tab" { return self.next_tab(if m.shift_key() { -1 } else { 1 }); } self.web_key_(&c, m);
@@ -765,7 +784,7 @@ impl App {
         self.changed();
     }
     fn busy<'a>(&self, tabs: impl IntoIterator<Item = &'a String>) -> Vec<String> { tabs.into_iter().filter_map(|t| { let r = terms::running(t); (r["running"] == true).then(|| r["name"].as_str().unwrap_or("A program").into()) }).collect() }
-    pub fn warn(&mut self, title: &'static str, text: String, ok: &'static str, act: Act) { self.dialog = Some(Dialog { title: Some(title), label: text, ok, danger: true, act, ..Default::default() }); self.all = true; }
+    pub fn warn(&mut self, title: impl Into<std::borrow::Cow<'static, str>>, text: String, ok: &'static str, act: Act) { self.dialog = Some(Dialog { title: Some(title.into()), label: text, ok, danger: true, act, ..Default::default() }); self.all = true; }
     pub fn confirm(&mut self, text: String, ok: &'static str, act: Act) { self.dialog = Some(Dialog { label: text, ok, danger: true, act, ..Default::default() }); self.all = true; }
     pub fn tab(&self, id: &str) -> Option<&Tab> { self.model.ws.iter().find_map(|w| w.tab(id)).or_else(|| self.extras.get(id)) }
     /// The last terminal or chat of its workspace, which can't be closed.
@@ -828,7 +847,7 @@ impl App {
         let busy: Vec<String> = l.iter().filter(|id| if self.is_chat(id) { self.agent_runs(id) || self.busy_beside(id).is_some() || self.tab(id).is_some_and(|t| t.is("locked")) } else { self.tab(id).is_some_and(|t| t.is("locked") || self.holds(t)) || !self.busy([*id]).is_empty() }).filter_map(|id| self.tab(id)).map(|t| bold(t.label())).collect();
         if busy.is_empty() { return self.act(Act::CloseMany(l), true); }
         let procs: Vec<Proc> = l.iter().flat_map(|t| self.procs_in(t)).collect();
-        self.warn(if l.len() > 1 { "Close these tabs?" } else { "Close tab?" }, format!("{} {} still running, locked or showing a page.", busy.join(", "), if busy.len() > 1 { "are" } else { "is" }), "Close tabs", Act::CloseMany(l)); if let Some(d) = &mut self.dialog { d.procs = procs; }
+        self.warn(format!("Close {} tab{}?", l.len(), if l.len() > 1 { "s" } else { "" }), format!("{} {} still running, locked or showing a page.", busy.join(", "), if busy.len() > 1 { "are" } else { "is" }), "Close tabs", Act::CloseMany(l)); if let Some(d) = &mut self.dialog { d.procs = procs; }
     }
     pub fn ask_quit(&mut self) {
         if self.keeps_terms() {
@@ -1071,7 +1090,7 @@ impl App {
     }
     pub fn palette(&mut self, m: crate::palette::Mode) { let p = crate::palette::Palette::new(self, m); self.open_sheet(Box::new(p)); }
     /// What this window doesn't have is in the complete app: a second window, and a heavy one, so not without asking.
-    fn missing(&mut self, what: &str) { self.dialog = Some(Dialog { title: Some("Not in this window yet"), ready: true, label: format!("{what} can only be used in the complete app for now. It opens as a second window and takes about 400 MB of memory."), ok: "Open it", act: Act::Complete, ..Default::default() }); self.all = true; }
+    fn missing(&mut self, what: &str) { self.dialog = Some(Dialog { title: Some("Not in this window yet".into()), ready: true, label: format!("{what} can only be used in the complete app for now. It opens as a second window and takes about 400 MB of memory."), ok: "Open it", act: Act::Complete, ..Default::default() }); self.all = true; }
     fn complete(&mut self) {
         self.save_now();
         let near = std::env::current_exe().ok().and_then(|p| Some(p.parent()?.join(concat!("terminalvibe-desktop", env!("TV_EXE"))))).filter(|p| p.is_file()).or_else(|| tv_core::util::which("terminalvibe-desktop", &tv_core::util::env()));
@@ -1282,7 +1301,7 @@ impl App {
     pub fn left(&mut self) { if self.peek && self.drag.is_none() && self.menu.is_none() { self.peek = false; self.all = true; } self.toasts_over(false); if let (Hit::Page(t), None) = (self.hover.clone(), &self.drag) { self.to_page(&t, "move", json!({ "out": true })); }
         self.untip(); if self.drag.is_none() { self.mouse = (-1, -1); if self.hover != Hit::None { self.hover = Hit::None; self.all = true; } } }
     fn edge(&self) -> Option<ResizeDirection> {
-        if self.maximized { return None; }
+        if self.maximized || self.filled.is_some() { return None; }
         let (n, (x, y), (w, h)) = (self.z(5.0), self.mouse, self.size);
         use ResizeDirection::*;
         Some(match (x < n, x >= w - n, y < n, y >= h - n) { (true, _, true, _) => NorthWest, (_, true, true, _) => NorthEast, (true, _, _, true) => SouthWest, (_, true, _, true) => SouthEast, (true, ..) => West, (_, true, ..) => East, (_, _, true, _) => North, (.., true) => South, _ => return None })
@@ -1641,6 +1660,7 @@ impl App {
             let was = self.typing().map(|f| (f as *const Field as usize, f.off.get())); if e.logical_key == Key::Named(NamedKey::Enter) && was.is_some_and(|w| w.1) { return; }
             self.sheet(|s, a| s.key(a, e, m)); if let Some(f) = self.typing() { if was.map(|w| w.0) != Some(f as *const Field as usize) { f.off.set(false); } } return;
         }
+        if self.filled.is_some() && e.logical_key == Key::Named(NamedKey::Escape) { return self.unfill(true); }
         if self.beside_key(e, m) { return self.untip(); }
         if let Some((name, _, _)) = crate::SHORTCUTS.iter().find(|s| self.is_key(e, s.0)) { if self.shortcut(name) { return; } }
         if m.control_key() && !m.alt_key() && !m.super_key() && matches!(&e.logical_key, Key::Character(c) if c == ",") && self.web_active().is_none() { return self.settings_page(None); }
