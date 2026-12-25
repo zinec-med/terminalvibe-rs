@@ -69,11 +69,12 @@ pub fn start(s: &Shared, st: Start) -> Res<Value> {
         c.acp = State { record: st.transcripts, full, ..Default::default() };
     }
     launch(s, &file, args, &st.cwd(), &st.env, message)?;
-    rpc(s, "initialize", json!({ "protocolVersion": 1, "clientCapabilities": { "fs": { "readTextFile": false, "writeTextFile": false }, "terminal": false }, "clientInfo": { "name": "terminalvibe", "title": "TerminalVibe", "version": env!("CARGO_PKG_VERSION") } }), None)?;
+    let hi = rpc(s, "initialize", json!({ "protocolVersion": 1, "clientCapabilities": { "fs": { "readTextFile": false, "writeTextFile": false }, "terminal": false }, "clientInfo": { "name": "terminalvibe", "title": "TerminalVibe", "version": env!("CARGO_PKG_VERSION") } }), None)?;
     // An agent that refuses our subagent tool still opens the session without it.
+    let can = &hi["agentCapabilities"]["mcpCapabilities"]; let all: Vec<Value> = st.mcp.iter().filter(|m| m["type"].as_str().is_none_or(|t| can[t] == true)).cloned().collect();
     let open = |method: &str, id: Option<&str>| {
         let p = |mcp: &[Value]| { let mut p = json!({ "cwd": st.cwd(), "mcpServers": mcp }); if let Some(i) = id { p["sessionId"] = i.into(); } p };
-        rpc(s, method, p(&st.mcp), None).or_else(|e| if st.mcp.is_empty() { Err(e) } else { rpc(s, method, p(&[]), None) })
+        rpc(s, method, p(&all), None).or_else(|e| if all.len() > 1 { rpc(s, method, p(&all[..1]), None) } else { Err(e) }).or_else(|e| if all.is_empty() { Err(e) } else { rpc(s, method, p(&[]), None) })
     };
     let (r, id) = match st.str("resume") {
         Some(id) => (open("session/resume", Some(id)).or_else(|_| {

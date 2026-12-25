@@ -28,7 +28,7 @@ fn yes(v: &Option<Value>) -> bool { matches!(v, Some(Value::Bool(true))) }
 /// What a terminal's thread and the page's calls share.
 #[derive(Default)]
 struct Shared { gone: AtomicBool, seq: AtomicU64, out_at: AtomicU64, in_at: AtomicU64, has_command: AtomicBool, waiting: Mutex<Option<Vec<String>>>, folder: Mutex<Option<PathBuf>> }
-struct Term { pty: Arc<Pty>, shared: Arc<Shared>, ssh: Option<String>, early: Option<(String, u64)>, notify: notify::State, ticked: Option<(u64, u64)> }
+struct Term { pty: Arc<Pty>, shared: Arc<Shared>, ssh: Option<String>, early: Option<(String, u64)>, notify: notify::State, ticked: Option<(u64, u64)>, /** What the programs in it find the app by. */ control: Option<String> }
 static TERMS: LazyLock<Mutex<HashMap<String, Term>>> = LazyLock::new(Default::default);
 static SCROLLBACK: LazyLock<Arc<AtomicUsize>> = LazyLock::new(Default::default);
 static DEFAULT_SHELL: Mutex<String> = Mutex::new(String::new());
@@ -76,6 +76,7 @@ fn told_folder(t: &str) -> Option<PathBuf> {
     Some(String::from_utf8(b).ok()?.trim_start_matches('/').replace('/', "\\").into())
 }
 /// The folder a terminal's shell is in.
+fn folder_of(t: &Term) -> Option<PathBuf> { let told = t.shared.folder.lock().unwrap().clone(); if cfg!(windows) { told.or_else(|| crate::sys::cwd(t.pty.pid)) } else { crate::sys::cwd(t.pty.pid) } }
 pub fn folder(id: &str) -> Option<PathBuf> {
     #[cfg(windows)] {
         let (pid, told) = { let t = TERMS.lock().unwrap(); let t = t.get(id)?; let f = t.shared.folder.lock().unwrap().clone(); (t.pty.pid, f) };
@@ -149,7 +150,7 @@ pub fn start(mut s: Spec, early: bool) -> Res<()> {
 
     if plain { let st = shells::startup(&file, &e); args.extend(st.args); e.extend(st.env); }
     e.extend(secret.into_iter().flatten());
-    e.extend(pane_env(&id));
+    e.extend(pane_env(&id)); if ssh.is_none() { crate::opens::into(&mut e); }
     // WSL hands a variable on to Linux only when this names it.
     if cfg!(windows) { let w = e.get("WSLENV").filter(|w| !w.is_empty()).map_or("TERMINALVIBE_PANE_ID".into(), |w| format!("{w}:TERMINALVIBE_PANE_ID")); e.insert("WSLENV".into(), w); }
     let exe = s.executable.as_ref().map(PathBuf::from).unwrap_or(file);
@@ -160,7 +161,7 @@ pub fn start(mut s: Spec, early: bool) -> Res<()> {
     let mut terms = TERMS.lock().unwrap();
     let pty = pty::spawn(pty::Spec { file: &exe, args: argv.as_deref().unwrap_or(&args), cwd: &cwd, env: &e, cols: s.cols.filter(|c| *c > 0).unwrap_or(80), rows: s.rows.filter(|r| *r > 0).unwrap_or(24) }, SCROLLBACK.clone(), sink).map_err(|e| e.to_string())?;
     let stamp = now_ms();
-    terms.insert(id.clone(), Term { pty, shared: shared.clone(), ssh, early: early.then_some((key, stamp)), notify: Default::default(), ticked: None });
+    terms.insert(id.clone(), Term { pty, shared: shared.clone(), ssh, early: early.then_some((key, stamp)), notify: Default::default(), ticked: None, control: CONTROL_FILE.get().map(|f| show(f)) });
     drop(terms);
     watch();
     if early {
@@ -172,6 +173,21 @@ pub fn start(mut s: Spec, early: bool) -> Res<()> {
     }
     Ok(())
 }
+/// Take a terminal out of here without ending it. What it said up to now is delivered first.
+pub fn let_go(id: &str) -> Option<crate::keeper::Kept> {
+    let t = TERMS.lock().unwrap().remove(id)?; let cwd = folder_of(&t); let (cols, rows) = t.pty.size();
+    match t.pty.detach() { Ok(e) => Some(crate::keeper::Kept { about: json!({ "id": id, "pid": t.pty.pid, "cols": cols, "rows": rows, "cwd": cwd.map(|d| show(&d)), "ssh": t.ssh, "control": t.control, "used": t.shared.has_command.load(Relaxed) }), text: vec![], ends: Some(e) }), Err(e) => { eprintln!("[keep] {e}"); drop_term(t, false); None } }
+}
+/// It is given back. What it says is held till `go_on`, as what it said before comes first.
+pub fn take_back(k: &mut crate::keeper::Kept) -> Res<()> {
+    let id = k.str("id").to_owned(); let e = k.ends.take().ok_or("It has ended")?; let text = |s: &str| Some(k.str(s).to_owned()).filter(|t| !t.is_empty()); let cwd = text("cwd").map(PathBuf::from).unwrap_or_else(home); let (cols, rows) = (k.num("cols") as u16, k.num("rows") as u16);
+    let shared = Arc::new(Shared { has_command: (k.about["used"] == true).into(), waiting: Mutex::new(Some(vec![])), folder: Mutex::new(Some(cwd.clone())), ..Default::default() }); let spec = Spec { id: id.clone(), cols: Some(cols), rows: Some(rows), ..Default::default() };
+    // Its programs know the app by the file it had then: that one tells where it is now.
+    let control = text("control"); if let (Some(old), Some(new)) = (&control, CONTROL_FILE.get()) { if Path::new(old) != new.as_path() && Path::new(old).parent() == new.parent() { let _ = std::fs::copy(new, old); } }
+    let mut terms = TERMS.lock().unwrap(); let pty = pty::adopt(e, k.num("pid") as i32, cols, rows, SCROLLBACK.clone(), Sink { id: id.clone(), shared: shared.clone(), spec, cwd }).map_err(|e| e.to_string())?;
+    if let Some(t) = terms.insert(id, Term { pty, shared, ssh: text("ssh"), early: None, notify: Default::default(), ticked: None, control }) { drop_term(t, false); } drop(terms); watch(); Ok(())
+}
+pub fn go_on(id: &str) { let s = TERMS.lock().unwrap().get(id).map(|t| t.shared.clone()); if let Some(s) = s { let mut w = s.waiting.lock().unwrap(); for d in w.take().into_iter().flatten() { send_data(id, d); } } }
 fn drop_term(t: Term, closed: bool) {
     t.shared.gone.store(true, SeqCst);
     t.pty.kill();

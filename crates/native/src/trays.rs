@@ -135,6 +135,7 @@ pub fn lay(a: &App, cv: &mut Canvas, c: &mut Chat, id: &str, chat: &Value, kids:
     }
     // A reached quota, till it is back.
     if let Some((when, m, h)) = told(chat).filter(|_| !working) { let own = a.pick_of(id).harness; let set = &chat["quotaResume"]; let at = set["sendAt"].as_i64().unwrap_or_else(|| resets(when, &m, a.limits.v.get(if h.is_empty() { &own } else { &h }).map_or(&Value::Null, |u| &u["windows"]))); if yes(set) || at <= 0 || at > now() { let mut l = Lay::new(cv.fonts, t, k, &mut pics); waits(&mut l, chat, at, at <= 0 || !yes(set) && !h.is_empty() && h != own, tw as f32); let y = t.palette[3]; let back = Rect::new(0, 0, tw, l.z(64.0)); let mut p = l.done(); p.ops.splice(0..0, [Op::Round(back, 26.0 * k, mix(t.bg, y, 0.1)), Op::Frame(back, 26.0 * k, mix(t.border, y, 0.45))]); o.h += p.h; o.quota = Some(p); } }
+    if o.quota.is_none() && !crate::goals::state(chat).is_empty() { let l = Lay::new(cv.fonts, t, k, &mut pics); let (mut p, c) = crate::goals::bar(l, chat, tw as f32); let (fill, line) = crate::goals::back(t.bg, t.border, c); let back = Rect::new(0, 0, tw, (64.0 * k).round() as i32); p.ops.splice(0..0, [Op::Round(back, 26.0 * k, fill), Op::Frame(back, 26.0 * k, line)]); o.h += p.h; o.quota = Some(p); }
     c.pics = pics; o
 }
 /// Draw it over the box that begins at `bx.y`, `more` above it for a question.

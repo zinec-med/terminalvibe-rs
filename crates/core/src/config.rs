@@ -36,6 +36,8 @@ pub fn write_json(p: &Path, v: &Value) -> bool { write_text(p, &serde_json::to_s
 fn state_path_of(id: &str) -> Option<PathBuf> {
     (!id.is_empty() && id.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-')).then(|| profiles_dir().join(format!("{id}.json")))
 }
+/// What a profile has saved, as text.
+pub fn state_of(id: &str) -> Option<String> { fs::read_to_string(state_path_of(id)?).ok() }
 pub fn state_path() -> PathBuf { ACTIVE.lock().unwrap().as_deref().and_then(state_path_of).unwrap_or_else(|| config_dir().join("state.json")) }
 pub fn activate(id: Option<String>) { *ACTIVE.lock().unwrap() = id; }
 

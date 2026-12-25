@@ -33,7 +33,7 @@ pub fn doing(last: &Value) -> String {
     let t = if last["role"] == "tool" { let s = shown_tool(last); one_line(&format!("{} {}", s.0, s.1)).trim().to_owned() } else if last["role"] == "thinking" { String::new() } else { one_line(st(last, "text")).chars().take(80).collect() }; if t.is_empty() { "Thinking".into() } else { t }
 }
 /// Everything the transcript shows.
-pub struct View<'a> { pub chat: &'a Value, pub segs: &'a [Seg], pub given: &'a [Value], pub agents: &'a Agents, pub open: &'a HashSet<String>, pub pending: &'a [Pending], pub work: Option<&'a Work>, pub alive: bool, /** It tells of what runs in the background itself. */ pub tells: bool, pub awaiting: bool, pub most: usize, pub cwd: &'a str, pub diffs: &'a dyn Fn(i64, Option<i64>) -> Option<(Vec<Value>, Option<String>)>, pub high: i32, pub now: i64, pub parent: Option<String>, pub lines: &'a [Line], pub signed: &'a Value, /** Whether another chat worked in this folder in that time. */ pub mixed: &'a dyn Fn(i64, i64) -> bool, /** When what the agent works on now was asked. */ pub turn_at: i64, /** The message that was gone to. */ pub gone_to: i64 }
+pub struct View<'a> { pub chat: &'a Value, pub segs: &'a [Seg], pub given: &'a [Value], pub agents: &'a Agents, pub open: &'a HashSet<String>, /** How much shows by itself: 0 answers, 1 the steps and thoughts, 2 all of it. */ pub deep: u8, pub pending: &'a [Pending], pub work: Option<&'a Work>, pub alive: bool, /** Since when its agent runs: what began before that ended with the one before. */ pub born: i64, /** It tells of what runs in the background itself. */ pub tells: bool, pub awaiting: bool, pub most: usize, pub cwd: &'a str, pub diffs: &'a dyn Fn(i64, Option<i64>) -> Option<(Vec<Value>, Option<String>)>, pub high: i32, pub now: i64, pub parent: Option<String>, pub lines: &'a [Line], pub signed: &'a Value, /** Whether another chat worked in this folder in that time. */ pub mixed: &'a dyn Fn(i64, i64) -> bool, /** When what the agent works on now was asked. */ pub turn_at: i64, /** The message that was gone to. */ pub gone_to: i64 }
 /// About a side chat: when, the words before its name, its name, and what became of it. `waits`: for the next message, and can be left out.
 pub struct Line { pub at: i64, pub icon: &'static str, pub text: &'static str, pub key: String, pub title: String, pub more: &'static str, pub waits: bool }
 /// `turns`: what changed in each, by the key of its card.
@@ -147,7 +147,7 @@ pub fn sent(text: &str, dark: bool, cwd: &str) -> (Vec<Block>, Vec<String>, Vec<
 }
 /// The agent, model and level a turn ran with.
 struct Head { key: String, name: String, meta: String, id: String }
-struct Page<'a> { v: &'a View<'a>, w: f32, last: String }
+struct Page<'a> { v: &'a View<'a>, w: f32, last: String, /** Where the message that is laid out can be gone back to. */ again: Option<(usize, usize, usize)> }
 impl<'a> Page<'a> {
     fn head(&self, o: &Value, fallback: &str, used: &Value) -> Head {
         let a = self.v.agents; let id = o["harness"].as_str().unwrap_or(fallback); let name = a.name(id).to_owned(); let mut model = st(o, "model"); if model.is_empty() || model == "default" { model = used.as_str().unwrap_or(""); }
@@ -202,8 +202,10 @@ impl<'a> Page<'a> {
     /// The buttons and the time under a message, while the mouse is on it.
     fn actions(&self, l: &mut Lay, zone: Rect, left: bool, at: i64, copy: &str, fork: Option<(usize, usize)>, agent: &str) {
         let k = l.k; l.y += 4.0 * k; let y = l.y as i32; let t = clock(at); let tw = l.width(&t, REGULAR, 11.0 * k); let n = l.z(24.0); let mut x = if left { 0 } else { (self.w - tw - 5.5 * k) as i32 - n };
+        if let Some((s, i, j)) = self.again.filter(|_| !left) { l.tool(zone, Rect::new(x - n, y, n, n), "pencil-simple", 13.0, "Edit from here", Do::Act("again", format!("{s},{i},{j}"))); }
         l.tool(zone, Rect::new(x, y, n, n), "copy", 13.0, "Copy message", Do::Copy(copy.into())); x += n;
         if let Some((s, i)) = fork { l.tool(zone, Rect::new(x, y, n, n), "git-fork", 13.0, "Fork from here", Do::Fork(s, i)); x += n; l.tool(zone, Rect::new(x, y, n, n), "reply", 13.0, "Reply", Do::Reply(l.p.as_shown().unwrap_or(copy).chars().take(4000).collect::<String>().into(), agent.into())); x += n;
+            l.tool(zone, Rect::new(x, y, n, n), "speaker-high", 13.0, "Read aloud", Do::Act("speak", copy.into())); x += n;
             let from = crate::sources::all(&md::reply(copy)); if !from.is_empty() {
                 // The first three sites, one over the other.
                 x += l.z(2.0); let i = from.len().min(3) as i32; let (disc, step) = (l.z(16.0), l.z(11.0)); let lw = l.width("Sources", MEDIUM, 11.5 * k).ceil() as i32; let b = Rect::new(x, y, l.z(20.0) + disc + (i - 1) * step + lw, n); let base = l.base(l.y, 24.0, 11.5, false); let (bg, hover, fg, dim, muted) = (l.t.bg, l.t.hover, l.t.fg, l.t.dim, l.t.muted); let _ = muted;
@@ -241,7 +243,7 @@ impl<'a> Page<'a> {
         l.p.hits.push((zone, Do::Fold(key.into()))); l.y = y + h * k;
     }
     fn thought(&self, l: &mut Lay, m: &Value, key: &str, w: f32) {
-        let open = self.v.open.contains(key); let k = l.k; let text = st(m, "text"); let peek: String = one_line(text).chars().take(140).collect();
+        let open = self.v.shows(key, 1); let k = l.k; let text = st(m, "text"); let peek: String = one_line(text).chars().take(140).collect();
         self.row(l, 0.0, w, 28.0, key, open, "brain", |l, x, base, end, c| { let n = l.say(x, base, "Thought", MEDIUM, 12.5, c); if !open { let d = l.t.dim; l.fit(x + n + 8.0 * k, base, end - x - n - 8.0 * k, &peek, REGULAR, 12.5, d); } });
         if open { l.y += 2.0 * k; let look = self.look(l, l.t.muted); let o = self.v.open; l.blocks(&md::parse(text), 22.0 * k, w - 22.0 * k, look, key, &|k| o.contains(k)); l.y += 8.0 * k; }
     }
@@ -257,7 +259,7 @@ impl<'a> Page<'a> {
         let k = l.k; let shown: Vec<(String, String)> = run.iter().map(|x| shown_tool(x.0)).collect(); let commands = shown.iter().filter(|s| is_shell(&s.0)).count(); let other = run.len() - commands; let failed = run.iter().filter(|x| yes(&x.0["error"])).count();
         let files: HashSet<&str> = match changed { Some(c) => c.iter().filter_map(|f| f["path"].as_str()).collect(), None => run.iter().flat_map(|x| x.0["files"].as_array().into_iter().flatten()).filter_map(|f| f["path"].as_str()).collect() }; let s = |n: usize| if n == 1 { "" } else { "s" };
         let mut l1 = vec![]; if commands > 0 { l1.push(format!("Ran {commands} command{}", s(commands))); } if other > 0 { l1.push(format!("{} {other} tool{}", if commands > 0 { "used" } else { "Used" }, s(other))); } if !files.is_empty() { l1.push(format!("changed {} file{}", files.len(), s(files.len()))); } if failed > 0 { l1.push(format!("{failed} failed")); }
-        let label = l1.join(" and "); let last = shown.last().unwrap(); let now = one_line(&format!("{} {}", last.0, last.1)); let open = self.v.open.contains(key); let more = if !done && run.len() > 1 { format!("+{}", run.len() - 1) } else { String::new() };
+        let label = l1.join(" and "); let last = shown.last().unwrap(); let now = one_line(&format!("{} {}", last.0, last.1)); let open = self.v.shows(key, 2); let more = if !done && run.len() > 1 { format!("+{}", run.len() - 1) } else { String::new() };
         let y = l.y; self.row(l, 0.0, w, 28.0, key, open, if done { "hammer" } else { tool_icon(&last.0) }, |l, x, base, end, c| {
             let mut end = end; if failed > 0 { l.icon(end - 14.0 * k, y + 14.0 * k, "warning-circle", 14.0, l.t.error); end -= 22.0 * k; } let hot = c == l.t.fg;
             if hot && !more.is_empty() { let n = l.width(&more, REGULAR, 11.0 * k); l.say(end - n, base, &more, REGULAR, 11.0, l.t.dim); end -= n + 8.0 * k; }
@@ -267,8 +269,8 @@ impl<'a> Page<'a> {
         l.y += 2.0 * k; let most = (360.0f32).min(self.v.high as f32 / k * 0.5); let iw = w - 6.0 * k; let line = mix(l.t.bg, l.t.fg, 0.22);
         l.boxed(&format!("{key}|list"), 0.0, w, Some(most), false, |l| {
             for (n, (x, _)) in run.iter().enumerate() {
-                if n > 0 { l.y += 2.0 * k; } let top = l.y; let key = format!("{key}:{n}"); let open = self.v.open.contains(&key); let (name, sum) = &shown[n];
-                let zone = Rect::new(l.z(24.0), top as i32, (iw - 24.0 * k) as i32, l.z(24.0)); let bad = yes(&x["error"]); let bg = &x["bg"]; let when = ms(&x["ts"]); let state = self.bg(bg);
+                if n > 0 { l.y += 2.0 * k; } let top = l.y; let key = format!("{key}:{n}"); let open = self.v.shows(&key, 2); let (name, sum) = &shown[n];
+                let zone = Rect::new(l.z(24.0), top as i32, (iw - 24.0 * k) as i32, l.z(24.0)); let bad = yes(&x["error"]); let bg = &x["bg"]; let when = ms(&x["ts"]); let state = self.bg(bg, when);
                 l.over(zone, |l, hot| {
                     let c = if hot { l.t.fg } else { l.t.muted }; let dim = l.t.dim; let cy = top + 12.0 * k; l.icon(24.0 * k, cy, tool_icon(name), 14.0, dim); let base = l.base(top, 24.0, 12.0, false); let nw = l.say(46.0 * k, base, name, MEDIUM, 12.0, c); l.icon(iw - 11.0 * k, cy, if open { "caret-down" } else { "caret-right" }, 11.0, c);
                     let mut end = iw - 19.0 * k; if bad { l.icon(end - 14.0 * k, cy, "warning-circle", 14.0, l.t.error); end -= 22.0 * k; }
@@ -310,7 +312,7 @@ impl<'a> Page<'a> {
         let part = kid.done(); let r = Rect::new(0, y0 as i32, w as i32, part.h); l.p.ops.push(Op::Round(r, 16.0 * k, line)); l.p.ops.push(Op::Round(r.inset(k.round().max(1.0) as i32), 15.0 * k, back)); l.take(part, 0); l.y += 4.0 * k;
     }
     /// A command left running: how it is. Its agent gone, it is too.
-    fn bg(&self, b: &Value) -> &'static str { match st(b, "status") { "" => "", "running" => if self.v.alive { "running" } else { "stopped" }, "failed" => "failed", "stopped" => "stopped", _ => "completed" } }
+    fn bg(&self, b: &Value, at: i64) -> &'static str { match st(b, "status") { "" => "", "running" => if self.v.runs(b, at) { "running" } else { "stopped" }, "failed" => "failed", "stopped" => "stopped", _ => "completed" } }
     fn detail(&self, l: &mut Lay, x: &Value, key: &str, iw: f32) {
         let k = l.k; let (left, w) = (46.0 * k, iw - 46.0 * k);
         if let Some(p) = tool_pic(x) { l.y += 4.0 * k; let p: Rc<str> = self.path(&p).into(); l.image(&p, left, w, 240.0); l.y += 8.0 * k; return; }
@@ -342,7 +344,7 @@ impl<'a> Page<'a> {
     }
     fn helpers(&self, l: &mut Lay, subs: &[(&Value, usize)], i: usize, w: f32, done: bool) {
         let seg = &self.v.segs[i]; if subs.len() == 1 { return self.helper(l, subs[0].0, (i, subs[0].1), seg, 0.0, w, done); }
-        let k = l.k; let key = format!("{i}:{}:sub:group", subs[0].1); let open = self.v.open.contains(&key); let n = |s: &str| subs.iter().filter(|x| self.sub_state(&x.0["agent"], done) == s).count(); let (run, bad, off) = (n("running"), n("failed"), n("stopped")); let say: Vec<String> = [(run, "working"), (n("done"), "done"), (bad, "failed"), (off, "stopped")].iter().filter(|x| x.0 > 0).map(|x| format!("{} {}", x.0, x.1)).collect(); let say = say.join(" · ");
+        let k = l.k; let key = format!("{i}:{}:sub:group", subs[0].1); let open = self.v.shows(&key, 2); let n = |s: &str| subs.iter().filter(|x| self.sub_state(&x.0["agent"], done) == s).count(); let (run, bad, off) = (n("running"), n("failed"), n("stopped")); let say: Vec<String> = [(run, "working"), (n("done"), "done"), (bad, "failed"), (off, "stopped")].iter().filter(|x| x.0 > 0).map(|x| format!("{} {}", x.0, x.1)).collect(); let say = say.join(" · ");
         let y = l.y; let zone = Rect::new(-l.z(8.0), y as i32, w as i32 + l.z(16.0), l.z(44.0)); let state = if run > 0 { "running" } else if bad > 0 { "failed" } else if off > 0 { "stopped" } else { "done" }; let id = subs[0].0["agent"]["harness"].as_str().unwrap_or(st(&seg.meta, "harness")).to_owned(); let title = format!("{} {} subagents", if run > 0 { "Running" } else { "Ran" }, subs.len());
         l.over(zone, |l, hot| { if hot { l.p.ops.push(Op::Round(zone, 16.0 * k, l.t.hover)); } let cy = y + 22.0 * k; self.avatar(l, 0.0, cy, state, &id); l.icon(w - 14.0 * k, cy, if open { "caret-down" } else { "caret-right" }, 14.0, if hot { l.t.fg } else { l.t.dim }); let b = l.base(y + 3.5 * k, 18.75, 12.5, false); l.say(34.0 * k, b, &title, MEDIUM, 12.5, l.t.fg); let b = l.base(y + 22.25 * k, 17.25, 11.5, false); l.say(34.0 * k, b, &say, REGULAR, 11.5, l.t.dim); });
         l.p.hits.push((zone, Do::Fold(key))); l.y = y + 44.0 * k;
@@ -424,6 +426,12 @@ pub fn trouble(harness: &str, t: &str) -> bool {
 }
 fn starts(m: &Value) -> bool { m["role"] == "user" || m["role"] == "event" && !yes(&m["inTurn"]) }
 
+impl View<'_> {
+    /// Whether a command of this agent can still be at work.
+    fn runs(&self, bg: &Value, at: i64) -> bool { self.alive && Some(ms(&bg["startedAt"])).filter(|t| *t > 0).unwrap_or(at) >= self.born - 5000 }
+    /// Whether what folds is open: turned around by a click, open by itself from a level on.
+    fn shows(&self, key: &str, from: u8) -> bool { self.open.contains(key) != (self.deep >= from) }
+}
 impl Laid {
     pub fn forget(&mut self) { self.cache.clear(); }
     pub fn files(&self, key: &str) -> &[Value] { self.turns.get(key).map_or(&[], |t| &t.1) }
@@ -431,9 +439,9 @@ impl Laid {
     /// Lay out what changed since the last time, keep the rest.
     #[allow(clippy::too_many_arguments)]
     pub fn build(&mut self, v: &View, f: &mut Fonts, t: &Theme, k: f32, w: i32, pics: &mut Shown, look: u64) {
-        let mut p = Page { v, w: w as f32, last: String::new() }; let mut out: Vec<(String, Rc<Part>)> = vec![]; let mut old = std::mem::take(&mut self.cache); let mut used = HashMap::new();
+        let mut p = Page { v, w: w as f32, last: String::new(), again: None }; let mut out: Vec<(String, Rc<Part>)> = vec![]; let mut old = std::mem::take(&mut self.cache); let mut used = HashMap::new();
         let segs = v.segs; let total: usize = segs.iter().flat_map(|s| &s.items).filter(|m| starts(&m.0)).count(); let skip = if v.most > 0 && total > v.most { total - v.most } else { 0 }; self.hidden = skip; self.runs = false; let mut turns = HashMap::new(); let mut turn = 0; let mut prev_user = false;
-        let mut chunk = |key: String, sig: u64, pics: &mut Shown, make: &mut dyn FnMut(&mut Lay)| { let mut h = DefaultHasher::new(); (sig, look, w, v.high, k.to_bits(), out.is_empty()).hash(&mut h); let sig = h.finish(); let part = match old.remove(&key) { Some((s, p)) if s == sig => p, _ => { let mut l = Lay::new(f, t, k, pics); if !out.is_empty() { l.y = 8.0 * k; } make(&mut l); Rc::new(l.done()) } }; used.insert(key.clone(), (sig, part.clone())); out.push((key, part)); };
+        let mut chunk = |key: String, sig: u64, pics: &mut Shown, make: &mut dyn FnMut(&mut Lay)| { let mut h = DefaultHasher::new(); (sig, look, v.deep, w, v.high, k.to_bits(), out.is_empty()).hash(&mut h); let sig = h.finish(); let part = match old.remove(&key) { Some((s, p)) if s == sig => p, _ => { let mut l = Lay::new(f, t, k, pics); if !out.is_empty() { l.y = 8.0 * k; } make(&mut l); Rc::new(l.done()) } }; used.insert(key.clone(), (sig, part.clone())); out.push((key, part)); };
         let hash = |x: &dyn Fn(&mut DefaultHasher)| { let mut h = DefaultHasher::new(); x(&mut h); h.finish() }; let folds = |base: &str| hash(&|h| { let mut l: Vec<&String> = v.open.iter().filter(|o| o.starts_with(base) || o.split_once(':').is_some_and(|x| x.1.starts_with(base))).collect(); l.sort(); l.hash(h); });
         if skip > 0 { let label = format!("Load {skip} older message{}", if skip == 1 { "" } else { "s" }); chunk("older".into(), skip as u64, pics, &mut |l| { let n = l.width(&label, MEDIUM, 12.0 * k) + 45.0 * k; let r = Rect::new(((w as f32 - n) / 2.0) as i32, l.y as i32, n as i32, l.z(28.0)); l.over(r, |l, hot| { l.p.ops.push(Op::Round(r, 14.0 * k, if hot { l.t.hover } else { mix(l.t.bg, l.t.fg, 0.05) })); l.p.ops.push(Op::Frame(r, 14.0 * k, l.t.line)); let c = if hot { l.t.fg } else { l.t.muted }; l.icon(r.x as f32 + 12.0 * k, r.y as f32 + 14.0 * k, "clock-counter-clockwise", 13.0, c); let b = l.base(r.y as f32, 28.0, 12.0, false); l.say(r.x as f32 + 31.0 * k, b, &label, MEDIUM, 12.0, c); }); l.p.hits.push((r, Do::Older)); l.y += 36.0 * k; }); }
         // An agent's errors stand after the turn they ended; one that its reply says too makes that red instead.
@@ -453,7 +461,7 @@ impl Laid {
             if turn >= skip || seg.items.iter().filter(|m| starts(&m.0)).count() + turn > skip { if head.key != p.last || !from.is_empty() { let sig = hash(&|h| { head.key.hash(h); p.last.hash(h); from.len().hash(h); }); let key = head.key.clone(); let mut hd = Some(head); chunk(format!("h{i}"), sig, pics, &mut |l| if let Some(h) = hd.take() { p.header(l, h, &from, at); }); p.last = key; prev_user = false; } } else { p.last = head.key; }
             if let Some(n) = seg.meta["trimmed"].as_u64().filter(|n| *n > 0 && seg.meta["previewOffset"].is_null()) { chunk(format!("t{i}"), n, pics, &mut |l| note(l, w as f32, "", &format!("{n} earlier items not shown"))); }
             let mut u = items.iter().position(|m| starts(m.0)).unwrap_or(items.len()); let last_seg = i + 1 == segs.len(); let busy = v.work.is_some();
-            if u > 0 && turn >= skip { let base = format!("{i}:pre"); let sig = ver(0, u) ^ folds(&format!("{i}:")) ^ busy as u64 ^ (v.alive as u64) << 1; let done = !busy || !last_seg || u < items.len(); chunk(base.clone(), sig, pics, &mut |l| p.steps(l, i, &items[..u], &base, done, done, None, w as f32)); prev_user = false; }
+            if u > 0 && turn >= skip { let base = format!("{i}:pre"); let sig = ver(0, u) ^ folds(&format!("{i}:")) ^ busy as u64 ^ (v.alive as u64 + v.born as u64) << 1; let done = !busy || !last_seg || u < items.len(); chunk(base.clone(), sig, pics, &mut |l| p.steps(l, i, &items[..u], &base, done, done, None, w as f32)); prev_user = false; }
             while u < items.len() {
                 let mut e = u + 1; while e < items.len() && !starts(items[e].0) { e += 1; }
                 let (prompt, pj) = items[u]; let opt = opts(prompt);
@@ -463,20 +471,20 @@ impl Laid {
                 let running = busy && !v.awaiting && last_seg && (e == items.len() || v.turn_at > 0 && pts >= v.turn_at); let live_ = live || running; let git = if live_ { None } else { (v.diffs)(pts, next) }; let later = matches!(&git, Some((f, Some(r))) if f.is_empty() && r == "later"); let files: Vec<Value> = if live_ || later { vec![] } else { match &git { Some((f, _)) if !f.is_empty() => own_files(f, &rest, |end| (v.mixed)(pts, end), pts), _ => rest.iter().flat_map(|m| m.0["files"].as_array().into_iter().flatten()).cloned().collect() } }; let range = git.as_ref().and_then(|g| g.1.clone()).filter(|_| !later); let latest = !busy && v.pending.is_empty() && last_seg && e == items.len(); if !files.is_empty() { turns.insert(format!("chg:{i}:{pj}"), (range.clone(), files.clone())); } let undo = latest && range.as_ref().is_some_and(|r| !v.chat["undone"].as_array().is_some_and(|u| u.iter().any(|x| x == r.as_str())));
                 let hd = opt.map(|o| p.head(o, &harness, &used_model(o))).filter(|h| h.key != p.last); let resumed = said(st(prompt, "text")).trim() == "continue from where you left" || yes(&prompt["resume"]); let steered = yes(&prompt["steered"]) || v.chat["steered"].as_array().is_some_and(|s| s.contains(&prompt["ts"])); let stopped = yes(&prompt["stopped"]);
                 let took = rest.last().map(|r| (ms(&r.0["ts"]) - pts + 500) / 1000).filter(|s| *s >= 0); let since = v.work.map_or(0, |w| w.since); let ticks = if live { (v.now - since).max(0) / 1000 } else { 0 };
-                let sig = ver(u, e) ^ folds(&format!("{i}:")).rotate_left(7) ^ hash(&|h| { (live, busy, v.alive, undo, steered, prev_user, p.last.as_str(), hd.is_some(), ticks).hash(h); (files.len(), range.as_deref()).hash(h); for f in &files { (st(f, "path"), f["add"].as_i64(), f["del"].as_i64()).hash(h); } if let Some(w) = v.work.filter(|_| live) { (w.label.as_str(), w.wait).hash(h); } });
+                let sig = ver(u, e) ^ folds(&format!("{i}:")).rotate_left(7) ^ hash(&|h| { (live, busy, v.alive, v.born, undo, steered, prev_user, p.last.as_str(), hd.is_some(), ticks).hash(h); (files.len(), range.as_deref()).hash(h); for f in &files { (st(f, "path"), f["add"].as_i64(), f["del"].as_i64()).hash(h); } if let Some(w) = v.work.filter(|_| live) { (w.label.as_str(), w.wait).hash(h); } });
                 let final_at = if live { None } else { rest.iter().rposition(|m| m.0["role"] == "assistant") }; let (same, own): (Vec<&Bad>, Vec<&Bad>) = { let whole = final_at.map_or(String::new(), |n| plain_of(st(rest[n].0, "text"))); mine.iter().partition(|e| !e.needle.is_empty() && whole.contains(&plain_of(&e.needle))) };
                 let sign = same.iter().find_map(|e| e.sign).or_else(|| { let m = rest[final_at?].0; (harness == "claude" && crate::login::claude_needs(st(m, "text")) && ms(&m["ts"]) >= v.signed["claude"].as_i64().unwrap_or(0)).then_some(("claude", "Claude")) }); let red = !same.is_empty(); let sig = sig ^ hash(&|h| (red, sign, v.gone_to == pts).hash(h));
                 let mut hd = Some(hd); let last = hd.as_ref().and_then(|h| h.as_ref()).map(|h| h.key.clone());
                 chunk(format!("{i}:{pj}"), sig, pics, &mut |l| {
                     if let Some(Some(h)) = hd.take() { let had = !p.last.is_empty(); let _ = had; p.header(l, h, &[], pts); l.y += 8.0 * k; }
-                    if prompt["role"] == "event" { p.event(l, prompt); } else if resumed { p.status(l, "play", None, if live { "Continuing" } else { "Continued" }, "", false); } else if let Some(n) = crate::login::merge_of(st(prompt, "text")) { p.status(l, "git-merge", None, &format!("{} PR #{n}", if stopped { "Merge stopped for" } else { "Merge requested for" }), "", false); } else { if l.y > 0.0 { l.y += 20.0 * k; } p.prompt(l, st(prompt, "text"), &prompt["images"], if stopped { "Stopped" } else if steered { "Steered" } else { "" }, pts, false); }
+                    if prompt["role"] == "event" { p.event(l, prompt); } else if resumed { p.status(l, "play", None, if live { "Continuing" } else { "Continued" }, "", false); } else if let Some(n) = crate::login::merge_of(st(prompt, "text")) { p.status(l, "git-merge", None, &format!("{} PR #{n}", if stopped { "Merge stopped for" } else { "Merge requested for" }), "", false); } else { if l.y > 0.0 { l.y += 20.0 * k; } let off = seg.meta["previewOffset"].as_u64().unwrap_or(0) as usize; p.again = (!busy).then(|| (i, pj + seg.meta["trimmed"].as_u64().unwrap_or(0) as usize - off, pj - off)); p.prompt(l, st(prompt, "text"), &prompt["images"], if stopped { "Stopped" } else if steered { "Steered" } else { "" }, pts, false); p.again = None; }
                     let fin = final_at; let steps: Vec<(&Value, usize)> = rest.iter().enumerate().filter(|x| Some(x.0) != fin).map(|x| *x.1).collect(); let base = format!("{i}:{pj}");
                     if live {
                         let key = format!("live:{base}"); let folded = v.open.contains(&key); l.y += 8.0 * k; let w0 = v.work.unwrap(); let clock = if w0.wait { String::new() } else { secs(ticks) }; p.turn_row(l, &key, !folded, if resumed { "Continuing" } else { "Working" }, true, &clock);
                         if !folded { p.steps_box(l, &key, true, |l, w| { let y = l.y; p.steps(l, i, &steps, &base, false, false, None, w); if !w0.wait { if l.y > y { l.y += 2.0 * k; } let b = l.base(l.y, 28.0, 12.5, false); l.shine(0.0, b, &w0.label, MEDIUM, 12.5); l.y += 28.0 * k; } }); }
                     } else {
                         let label = took.map_or("Steps".to_owned(), |s| format!("Worked for {}", secs(s)));
-                        if !steps.is_empty() { let key = format!("turn:{base}"); let open = v.open.contains(&key); l.y += 8.0 * k; p.turn_row(l, &key, open, &label, false, ""); let running = busy && last_seg; if open { p.steps_box(l, &key, false, |l, w| p.steps(l, i, &steps, &base, !running || e < items.len(), !running, Some(&files).filter(|f| !f.is_empty()).map(|f| f.as_slice()), w)); } }
+                        if !steps.is_empty() { let key = format!("turn:{base}"); let open = v.shows(&key, 1); l.y += 8.0 * k; p.turn_row(l, &key, open, &label, false, ""); let running = busy && last_seg; if open { p.steps_box(l, &key, false, |l, w| p.steps(l, i, &steps, &base, !running || e < items.len(), !running, Some(&files).filter(|f| !f.is_empty()).map(|f| f.as_slice()), w)); } }
                         else if took.is_some() { l.y += 14.0 * k; let b = l.base(l.y, 18.0, 12.0, false); let n = l.say(0.0, b, &label, REGULAR, 12.0, l.t.dim); let r = Rect::new((n + 10.0 * k) as i32, (l.y + 9.0 * k) as i32, (w as f32 - n - 10.0 * k) as i32, l.z(1.0).max(1)); l.p.ops.push(Op::Fill(r, l.t.line)); l.y += 20.0 * k; }
                         let ckey = format!("chg:{base}");
                         if let Some(n) = fin { let (m, j) = rest[n]; l.y += 8.0 * k; let y0 = l.y; let bad = red || trouble(&harness, st(m, "text")); p.reply(l, m, &format!("{i}:{j}"), bad, w as f32);
@@ -501,7 +509,7 @@ impl Laid {
         // What runs on after its turn.
         if !v.pending.is_empty() || v.awaiting || v.work.is_some_and(|w| w.wait) || v.work.is_some() && segs.iter().all(|s| s.items.is_empty()) { if let Some(w0) = v.work { let t = (v.now - w0.since).max(0) / 1000; let sig = hash(&|h| (w0.label.as_str(), w0.wait, t).hash(h)); chunk("work".into(), sig, pics, &mut |l| { let b = l.base(l.y, 28.0, 12.5, false); if w0.wait { l.icon(0.0, l.y + 14.0 * k, "hand-pointing", 14.0, flow::warning(l.t)); l.say(22.0 * k, b, &w0.label, REGULAR, 12.5, l.t.muted); } else { let n = l.shine(0.0, b, &w0.label, MEDIUM, 12.5); l.say(n + 8.0 * k, b, &secs(t), REGULAR, 12.0, l.t.dim); } l.y += 28.0 * k; }); } }
         // Commands the agent left running, when it doesn't tell of them itself (those are at the message box).
-        if v.alive && !v.tells { let run: Vec<&Value> = segs.iter().flat_map(|s| s.items.iter()).map(|m| &*m.0).filter(|m| m["bg"]["status"] == "running").collect(); if !run.is_empty() {
+        if v.alive && !v.tells { let run: Vec<&Value> = segs.iter().flat_map(|s| s.items.iter()).map(|m| &*m.0).filter(|m| m["bg"]["status"] == "running" && v.runs(&m["bg"], ms(&m["ts"]))).collect(); if !run.is_empty() {
             let since = run.iter().map(|m| Some(ms(&m["bg"]["startedAt"])).filter(|t| *t > 0).unwrap_or(ms(&m["ts"]))).filter(|t| *t > 0).min().unwrap_or(v.now); let took = secs(((v.now - since).max(0) + 500) / 1000); let open = v.open.contains("bg-now"); self.runs = true;
             let sig = hash(&|h| { (took.as_str(), open).hash(h); for m in &run { (st(&m["bg"], "description"), st(&m["bg"], "command"), st(&m["bg"], "tail")).hash(h); } }) ^ folds("bg:"); chunk("bgnow".into(), sig, pics, &mut |l| p.left(l, &run, &took, open, w as f32));
         } }

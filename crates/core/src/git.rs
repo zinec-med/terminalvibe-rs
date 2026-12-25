@@ -13,7 +13,7 @@ use std::time::Duration;
 #[derive(Clone)]
 pub struct Git { pub ok: bool, pub out: String, pub error: String }
 
-fn once(cwd: &Path, args: &[&str], env: Option<&Env>) -> Git {
+pub(crate) fn once(cwd: &Path, args: &[&str], env: Option<&Env>) -> Git {
     let r = run("git", args, Some(cwd), env, Duration::from_secs(15));
     let line = r.err.trim().lines().last().unwrap_or("").to_owned();
     let error = if r.ok { String::new() } else if !line.is_empty() { line } else if r.timed_out { "git took too long".into() } else if r.missing { "git is not installed".into() } else { format!("git {} failed", args.first().unwrap_or(&"")) };
@@ -38,7 +38,7 @@ pub fn git(cwd: &Path, args: &[&str]) -> Git {
 }
 
 /// The work tree holding `cwd` and its git folder, without starting git.
-fn repo(cwd: &Path) -> Option<(PathBuf, PathBuf)> {
+pub(crate) fn repo(cwd: &Path) -> Option<(PathBuf, PathBuf)> {
     let cwd = crate::util::real(cwd).ok()?;
     for dir in cwd.ancestors() {
         let dot = dir.join(".git");
@@ -161,14 +161,38 @@ pub fn undo_turn(cwd: &Path, from: &str, to: &str, paths: &[String]) -> Value {
     if a.ok { json!({ "ok": true }) } else { err(&a.error) }
 }
 
-/// A thread's own worktree: a new branch tv/<id> from HEAD, in ~/.terminalvibe/worktrees/<id>/<repo name>.
-pub fn worktree_add(cwd: &Path) -> Value {
+/// A worktree in the way the user wants them (`how`: "prefix" of its branch, "setup" to run in it), with the files that Git leaves out and .worktreeinclude names.
+/// "warn": what went wrong after it was made.
+pub fn worktree_new(cwd: &Path, how: &Value, told: impl Fn(&str)) -> Value {
+    let mut v = worktree_add(cwd, how["prefix"].as_str().unwrap_or("tv/")); if v["ok"] != true { return v; }
+    let (Some((from, _)), Some(to), Some(at)) = (repo(cwd), v["root"].as_str().map(PathBuf::from), v["path"].as_str().map(PathBuf::from)) else { return v }; let mut warn = vec![];
+    if from.join(INCLUDE).is_file() { told("Copying files to the worktree"); if let Err(e) = bring(&from, &to) { warn.push(format!("Not all files of {INCLUDE} were copied: {e}")); } }
+    if let Some(c) = how["setup"].as_str().map(str::trim).filter(|c| !c.is_empty()) {
+        told("Setting up the worktree"); let mut e = env(); e.insert("TERMINALVIBE_PROJECT".into(), show(&from)); e.insert("TERMINALVIBE_WORKTREE".into(), show(&to));
+        let (sh, a) = if cfg!(windows) { ("powershell.exe", vec!["-NoProfile", "-NonInteractive", "-Command", c]) } else { ("/bin/sh", vec!["-c", c]) }; let r = run(sh, &a, Some(&at), Some(&e), Duration::from_secs(900));
+        if !r.ok { let t = format!("{}\n{}", r.text(), r.err); let last = t.lines().rev().map(str::trim).find(|l| !l.is_empty()).unwrap_or(""); warn.push(if r.timed_out { "The set-up command took too long, and was stopped".into() } else { format!("The set-up command failed: {}", last.chars().take(300).collect::<String>()) }); }
+    }
+    if !warn.is_empty() { v["warn"] = warn.join(". ").into(); } v
+}
+const INCLUDE: &str = ".worktreeinclude";
+/// Copies what .worktreeinclude names (as .gitignore does) and Git ignores. What is neither ignored nor committed stays where it is.
+fn bring(from: &Path, to: &Path) -> Result<usize, String> {
+    let l = |a: &[&str]| { let r = once(from, a, None); if r.ok { Ok(r.out.split('\0').filter(|p| !p.is_empty() && !p.ends_with('/')).map(str::to_owned).collect::<Vec<_>>()) } else { Err(r.error) } };
+    let named = l(&["ls-files", "--others", "--ignored", &format!("--exclude-from={INCLUDE}"), "-z"])?; let seen: std::collections::HashSet<String> = l(&["ls-files", "--others", "--exclude-standard", "-z"])?.into_iter().collect(); let mut n = 0; let mut bad = None;
+    for p in named.iter().filter(|p| !seen.contains(*p)) {
+        let (a, b) = (from.join(p), to.join(p)); if b.exists() || a.starts_with(to) { continue; } let r = b.parent().map_or(Ok(()), fs::create_dir_all).and_then(|_| { #[cfg(unix)] if let Ok(t) = fs::read_link(&a) { return std::os::unix::fs::symlink(t, &b); } fs::copy(&a, &b).map(|_| ()) });
+        match r { Ok(_) => n += 1, Err(e) => bad = Some(format!("{p}: {e}")) }
+    }
+    bad.map_or(Ok(n), Err)
+}
+/// A thread's own worktree: a new branch <prefix><id> from HEAD, in ~/.terminalvibe/worktrees/<id>/<repo name>.
+pub fn worktree_add(cwd: &Path, prefix: &str) -> Value {
     let err = |e: String| json!({ "ok": false, "error": e });
     let Some((root, _)) = repo(cwd) else { return err("The project folder is not a git repository.".into()) };
     if !git(cwd, &["rev-parse", "--verify", "-q", "HEAD"]).ok { return err("The project has no commits yet.".into()); }
     once(cwd, &["worktree", "prune"], None); // forget worktrees whose folders were deleted by hand
     let id = hex(&random_bytes::<4>());
-    let branch = format!("tv/{id}");
+    let branch = format!("{}{id}", prefix.trim());
     let dir = config_dir().join("worktrees").join(&id).join(root.file_name().unwrap_or("repo".as_ref()));
     if let Err(e) = fs::create_dir_all(dir.parent().unwrap()) { return err(e.to_string()); }
     let r = once(cwd, &["worktree", "add", "-b", &branch, &show(&dir), "HEAD"], None);
@@ -181,7 +205,7 @@ pub fn worktree_add(cwd: &Path) -> Value {
 /// is merged. None when it's gone, else the reason it stays.
 pub fn worktree_remove(w: &Value) -> Option<String> {
     let own = regex::Regex::new(r"/\.terminalvibe/worktrees/[0-9a-f]{8}/[^/]+/?$").unwrap();
-    let tv = |b: &str| b.strip_prefix("tv/").is_some_and(|i| i.len() == 8 && i.bytes().all(|c| c.is_ascii_hexdigit()));
+    let tv = |b: &str| b.len() >= 8 && b.is_char_boundary(b.len() - 8) && b[b.len() - 8..].bytes().all(|c| c.is_ascii_hexdigit());
     let dir = PathBuf::from(w["root"].as_str().filter(|d| own.is_match(d) && Path::new(d).is_absolute())?);
     if !dir.exists() {
         // Deleted by hand: drop git's stale record of it, and its branch if merged.
@@ -212,7 +236,7 @@ pub fn project_create(parent: &str, name: &str) -> Value {
 }
 
 // ── GitHub, through the user's own gh ──
-fn gh_env() -> Env { let mut e = terminal_env(&env()); e.insert("GH_PROMPT_DISABLED".into(), "1".into()); e }
+pub(crate) fn gh_env() -> Env { let mut e = terminal_env(&env()); e.insert("GH_PROMPT_DISABLED".into(), "1".into()); e }
 fn gh(args: &[&str]) -> Res<String> {
     let r = run("gh", args, Some(&home()), Some(&gh_env()), Duration::from_secs(15));
     if r.ok { return Ok(r.text()); }
@@ -224,8 +248,20 @@ fn origin(url: &str) -> Option<String> {
     Some(format!("{}/{}", &c[1], &c[2]))
 }
 fn github_repo(cwd: &Path) -> Option<String> { let r = git(cwd, &["remote", "get-url", "origin"]); if r.ok { origin(&r.out) } else { None } }
-fn https(v: &Value) -> bool { v["url"].as_str().is_some_and(|u| u.get(..8).is_some_and(|p| p.eq_ignore_ascii_case("https://"))) }
+pub(crate) fn https(v: &Value) -> bool { v["url"].as_str().is_some_and(|u| u.get(..8).is_some_and(|p| p.eq_ignore_ascii_case("https://"))) }
 
+/// The open issues of a project's repository, the newest hundred.
+pub fn issues(cwd: &Path) -> Value {
+    let Some(repo) = github_repo(cwd) else { return json!({ "error": "No github.com origin remote found for this project." }) };
+    let l: Vec<Value> = match gh(&["issue", "list", "--repo", &repo, "--state", "open", "--limit", "100", "--json", "number,title,url"]).map(|o| serde_json::from_str(&o)) {
+        Ok(Ok(l)) => l,
+        _ => match crate::net::get_json(&format!("https://api.github.com/repos/{repo}/issues?state=open&per_page=100"), &[("Accept", "application/vnd.github+json")], 15) {
+            Some(Value::Array(l)) => l.iter().filter(|p| p["pull_request"].is_null()).map(|p| json!({ "number": p["number"], "title": p["title"], "url": p["html_url"] })).collect(),
+            _ => return json!({ "error": "Could not load issues." }),
+        },
+    };
+    json!({ "issues": l.into_iter().filter(https).collect::<Vec<_>>() })
+}
 pub fn pull_requests(cwd: &Path) -> Value {
     let Some(repo) = github_repo(cwd) else { return json!({ "error": "No github.com origin remote found for this project." }) };
     let pulls: Vec<Value> = match gh(&["api", "--hostname", "github.com", "--paginate", "--jq", ".[] | {number,title,url:.html_url,draft}", &format!("repos/{repo}/pulls?state=open&per_page=100")]) {
@@ -330,6 +366,16 @@ mod tests {
         fs::write(d.join("sub/b.txt"), "b\n").unwrap();
         assert!(once(&d, &["add", "."], None).ok && once(&d, &["commit", "-qm", "x"], None).ok);
         d
+    }
+    #[cfg(unix)]
+    #[test]
+    fn a_worktree_gets_what_it_needs() {
+        let d = repo_dir(); let w = |p: &str, t: &str| { let f = d.join(p); fs::create_dir_all(f.parent().unwrap()).unwrap(); fs::write(f, t).unwrap(); };
+        w(".gitignore", ".env*\nnode_modules/\nsecret/\n"); w(INCLUDE, "# mine\n.env*\n!.env.old\nsecret/\nnotes.txt\n"); for f in [".env", ".env.old", "sub/.env.local", "secret/né w.key", "node_modules/a/b.js", "notes.txt"] { w(f, f); } assert!(once(&d, &["add", ".gitignore", INCLUDE], None).ok && once(&d, &["commit", "-qm", "y"], None).ok);
+        let v = worktree_new(&d.join("sub"), &json!({ "prefix": "me/", "setup": "pwd; echo \"$TERMINALVIBE_PROJECT\" > made; exit 3" }), |_| {}); assert_eq!(v["ok"], true, "{v}"); let to = PathBuf::from(v["root"].as_str().unwrap());
+        assert!(v["branch"].as_str().unwrap().starts_with("me/")); assert_eq!(v["path"], show(&to.join("sub")).as_str()); assert!(v["warn"].as_str().unwrap().starts_with("The set-up command failed"), "{v}");
+        for (f, there) in [(".env", true), (".env.old", false), ("sub/.env.local", true), ("secret/né w.key", true), ("node_modules/a/b.js", false), ("notes.txt", false)] { assert_eq!(to.join(f).exists(), there, "{f}"); } assert_eq!(fs::read_to_string(to.join("sub/made")).unwrap().trim(), show(&d));
+        fs::remove_file(to.join("sub/made")).unwrap(); assert_eq!(worktree_remove(&json!({ "root": v["root"], "branch": v["branch"], "project": show(&d) })), None); assert!(!to.exists() && !once(&d, &["branch", "--list", "me/*"], None).out.contains("me/")); fs::remove_dir_all(d).unwrap();
     }
     #[test]
     fn a_turn_is_diffed_undone_and_never_staged() {

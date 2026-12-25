@@ -48,7 +48,9 @@ pub struct Tasks {
     rows: Vec<String>, groups: Vec<String>,
 }
 fn roots() -> Vec<tasks::Root> { [terms::roots(), chat::roots()].concat() }
-fn memory(b: u64) -> String { let m = b as f64 / 1048576.0; if m >= 1024.0 { format!("{:.1} GB", m / 1024.0) } else { format!("{m:.0} MB") } }
+/// What takes the most of it in our terminals and chats.
+pub fn most() -> Value { let v = tasks::list(roots()); v["tasks"].as_array().into_iter().flatten().filter(|t| t["self"] != true).max_by_key(|t| t["mem"].as_u64().unwrap_or(0)).cloned().unwrap_or_default() }
+pub fn memory(b: u64) -> String { let m = b as f64 / 1048576.0; if m >= 1024.0 { format!("{:.1} GB", m / 1024.0) } else { format!("{m:.0} MB") } }
 fn percent(c: f64) -> String { if c < 0.1 { "0%".into() } else if c < 10.0 { format!("{c:.1}%") } else { format!("{c:.0}%") } }
 /// Colours far from each other, one after the other.
 fn hue(i: usize) -> Rgb {

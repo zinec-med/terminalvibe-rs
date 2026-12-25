@@ -27,6 +27,7 @@ fn asked(t: &str, at: usize) -> Option<Ask> {
     if let Some(q) = b.strip_prefix('/').filter(|q| q.chars().all(name)) { let end = tail(); if !t[end..].starts_with('/') { return Some(Ask { kind: '/', start: 0, end, query: q.into() }); } } // a second slash belongs to a path
     let from = b.rfind(|c| !name(c))?; let (sign, q) = (b[from..].chars().next()?, &b[from..]);
     if sign == '$' && b[..from].chars().next_back().is_none_or(|c| c.is_whitespace() || "([{".contains(c)) { return Some(Ask { kind: '$', start: from, end: tail(), query: q[1..].into() }); }
+    if let Some(from) = b.rfind('#').filter(|i| b[..*i].chars().next_back().is_none_or(char::is_whitespace)) { let q = &b[from + 1..]; if !q.contains(|c: char| c.is_whitespace() || c == '#') { return Some(Ask { kind: '#', start: from, end: at, query: q.into() }); } }
     let from = b.rfind('@')?; let q = &b[from + 1..]; (!q.contains(char::is_whitespace) && b[..from].chars().next_back().is_none_or(char::is_whitespace)).then(|| Ask { kind: '@', start: from, end: at, query: q.into() })
 }
 /// Best first: the name starts with it, has it, the path has it, its letters come in this order.
@@ -56,14 +57,23 @@ impl App {
         let Some(c) = self.chats.get_mut(id) else { return }; let ask = if c.edit.sel().is_empty() { asked(&c.edit.text, c.edit.cur) } else { None };
         let Some(ask) = ask else { if c.hints.take().is_some() { c.news = true; } c.shut = None; return }; if c.shut.as_ref() == Some(&(ask.kind, ask.start)) { return; } c.shut = None;
         let (cwd, who) = (self.chat_cwd(id), self.hint_agent(id)); let mut word = ""; let mut rows = vec![]; let dark = crate::theme::dark(self.theme.bg);
-        if ask.kind == '@' {
-            if cwd.is_empty() { return self.unhint(id); }
+        if ask.kind == '@' && cwd.is_empty() { rows = self.at_others(id, &ask.query, 5); }
+        else if ask.kind == '@' {
             // `@../..`: the folder it climbs to, and the rest is looked for in there.
             let mut rest = ask.query.as_str(); let mut up = String::new(); while let Some(r) = rest.strip_prefix("..").filter(|r| r.is_empty() || r.starts_with('/')) { up.push_str("../"); rest = r.strip_prefix('/').unwrap_or(r); } let up = up.trim_end_matches('/').to_owned();
             let root = if up.is_empty() { cwd.clone() } else { format!("{}/{up}", cwd.trim_end_matches(['/', '\\'])) }; let r = root.clone(); let (v, came, _) = self.known(format!("@{root}"), 15, move || api("chat:files", &[json!(r)]).ok());
             if !came { if let Some(c) = self.chats.get_mut(id) { let old = c.hints.take().filter(|h| h.ask.kind == '@'); c.hints = Some(old.map_or(Hints { ask: ask.clone(), rows: vec![], at: 0, top: 0, word: "", room: Rect::default(), seen: false }, |h| h)); } return; }
             let v = v.unwrap_or_default(); let l: Vec<(&str, bool)> = ["dirs", "files"].iter().flat_map(|k| v[*k].as_array().into_iter().flatten().filter_map(|x| Some((x.as_str()?, *k == "dirs")))).collect();
             for (p, dir) in rank(&l, rest) { let rel = if up.is_empty() { p.to_owned() } else { format!("{up}/{p}") }; let (a, b) = rel.rsplit_once('/').unwrap_or(("", &rel)); let (ic, ink) = if dir { flow::file_icon("x/", dark) } else { flow::file_icon(b, dark) }; rows.push(Row { icon: ic, ink, name: b.into(), more: a.into(), end: String::new(), v: json!({ "rel": rel, "dir": dir, "path": format!("{}/{rel}", cwd.trim_end_matches(['/', '\\'])) }) }); }
+            // Threads, projects and models that are called so come after the best files.
+            if !ask.query.contains(['/', '.']) { let l = self.at_others(id, &ask.query, 3); let i = rows.len().min(5); rows.splice(i..i, l); }
+        } else if ask.kind == '#' {
+            if cwd.is_empty() { return self.unhint(id); } let d = cwd.clone(); let (v, came, _) = self.known(format!("#{cwd}"), 60, move || Some(json!([api("git:pull-requests", &[json!(d)]).unwrap_or_default()["pulls"], api("git:issues", &[json!(d)]).unwrap_or_default()["issues"]])));
+            let q = ask.query.to_lowercase(); let mut l: Vec<(u8, bool, &Value)> = vec![]; let v = v.unwrap_or_default();
+            for (i, issue) in [(0, false), (1, true)] { for x in v[i].as_array().into_iter().flatten() { let n = x["number"].to_string(); let t = st(x, "title").to_lowercase(); l.push((if n == q { 0 } else if n.starts_with(&q) { 1 } else if t.split_whitespace().any(|w| w.starts_with(&q)) { 2 } else if t.contains(&q) { 3 } else { continue }, issue, x)); } }
+            l.sort_by_key(|x| (x.0.min(1 + x.0 / 3), x.1)); l.truncate(50); let ok = crate::flow::success(&self.theme);
+            for (_, issue, x) in l { rows.push(Row { icon: if issue { "circle-dot" } else { "git-pull-request" }, ink: if x["draft"] == true { 0 } else { ok }, name: format!("#{}", x["number"]), more: st(x, "title").into(), end: if issue { "Issue" } else if x["draft"] == true { "Draft" } else { "" }.into(), v: json!({ "url": x["url"], "name": format!("#{} {}", x["number"], st(x, "title")) }) }); }
+            if !came { word = "Loading pull requests…"; }
         } else {
             let all = self.chats[id].edit.text.eq_ignore_ascii_case("/skills"); let bin = self.agents.found.as_ref().and_then(|f| f.get(self.agents.bin(&who)).cloned().flatten()).filter(|_| who != "claude"); let own = matches!(&*who, "opencode" | "antigravity");
             let (h, d, tab) = (who.clone(), cwd.clone(), id.to_owned()); let get = move || sdk("chat-sdk:skills", &[json!(h), json!(tab), json!(bin), json!(d)]).ok().filter(Value::is_array); let slash = ask.kind == '/';
@@ -78,6 +88,16 @@ impl App {
         }
         let Some(c) = self.chats.get_mut(id) else { return }; c.news = true; if rows.is_empty() && word.is_empty() { c.hints = None; return; }
         let at = c.hints.as_ref().filter(|h| h.ask == ask).map_or(0, |h| h.at).min(rows.len().saturating_sub(1)); c.hints = Some(Hints { ask, word: if rows.is_empty() || word.starts_with("Loading s") { word } else { "" }, rows, at, top: 0, room: Rect::default(), seen: false });
+    }
+    /// What else can stand after an @: other threads, projects, and models to go on with.
+    fn at_others(&self, id: &str, q: &str, most: usize) -> Vec<Row> {
+        let q = q.to_lowercase(); let is = |t: &str| t.to_lowercase().split(|c: char| !c.is_alphanumeric()).any(|w| w.starts_with(&q)) || !q.is_empty() && t.to_lowercase().starts_with(&q); let mut out = vec![];
+        for (t, title, folder) in self.other_threads(id).into_iter().filter(|t| is(&t.1)).take(most) { out.push(Row { icon: "chats-circle", ink: 0, name: title, more: folder, end: "Thread".into(), v: json!({ "thread": t }) }); }
+        if q.is_empty() { return out; } let here = self.chat_cwd(id);
+        for d in crate::shelf::projects(self).into_iter().filter(|d| *d != here && is(&crate::shelf::folder(d))).take(most) { out.push(Row { icon: "folder-open", ink: 0, name: crate::shelf::folder(&d), more: tv_core::util::show(std::path::Path::new(&d)), end: "Project".into(), v: json!({ "rel": d, "dir": true, "path": d }) }); }
+        let now = self.pick_of(id); let mut n = 0;
+        for h in self.agents.offered() { for m in self.agents.models(&h) { if n >= most { break; } if (h == now.harness && m.id == now.model) || m.id == "default" && !is(self.agents.name(&h)) || !is(&crate::models::clean(&m.name, false)) && !is(self.agents.name(&h)) { continue; } n += 1; out.push(Row { icon: "brain", ink: 0, name: crate::models::clean(&m.name, false), more: self.agents.name(&h).into(), end: "Go on with".into(), v: json!({ "harness": h, "model": m.id }) }); } }
+        out
     }
     /// A skill or a command by its name, "$" looked up among skills first, "/" among commands. None: not known yet.
     pub fn skill_find(&mut self, id: &str, what: &str) -> Option<Option<Value>> {
@@ -114,9 +134,14 @@ impl App {
     }
     pub fn hint_take(&mut self, id: &str, i: usize) {
         let Some(c) = self.chats.get_mut(id) else { return }; let Some(h) = c.hints.take() else { return }; c.news = true; let Some(r) = h.rows.get(i) else { return }; let a = h.ask;
+        // A thread or a model: what was typed for it goes.
+        if a.kind == '@' && (r.v["thread"].is_string() || r.v["harness"].is_string()) {
+            c.edit.from = a.start; c.edit.cur = a.end; c.edit.put(""); c.chips(); let v = r.v.clone(); self.keep_draft(id); self.caret();
+            if let Some(t) = v["thread"].as_str() { return self.cite_thread(t, id.into()); } let mut p = self.pick_of(id); (p.harness, p.model) = (st(&v, "harness").into(), st(&v, "model").into()); self.set_pick(id, p); return self.model_levels(st(&v, "harness"), st(&v, "model"));
+        }
         if a.kind == 's' { let mut l = stash(); if let Some(p) = l.iter().position(|s| s["at"] == r.v["at"]) { let s = l.remove(p); tv_core::store::set_json(STASH, &Value::Array(l)); self.set_draft(id, st(&s, "text"), s["files"].as_array().cloned().unwrap_or_default()); } return; }
         if a.kind == '/' && st(&r.v, "name") == "skills" && c.edit.text.trim().starts_with('/') && c.edit.text.trim()[1..].chars().all(name) { let d = self.chat_cwd(id); self.lists.retain(|k, _| !k.ends_with(&format!("|{d}"))); let c = self.chats.get_mut(id).unwrap(); c.edit.set("$"); self.keep_draft(id); return self.hint(id); }
-        let (word, f, tail) = if a.kind == '@' { let rel = st(&r.v, "rel"); let w = format!("@{}", if rel.contains(char::is_whitespace) { format!("\"{rel}\"") } else { rel.into() }); let f = json!({ "at": true, "dir": r.v["dir"], "mention": w, "name": r.name, "path": r.v["path"] }); (w, f, true) }
+        let (word, f, tail) = if a.kind == '#' { let u = st(&r.v, "url").to_owned(); let f = json!({ "at": true, "url": u, "mention": u, "name": r.v["name"] }); (u, f, true) } else if a.kind == '@' { let rel = st(&r.v, "rel"); let w = format!("@{}", if rel.contains(char::is_whitespace) { format!("\"{rel}\"") } else { rel.into() }); let f = json!({ "at": true, "dir": r.v["dir"], "mention": w, "name": r.name, "path": r.v["path"] }); (w, f, true) }
             else { let skill = a.kind == '$' || r.v["skill"] == true; let w = format!("{}{}", if skill { '$' } else { '/' }, st(&r.v, "name")); let f = json!({ "at": true, "skill": if skill || r.v["custom"] == true { "skill" } else { "command" }, "mention": w, "name": w, "desc": r.v["description"] }); let next = c.edit.text[a.end..].chars().next(); (w, f, next.is_none_or(|c| c != ' ' && c != '\t' && !",;!?)}]".contains(c))) };
         if !c.files.iter().any(|x| x["mention"] == f["mention"]) { c.files.push(f); } c.edit.from = a.start; c.edit.cur = a.end; c.edit.put(&if tail { format!("{word} ") } else { word }); c.chips(); if !tail && c.edit.text[c.edit.cur..].starts_with([' ', '\t']) { c.edit.cur += 1; c.edit.from = c.edit.cur; } self.keep_draft(id); self.caret();
     }
@@ -135,7 +160,7 @@ pub fn paint(h: &mut Hints, cv: &mut Canvas, id: &str, hover: &Hit, bx: Rect, to
     if h.rows.is_empty() && h.word.is_empty() { return; } h.seen = true; let z = |v: f32| (v * k).round() as i32; let one = z(1.0).max(1); let clip = cv.clip; let w = (bx.w - z(36.0)).min(z(752.0)); let head = z(32.0); let step = z(32.0);
     let all = h.rows.len() as i32 * step + if h.word.is_empty() { 0 } else { z(28.0) }; let high = (head + all + z(7.0)).min(z(300.0)).min(tall / 2).min(bx.y - top - z(8.0)).max(z(60.0)); let r = Rect::new(bx.x + (bx.w - w) / 2, bx.y - one - high, w, high + z(26.0));
     cv.clip = Rect { h: high, ..r }.cut(&clip); cv.round(r, 26.0 * k, t.surface, 1.0, 4.0); cv.frame(r, 26.0 * k, k, t.border); hits.push((Rect { h: high, ..r }, On::Hint(usize::MAX)));
-    let n = r.x + z(15.0) + cv.text(r.x + z(15.0), r.y + z(22.5), match h.ask.kind { 's' => "Stash", '/' => "Commands", '$' => "Skills", _ => "Files" }, MEDIUM, 12.0 * k, t.muted); if !h.rows.is_empty() { cv.text(n + z(6.0), r.y + z(22.5), &h.rows.len().to_string(), REGULAR, 12.0 * k, t.dim); }
+    let n = r.x + z(15.0) + cv.text(r.x + z(15.0), r.y + z(22.5), match h.ask.kind { 's' => "Stash", '/' => "Commands", '$' => "Skills", '#' => "Pull requests and issues", _ if h.rows.iter().any(|r| !r.end.is_empty()) => if h.rows.iter().all(|r| r.end == "Thread") { "Threads" } else { "Files and more" }, _ => "Files" }, MEDIUM, 12.0 * k, t.muted); if !h.rows.is_empty() { cv.text(n + z(6.0), r.y + z(22.5), &h.rows.len().to_string(), REGULAR, 12.0 * k, t.dim); }
     if h.ask.kind == 's' { let b = Rect::new(r.x + w - z(62.0), r.y + z(8.0), z(48.0), z(17.0)); cv.round(b, 6.0 * k, mix(t.surface, t.fg, 0.07), 1.0, 4.0); crate::view::mono(cv, b.x + z(5.0), b.y + z(12.4), b.w, "Ctrl S", 10.5 * k, t.muted); }
     let l = Rect::new(r.x + z(7.0), r.y + head, w - z(14.0), high - head - z(6.0)); h.room = l; let most = (all - l.h).max(0); if h.top < 0 { h.top = i32::MAX; } if h.top == i32::MAX { let y = h.at as i32 * step; h.top = if y + step > l.h { (y + step - l.h).min(most) } else { 0 }; } h.top = h.top.clamp(0, most); cv.clip = l.cut(&cv.clip);
     for (i, x) in h.rows.iter().enumerate() {

@@ -23,10 +23,13 @@ const OPEN: &str = "(() => { const open = window.open; window.open = function (u
 const LINK: &str = "(() => { let open; class Line extends EventTarget { constructor() { super(); this.readyState = 0; open = this; setTimeout(() => { this.readyState = 1; this.tell(new Event('open')); }); } tell(e) { this['on' + e.type]?.(e); this.dispatchEvent(e); } send(t) { __tvSend(t); } close() { this.readyState = 3; this.tell(new CloseEvent('close')); } } Object.assign(Line, { CONNECTING: 0, OPEN: 1, CLOSING: 2, CLOSED: 3 }); window.WebSocket = Line; window.__tvGot = t => open?.tell(new MessageEvent('message', { data: t })); })()";
 
 // ── Which browsers there are ──
+static LAST: std::sync::Mutex<Option<(Instant, Vec<(String, PathBuf)>)>> = std::sync::Mutex::new(None);
+/// Another one is there now, or one less.
+pub fn forget() { *LAST.lock().unwrap() = None; }
 /// Their names and programs.
 pub fn browsers() -> Vec<(String, PathBuf)> {
     // The settings ask for each picture they draw: the disk is asked every few seconds.
-    static LAST: std::sync::Mutex<Option<(Instant, Vec<(String, PathBuf)>)>> = std::sync::Mutex::new(None); let mut l = LAST.lock().unwrap(); if let Some((at, l)) = &*l { if at.elapsed() < Duration::from_secs(20) { return l.clone(); } } let new = look(); *l = Some((Instant::now(), new.clone())); new
+    let mut l = LAST.lock().unwrap(); if let Some((at, l)) = &*l { if at.elapsed() < Duration::from_secs(20) { return l.clone(); } } let new = look(); *l = Some((Instant::now(), new.clone())); new
 }
 fn look() -> Vec<(String, PathBuf)> {
     let mut l: Vec<(String, PathBuf)> = vec![];
@@ -42,12 +45,13 @@ fn look() -> Vec<(String, PathBuf)> {
         let env = tv_core::util::env();
         for (name, files) in [("Google Chrome", &["google-chrome-stable", "google-chrome", "google-chrome-beta"][..]), ("Chromium", &["chromium", "chromium-browser"]), ("Brave", &["brave-browser", "brave-browser-stable", "brave"]), ("Microsoft Edge", &["microsoft-edge-stable", "microsoft-edge"]), ("Vivaldi", &["vivaldi-stable", "vivaldi"])] { if let Some(p) = files.iter().find_map(|f| tv_core::util::which(f, &env)) { l.push((name.into(), p)); } }
     }
-    l
+    if let Some(p) = tv_core::engine::exe() { l.insert(0, ("Chromium (downloaded)".into(), p)); } l
 }
 /// Another one, should this one not start.
 pub fn better(exe: &Path) -> Option<(String, PathBuf)> { browsers().into_iter().find(|b| b.1 != exe) }
 /// Where it keeps its pages' data. (A snap may not look into hidden folders.)
 fn profile(exe: &Path) -> PathBuf {
+    if tv_core::engine::is_own(exe) { return tv_core::util::config_dir().join("browsers/downloaded"); }
     let name: String = exe.file_stem().map(|s| s.to_string_lossy().to_lowercase()).unwrap_or_default().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
     let real = std::fs::canonicalize(exe).unwrap_or(exe.into()); let snap = real.starts_with("/snap") || real.ends_with("bin/snap") || std::fs::read(&real).is_ok_and(|b| b.len() < 20_000 && b.windows(9).any(|w| w == b"/snap/bin"));
     if snap { tv_core::util::home().join("snap/chromium/common/terminalvibe") } else { tv_core::util::config_dir().join("browsers").join(name) }
@@ -73,6 +77,7 @@ fn own(dir: PathBuf) -> std::io::Result<(PathBuf, std::fs::File)> {
 /// The number of its version, before it starts.
 fn version(exe: &Path) -> Option<u32> {
     let major = |t: &str| { let (n, rest) = t.split_once('.')?; (rest.split('.').count() == 3 && rest.bytes().all(|b| b.is_ascii_digit() || b == b'.')).then(|| n.parse::<u32>().ok())? };
+    if tv_core::engine::is_own(exe) { return tv_core::engine::version().as_deref().and_then(major); }
     // On Windows it doesn't say: the files of each version are in a folder with its name.
     if cfg!(windows) { return std::fs::read_dir(exe.parent()?).ok()?.flatten().filter(|e| e.path().is_dir()).filter_map(|e| major(&e.file_name().to_string_lossy())).max(); }
     let mut c = tv_core::sys::command(exe).arg("--version").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?; let end = Instant::now() + Duration::from_secs(3);
@@ -166,7 +171,6 @@ pub fn start(exe: &Path, k: f32, turn: u32, own_windows: bool, stage: u32, way: 
     if stage == 0 && tv_core::config::low_memory() { c.args(["--renderer-process-limit=1", "--process-per-site", "--enable-low-end-device-mode"]); }
     if std::env::args().any(|a| a == "--no-sandbox") { c.arg("--no-sandbox"); }
     if let Ok(l) = std::env::var("LOOK_FLAGS") { c.args(l.split_whitespace()); }
-    if let Ok(l) = std::env::var("LOOK_FLAGS") { c.args(l.split_whitespace()); }
     let mut says = None; if std::env::var_os("TERMINALVIBE_WEB_LOG").is_none() { let (from, to) = std::io::pipe()?; c.stderr(to); says = Some(from); }
     let child = c.stdin(Stdio::null()).stdout(Stdio::null()).spawn()?; drop((theirs, out, c));
     if let Some(mut from) = says { std::thread::spawn(move || { let mut b = [0u8; 2048]; while let Ok(n @ 1..) = from.read(&mut b) { if TURN.load(SeqCst) != turn { continue; } let mut w = WORDS.lock().unwrap(); w.extend_from_slice(&b[..n]); if w.len() > 8192 { let cut = w.len() - 4096; w.drain(..cut); } } }); }
@@ -235,7 +239,7 @@ fn pixels(b: &[u8]) -> Option<(i32, i32, Vec<u32>)> {
     /// Where the mouse is, and when the user last did something. What is dragged.
     /// What plays in it, and whether that was told; whether the user muted it, and the players it shows nowhere that were muted then.
     sound: crate::sound::Sound, loud: bool, mute: bool, hushed: Vec<(String, String)>,
-    at: (f64, f64), touched: Option<Instant>, /** When an agent last did something to it. */ steered: Option<Instant>, behind: bool, drag: Option<Value>,
+    at: (f64, f64), touched: Option<Instant>, /** When an agent last did something to it. */ steered: Option<Instant>, behind: bool, /** Whose dialog waits for an answer, and how many there were. */ says: Option<String>, said: u64, drag: Option<Value>,
     /// Big pictures come in a quicker, less exact way while things move; an exact one follows. When.
     /** Pictures of another size than it should have, one after another. */ wrong: u32, calm: Option<Instant>, again: Option<Instant>, exact: Option<u64>, asked: Option<Instant>, exact_at: Option<Instant>, second: Option<String>, url: String, find: u64,
     /// Whose developer tools it shows, or: the session of those that look at it, and who shows them.
@@ -476,6 +480,7 @@ impl Driver {
             "size" => self.size(&id), "mute" => self.hush(&id, v["on"] == true), "nudge" => self.nudge(&id), "focus" => self.focus(&id), "zoom" => self.zoomed(&id), "go" => self.open(&id, st(&v, "url")), "show" => { if p.shown && !self.own { self.go(&l, "Page.bringToFront", json!({})); } self.cast(&id); }
             "close" => { p.closing = true; let (t, of, tools) = (p.frame.clone(), p.of.clone(), p.tools.take()); if let Some((_, page)) = tools { self.order(json!({ "do": "close", "page": page })); } if let Some(of) = of { if let Some((l, _)) = self.pages.get_mut(&of).and_then(|p| p.tools.take()) { self.lines.remove(&l); self.go("", "Target.detachFromTarget", json!({ "sessionId": l })); } } self.go("", "Target.closeTarget", json!({ "targetId": t })); }
             "back" | "forward" => if let Some(e) = if what == "back" { p.back } else { p.forward } { self.go(&l, "Page.navigateToHistoryEntry", json!({ "entryId": e })); },
+            "said" => if let Some(p) = self.pages.get_mut(&id) { if v["n"] == p.said { if let Some(l) = p.says.take() { self.go(&l, "Page.handleJavaScriptDialog", json!({ "accept": v["ok"], "promptText": st(&v, "text") })); } } },
             "reload" => self.go(&l, "Page.reload", json!({})), "fresh" => self.go(&l, "Page.reload", json!({ "ignoreCache": true })), "stop" => self.go(&l, "Page.stopLoading", json!({})), "unfill" => self.go(&l, "Runtime.evaluate", json!({ "expression": "document.fullscreenElement && document.exitFullscreen()" })),
             "undo" | "redo" | "all" => { let c = if what == "all" { "selectAll" } else { &what }; self.go(&l, "Input.dispatchKeyEvent", json!({ "type": "rawKeyDown", "commands": [c] })); }
             "take" | "copy" | "cut" => { let cut = what == "cut" || v["cut"] == true; let i = id.clone(); self.call(&id, "__tvPicked()", move |d, t| { if t.as_str().is_some_and(|t| !t.is_empty()) { d.say(&i, json!({ "is": "taken", "text": t })); if cut { d.go(&l, "Input.dispatchKeyEvent", json!({ "type": "rawKeyDown", "commands": ["delete"] })); } } }); }
@@ -583,8 +588,10 @@ impl Driver {
                 }
             }
             "Page.windowOpen" => self.opened = Some((id, st(&p, "url").into(), Instant::now())),
-            // No page dialogs, and no "leave this page?".
-            "Page.javascriptDialogOpening" => self.go(&line, "Page.handleJavaScriptDialog", json!({ "accept": p["type"] == "beforeunload" })),
+            // No "leave this page?".
+            "Page.javascriptDialogOpening" if p["type"] == "beforeunload" => self.go(&line, "Page.handleJavaScriptDialog", json!({ "accept": true })),
+            "Page.javascriptDialogOpening" => if let Some(g) = self.pages.get_mut(&id) { g.said += 1; let n = g.said; g.says = Some(line.clone()); self.say(&id, json!({ "is": "dialog", "n": n, "kind": p["type"], "text": p["message"], "value": p["defaultPrompt"], "from": p["url"] })); }
+            "Page.javascriptDialogClosed" => if self.pages.get_mut(&id).is_some_and(|g| g.says.take().is_some()) { self.say(&id, json!({ "is": "dialog-gone" })); },
             "Page.fileChooserOpened" => if let Some(g) = self.pages.get_mut(&id) { let node = p["backendNodeId"].clone(); g.chooser = Some((line.clone(), node.clone())); let many = p["mode"] == "selectMultiple";
                 // What it takes stands in the element.
                 self.ask(&line, "DOM.describeNode", json!({ "backendNodeId": node }), move |d, v| {

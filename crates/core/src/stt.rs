@@ -7,13 +7,13 @@ use std::collections::HashMap;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::SeqCst};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::SeqCst};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
 const CHUNK: u64 = 8 << 20;
-fn dir() -> PathBuf { config_dir().join("models") }
-fn valid(n: &str) -> bool { re!(r"(?i)^vosk-model-[a-z0-9][\w.-]*$").is_match(n) }
+pub(crate) fn dir() -> PathBuf { config_dir().join("models") }
+pub(crate) fn valid(n: &str) -> bool { re!(r"(?i)^vosk-model-[a-z0-9][\w.-]*$").is_match(n) }
 /// The file behind tvmodel://vosk/<name>.zip.
 pub fn file(name: &str) -> Option<PathBuf> { valid(name).then(|| dir().join(format!("{name}.zip"))) }
 fn sources(n: &str) -> [String; 3] { [format!("https://huggingface.co/localstack/vosk-models/resolve/main/{n}.zip"), format!("https://huggingface.co/super-boy/vosk-models/resolve/main/{n}.zip"), format!("https://alphacephei.com/vosk/models/{n}.zip")] }
@@ -38,43 +38,85 @@ fn get(url: &str, range: Option<(u64, u64)>) -> Res<Got> {
     q.call().map_err(|e| e.to_string())
 }
 fn header(r: &Got, k: &str) -> String { r.headers().get(k).and_then(|v| v.to_str().ok()).unwrap_or("").into() }
-const SHORT: &str = "Download was cut short";
-/// Servers slow each connection down: where they allow it, the file comes in parts, six at a time.
-fn fetch(url: &str, part: &Path, right: fn(&Path) -> bool, tell: &(dyn Fn(u64, u64) + Sync)) -> Res<()> {
+pub(crate) const SHORT: &str = "Download was cut short";
+pub(crate) const BROKE: &str = "The connection broke off";
+/// Whoever wants the download under way to end sets this; the next one starts with it unset.
+pub static STOP: AtomicBool = AtomicBool::new(false);
+pub const STOPPED: &str = "Download was stopped";
+/// Which parts of a file are here, for a later try: their numbers, one after the other, in a file beside it.
+struct Kept { at: PathBuf, have: std::collections::HashSet<u64>, to: Mutex<File> }
+impl Kept {
+    fn of(part: &Path, total: u64) -> Option<Kept> {
+        let at = part.with_file_name(format!("{}.have", part.file_name()?.to_str()?));
+        let old = part.metadata().is_ok_and(|m| m.len() == total);
+        let have = if old { std::fs::read(&at).unwrap_or_default().chunks_exact(4).map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]]) as u64).collect() } else { Default::default() };
+        let to = Mutex::new(std::fs::OpenOptions::new().create(true).write(true).append(old).truncate(!old).open(&at).ok()?);
+        Some(Kept { at, have, to })
+    }
+}
+/// Servers slow each connection down: where they allow it, the file comes in parts, six at a time. A part that fails is asked for again.
+/// `keep`: what came of a big file stays when the rest doesn't, and the next try goes on from there.
+pub(crate) fn fetch(url: &str, part: &Path, keep: bool, right: &dyn Fn(&Path) -> bool, tell: &(dyn Fn(u64, u64) + Sync)) -> Res<()> { fetch_until(&STOP, url, part, keep, right, tell) }
+/// The same, for what isn't a speech model: `stop` ends it.
+pub(crate) fn fetch_until(stop: &AtomicBool, url: &str, part: &Path, keep: bool, right: &dyn Fn(&Path) -> bool, tell: &(dyn Fn(u64, u64) + Sync)) -> Res<()> {
     let bad = |r: &Got| format!("Download failed (HTTP {})", r.status().as_u16());
     let io = |e: std::io::Error| e.to_string();
     let probe = get(url, Some((0, 0)))?;
     if !probe.status().is_success() { return Err(bad(&probe)); }
     let total: u64 = header(&probe, "content-range").rsplit_once('/').and_then(|t| t.1.parse().ok()).unwrap_or(0);
-    let out = File::create(part).map_err(io)?;
-    let got = AtomicU64::new(0);
-    let copy = |r: Got, mut at: u64, total: u64| -> Res<u64> {
+    let parts = probe.status() == 206 && total > 2 * CHUNK;
+    let kept = if keep && parts { Kept::of(part, total) } else { None };
+    let out = std::fs::OpenOptions::new().create(true).write(true).truncate(kept.as_ref().is_none_or(|k| k.have.is_empty())).open(part).map_err(io)?;
+    if kept.is_some() { out.set_len(total).map_err(io)?; }
+    let size = |i: u64| CHUNK.min(total - i * CHUNK);
+    let have = |i: u64| kept.as_ref().is_some_and(|k| k.have.contains(&i));
+    let got = AtomicU64::new(if parts { (0..total.div_ceil(CHUNK)).filter(|i| have(*i)).map(size).sum() } else { 0 });
+    // How much came, and what ended it early.
+    let copy = |r: Got, mut at: u64, total: u64| -> (u64, Option<String>) {
         let (mut b, from, mut r) = (vec![0; 128 << 10], at, r.into_body().into_reader());
-        loop { let n = r.read(&mut b).map_err(io)?; if n == 0 { return Ok(at - from); } crate::sys::write_all_at(&out, &b[..n], at).map_err(io)?; at += n as u64; tell(got.fetch_add(n as u64, SeqCst) + n as u64, total); }
+        loop {
+            if stop.load(SeqCst) { return (at - from, Some(STOPPED.into())); }
+            let n = match r.read(&mut b) { Ok(0) => return (at - from, None), Ok(n) => n, Err(e) => return (at - from, Some(e.to_string())) };
+            if let Err(e) = crate::sys::write_all_at(&out, &b[..n], at) { return (at - from, Some(e.to_string())); }
+            at += n as u64; tell(got.fetch_add(n as u64, SeqCst) + n as u64, total);
+        }
     };
-    if probe.status() == 206 && total > 2 * CHUNK {
+    if parts {
         drop(probe);
         let next = AtomicUsize::new(0);
         let failed = Mutex::new(None);
         std::thread::scope(|s| for _ in 0..total.div_ceil(CHUNK).min(6) {
             s.spawn(|| loop {
-                let a = next.fetch_add(1, SeqCst) as u64 * CHUNK;
+                let i = next.fetch_add(1, SeqCst) as u64;
+                let a = i * CHUNK;
                 if a >= total || failed.lock().unwrap().is_some() { return; }
-                let b = (a + CHUNK).min(total) - 1;
-                let r = get(url, Some((a, b))).and_then(|r| if r.status() == 206 { copy(r, a, total) } else { Err(bad(&r)) }).and_then(|n| if n == b - a + 1 { Ok(()) } else { Err(SHORT.into()) });
-                if let Err(e) = r { failed.lock().unwrap().get_or_insert(e); return; }
+                if have(i) { continue; }
+                let once = || -> Res<()> {
+                    let r = get(url, Some((a, a + size(i) - 1)))?;
+                    if r.status() != 206 { return Err(bad(&r)); }
+                    let (n, e) = copy(r, a, total);
+                    if e.is_none() && n == size(i) { return Ok(()); }
+                    got.fetch_sub(n, SeqCst);
+                    Err(e.unwrap_or(BROKE.into()))
+                };
+                let mut r = once();
+                for wait in [500, 1500, 4000] { if r.is_ok() || stop.load(SeqCst) || failed.lock().unwrap().is_some() { break; } std::thread::sleep(Duration::from_millis(wait)); r = once(); }
+                match r { Ok(()) => if let Some(k) = &kept { let _ = k.to.lock().unwrap().write_all(&(i as u32).to_le_bytes()); }, Err(e) => { failed.lock().unwrap().get_or_insert(e); return; } }
             });
         });
-        if let Some(e) = failed.into_inner().unwrap() { return Err(e); }
+        if let Some(e) = failed.into_inner().unwrap() { return Err(if stop.load(SeqCst) { STOPPED.into() } else { e }); }
     } else {
         // Parts are refused, so this is all of it; or the file is small: all of it at once.
         let r = if probe.status() == 206 { get(url, None)? } else { probe };
         if !r.status().is_success() { return Err(bad(&r)); }
         let total = header(&r, "content-length").parse().unwrap_or(0);
-        let n = copy(r, 0, total)?;
-        if total > 0 && n != total { return Err(SHORT.into()); }
+        let (n, e) = copy(r, 0, total);
+        if let Some(e) = e { return Err(e); }
+        if total > 0 && n != total { return Err(BROKE.into()); }
     }
     (&out).flush().map_err(io)?;
+    // All of it is here now, right or not: nothing to go on from.
+    if let Some(k) = kept { let _ = std::fs::remove_file(k.at); }
     if right(part) { Ok(()) } else { Err(SHORT.into()) }
 }
 fn download(name: &str, to: &Path, urls: &[String]) -> Res<()> {
@@ -84,7 +126,7 @@ fn download(name: &str, to: &Path, urls: &[String]) -> Res<()> {
     let tell = |received: u64, total: u64| { let Ok(mut l) = last.try_lock() else { return }; if now_ms() - *l > 200 { *l = now_ms(); host::emit("stt:progress", &json!({ "name": name, "received": received, "total": total })); } };
     let mut e = "Download failed".to_owned();
     for u in urls {
-        match fetch(u, &part, whole, &tell).and_then(|_| std::fs::rename(&part, to).map_err(|e| e.to_string())) { Ok(()) => return Ok(()), Err(x) => { e = x; let _ = std::fs::remove_file(&part); } }
+        match fetch(u, &part, false, &whole, &tell).and_then(|_| std::fs::rename(&part, to).map_err(|e| e.to_string())) { Ok(()) => return Ok(()), Err(x) => { e = x; let _ = std::fs::remove_file(&part); if STOP.load(SeqCst) { break; } } }
     }
     Err(e)
 }
@@ -112,20 +154,20 @@ pub fn whisper(tell: &(dyn Fn(u64, u64) + Sync)) -> Res<()> {
     for (from, to, least) in WHISPER {
         let (to, part) = (d.join(to), d.join(format!("{to}.part"))); if to.metadata().is_ok_and(|m| m.len() >= least) { continue; }
         // The two big ones are 41 MB together, whichever is under way.
-        fetch(&format!("https://huggingface.co/onnx-community/whisper-tiny/resolve/ff4177021cc41f7db950912b73ea4fdf7d01d8e7/{from}"), &part, |p| p.metadata().is_ok_and(|m| m.len() > 0), &|got, _| tell(had.load(SeqCst) + got, 42 << 20)).inspect_err(|_| { let _ = std::fs::remove_file(&part); })?;
+        fetch(&format!("https://huggingface.co/onnx-community/whisper-tiny/resolve/ff4177021cc41f7db950912b73ea4fdf7d01d8e7/{from}"), &part, false, &|p: &Path| p.metadata().is_ok_and(|m| m.len() > 0), &|got, _| tell(had.load(SeqCst) + got, 42 << 20)).inspect_err(|_| { let _ = std::fs::remove_file(&part); })?;
         let n = part.metadata().map(|m| m.len()).unwrap_or(0); if n < least { let _ = std::fs::remove_file(&part); return Err(SHORT.into()); } had.fetch_add(n, SeqCst); std::fs::rename(&part, &to).map_err(|e| e.to_string())?;
     }
     Ok(())
 }
 
 /// Everything in a zip that `want` gives a name to, into a folder. It is there whole or not at all.
-fn unpack(b: &[u8], to: &Path, want: impl Fn(&str) -> Option<String>) -> Res<()> {
+pub(crate) fn unpack(b: &[u8], to: &Path, want: impl Fn(&str) -> Option<String>) -> Res<()> {
     let go = |tmp: &Path| -> Option<usize> {
         let u16_ = |i: usize| Some(u16::from_le_bytes(b.get(i..i + 2)?.try_into().ok()?) as usize);
         let u32_ = |i: usize| Some(u32::from_le_bytes(b.get(i..i + 4)?.try_into().ok()?) as usize);
         let last = b.len().checked_sub(22)?;
         let end = (last.saturating_sub(65535)..=last).rev().find(|i| u32_(*i) == Some(0x06054b50))?;
-        let (mut at, mut made) = (u32_(end + 16)?, 0);
+        let (mut at, mut made, mut much) = (u32_(end + 16)?, 0, 64usize << 20);
         for _ in 0..u16_(end + 10)? {
             if u32_(at)? != 0x02014b50 { return None; }
             let (method, size, all, n, local) = (u16_(at + 10)?, u32_(at + 20)?, u32_(at + 24)?, u16_(at + 28)?, u32_(at + 42)?);
@@ -133,6 +175,8 @@ fn unpack(b: &[u8], to: &Path, want: impl Fn(&str) -> Option<String>) -> Res<()>
             at += 46 + n + u16_(at + 30)? + u16_(at + 32)?;
             if name.ends_with('/') { continue; }
             let Some(name) = want(&name) else { continue };
+            // No honest one gets that much bigger.
+            much += all; if much > (128 << 20) + b.len() * 30 { return None; }
             // Never beside the folder, whatever the file says.
             if name.is_empty() || name.contains(['\\', ':']) || name.split('/').any(|p| p.is_empty() || p == "." || p == "..") { return None; }
             let start = local + 30 + u16_(local + 26)? + u16_(local + 28)?;
@@ -153,6 +197,7 @@ fn unpack(b: &[u8], to: &Path, want: impl Fn(&str) -> Option<String>) -> Res<()>
 }
 /// A model unpacked, as the native engine reads it: the folder it is in, and its name there.
 pub fn unpacked(name: &str) -> Res<(PathBuf, String)> {
+    if let Some(m) = crate::hub::one(name) { return Ok((m.dir(), "model".into())); }
     let zip = file(name).ok_or("Unknown speech model")?;
     let to = dir().join(name);
     if !to.is_dir() {

@@ -18,6 +18,8 @@ pub struct Dialog {
     pub icon: Option<(Kind, Value)>, pub color: Option<String>, pub pop: Pop,
     /// What runs in what is about to close, and what follows it. `again`: the name under which it isn't asked any more, and whether that is ticked.
     pub procs: Vec<Proc>, pub tail: String, pub again: Option<(&'static str, bool)>,
+    /// There is nothing to say no to.
+    pub lone: bool,
     /// The one it came from, which is there again after it.
     pub under: Option<Box<Dialog>>,
 }
@@ -28,11 +30,19 @@ pub struct Dialog {
 /// What a line, colour and icon came to.
 #[derive(Default, Clone)] pub struct Said { pub text: String, pub color: Option<String>, pub icon: Option<Value> }
 /// What a chosen file is for.
-#[derive(Clone, PartialEq, Debug)] pub enum File { Icon, TabBack(String), WsBack(String), Back, ChatBack, Theme, Font, Folder, Attach(String), ChatDir(String), Project, Page(String, Wish) }
+#[derive(Clone, PartialEq, Debug)] pub enum File { Icon, TabBack(String), WsBack(String), Back, ChatBack, Theme, Font, Folder, Attach(String), ChatDir(String), Project, /** A thread, to another folder. */ Move(String), Page(String, Wish) }
 /// What a page wants of the file dialog.
 #[derive(Clone, PartialEq, Debug)] pub struct Wish { pub many: bool, pub folder: bool, pub kinds: Vec<String> }
 
 pub const SWATCHES: [&str; 8] = ["", "#f38ba8", "#fab387", "#f9e2af", "#a6e3a1", "#89b4fa", "#cba6f7", "#f5c2e7"];
+/// The ready colours of a dialog; for the app's own ground and text, ones that suit them.
+fn swatches(act: &Act, dark: bool) -> [&'static str; 8] {
+    match act {
+        Act::Tint("bg") if dark => ["", "#000000", "#11111b", "#1a1b26", "#1c1917", "#0f1a17", "#1f1420", "#232730"], Act::Tint("bg") => ["", "#ffffff", "#faf7f2", "#f1f5f9", "#f3f7f0", "#fdf2f4", "#f3f0fa", "#e9ecef"],
+        Act::Tint("fg") if dark => ["", "#ffffff", "#e6e1d6", "#cdd6f4", "#c9d1d9", "#d4e4d4", "#f0d9e4", "#b8c0cc"], Act::Tint("fg") => ["", "#000000", "#1f2328", "#3b322a", "#24344d", "#22382c", "#4a2435", "#4b5563"],
+        _ => SWATCHES,
+    }
+}
 const ICON: u32 = 1; const CLEAR: u32 = 2; const SWATCH: u32 = 10; const OWN: u32 = 18; const GROUND: u32 = 20; const FIND: u32 = 21; const HEX: u32 = 22; const SHADE: u32 = 23; const HUE: u32 = 24; const ALPHA: u32 = 25; const DONE: u32 = 26; const CELL: u32 = 100; const AGAIN: u32 = 27; const PROC: u32 = 30; const MOST: usize = 6;
 
 /// Hue in turns, the rest 0 to 1.
@@ -68,7 +78,9 @@ impl App {
     pub fn ask_cursor(&self, p: u32) -> u8 { match p { FIND | HEX => 1, GROUND | PROC..CELL => 2, _ => 0 } }
     pub fn ask_line(&mut self, d: Dialog) { self.menu = None; self.dialog = Some(d); self.untip(); self.all = true; }
     /// No to it.
-    pub fn ask_shut(&mut self) { if let Some(Act::Path(File::Page(t, _))) = self.dialog.as_ref().map(|d| d.act.clone()) { self.web.say(&t, "files", json!({ "files": [] })); } self.dialog = self.dialog.take().and_then(|d| d.under).map(|d| *d); self.all = true; }
+    pub fn ask_shut(&mut self) {
+        if let Some((Act::PageSaid, again)) = self.dialog.as_ref().map(|d| (d.act.clone(), matches!(d.again, Some((_, true))))) { self.page_answer(false, "", again); }
+        if let Some(Act::Path(File::Page(t, _))) = self.dialog.as_ref().map(|d| d.act.clone()) { self.web.say(&t, "files", json!({ "files": [] })); } self.dialog = self.dialog.take().and_then(|d| d.under).map(|d| *d); self.all = true; }
     pub fn ask_text(&mut self, t: &str) { if let Some(d) = &mut self.dialog { if let Some(f) = d.typing() { f.put(t); d.typed(); } } self.all = true; }
     pub fn ask_key(&mut self, e: &KeyEvent, m: ModifiersState) {
         self.all = true;
@@ -84,7 +96,7 @@ impl App {
         match &e.logical_key {
             Key::Named(NamedKey::Escape) => self.ask_shut(),
             Key::Named(NamedKey::Enter) => if d.ready { if d.can() { self.answer(); } } else { self.ask_shut() },
-            Key::Named(NamedKey::Tab | NamedKey::ArrowLeft | NamedKey::ArrowRight) if d.field.is_none() => d.ready = !d.ready,
+            Key::Named(NamedKey::Tab | NamedKey::ArrowLeft | NamedKey::ArrowRight) if d.field.is_none() => d.ready = !d.ready || d.lone,
             _ => if let Some(f) = &mut d.field { f.key(e, m); }
         }
     }
@@ -101,6 +113,7 @@ impl App {
         }
     }
     fn ask_click(&mut self, p: u32) {
+        let dark = self.dark();
         let Some(d) = &mut self.dialog else { return };
         match p {
             ICON => match d.icon {
@@ -114,11 +127,11 @@ impl App {
             },
             CLEAR => if let Some(i) = &mut d.icon { i.1 = json!(""); },
             OWN => {
-                let now = d.color.clone().filter(|c| hex(c).is_some()).unwrap_or("#89b4fa".into());
+                let now = d.color.clone().filter(|c| hex(c).is_some()).unwrap_or_else(|| match d.act { Act::Tint(k) => format!("#{:06x}", match k { "bg" => self.theme.bg, "fg" => self.theme.fg, _ => self.theme.accent }), _ => "#89b4fa".into() });
                 let (hue, sat, val) = hsv(hex(&now).unwrap());
                 d.pop = Pop::Color { hue, sat, val, alpha: now.get(7..9).and_then(|a| u8::from_str_radix(a, 16).ok()).map_or(1.0, |a| a as f32 / 255.0), field: Field { cur: now.len(), all: true, text: now, ..Default::default() } };
             }
-            SWATCH..OWN => { d.color = Some(SWATCHES[(p - SWATCH) as usize].into()); d.pop = Pop::None; }
+            SWATCH..OWN => { d.color = Some(swatches(&d.act, dark)[(p - SWATCH) as usize].into()); d.pop = Pop::None; }
             SHADE..=ALPHA => { self.ask_drag(p); self.drag_ask(p); }
             DONE => d.pop = Pop::None, AGAIN => if let Some(a) = &mut d.again { a.1 = !a.1; },
             CELL.. => { let got = if let Pop::Icons { list, .. } = &d.pop { list.get((p - CELL) as usize).map(|i| &icons::all()[*i]) } else { None }; if let Some((n, c)) = got { d.icon = Some((Kind::Glyph, json!({ "lucide": n, "cp": c }))); d.pop = Pop::None; } }
@@ -139,7 +152,7 @@ impl App {
     pub fn ask_tip(&self, p: u32) -> Option<String> {
         let d = self.dialog.as_ref()?;
         if (PROC..CELL).contains(&p) { let i = (p - PROC) as usize; return if i < MOST { d.procs.get(i).map(|p| p.tip.clone()).filter(|t| !t.is_empty()) } else { Some(d.procs.iter().skip(MOST).map(|p| if p.tip.is_empty() { p.name.as_str() } else { &p.tip }).collect::<Vec<_>>().join(", ")) }; }
-        Some(match p { ICON if d.icon.as_ref()?.0 == Kind::Glyph => "Choose an icon".into(), ICON => "Choose a picture".into(), CLEAR => "Remove icon".into(), SWATCH => "None".into(), SWATCH..OWN => ["", "Red", "Orange", "Yellow", "Green", "Blue", "Purple", "Pink"].get((p - SWATCH) as usize)?.to_string(), OWN => "Custom color…".into(),
+        Some(match p { ICON if d.icon.as_ref()?.0 == Kind::Glyph => "Choose an icon".into(), ICON => "Choose a picture".into(), CLEAR => "Remove icon".into(), SWATCH => "None".into(), SWATCH..OWN if matches!(d.act, Act::Tint("bg" | "fg")) => swatches(&d.act, self.dark())[(p - SWATCH) as usize].into(), SWATCH..OWN => ["", "Red", "Orange", "Yellow", "Green", "Blue", "Purple", "Pink"].get((p - SWATCH) as usize)?.to_string(), OWN => "Custom color…".into(),
             CELL.. => { let Pop::Icons { list, .. } = &d.pop else { return None }; icons::all()[*list.get((p - CELL) as usize)?].0.clone() } _ => return None })
     }
     /// The system's dialog answered; where it has none, the file's path is asked for here.
@@ -148,7 +161,7 @@ impl App {
             // It hears of none, too: until then it takes no other click on its button.
             (Ok(l), File::Page(t, _)) => self.web.say(t, "files", json!({ "files": l.iter().map(|p| p.to_string_lossy()).collect::<Vec<_>>() })), (Ok(l), File::Attach(t)) if !l.is_empty() => { let t = t.clone(); self.all = true; self.chat_attach(&t, l) }
             (Ok(l), _) => for p in l { self.filed(what.clone(), &p) },
-            (Err(()), _) => { let under = self.dialog.take().map(Box::new); self.ask_line(Dialog { hold: match &what { File::Theme => "/home/me/theme.json", File::Font => "/home/me/font.ttf", File::Folder | File::Project | File::ChatDir(_) => "/home/me/projects", File::Page(_, w) if w.folder => "/home/me/projects", File::Page(..) | File::Attach(_) => "/home/me/file.txt", _ => "/home/me/picture.png" }, need: true, under, hint: "Install zenity or kdialog to choose it in a window".into(), ..Dialog::line(match &what { File::Theme => "Theme file", File::Font => "Font file", File::Folder | File::Project | File::ChatDir(_) => "Folder", File::Page(_, w) if w.folder => "Folder", File::Page(..) | File::Attach(_) => "File", _ => "Picture file" }, "", Act::Path(what)) }); }
+            (Err(()), _) => { let under = self.dialog.take().map(Box::new); self.ask_line(Dialog { hold: match &what { File::Theme => "/home/me/theme.json", File::Font => "/home/me/font.ttf", File::Folder | File::Project | File::Move(_) | File::ChatDir(_) => "/home/me/projects", File::Page(_, w) if w.folder => "/home/me/projects", File::Page(..) | File::Attach(_) => "/home/me/file.txt", _ => "/home/me/picture.png" }, need: true, under, hint: "Install zenity or kdialog to choose it in a window".into(), ..Dialog::line(match &what { File::Theme => "Theme file", File::Font => "Font file", File::Folder | File::Project | File::Move(_) | File::ChatDir(_) => "Folder", File::Page(_, w) if w.folder => "Folder", File::Page(..) | File::Attach(_) => "File", _ => "Picture file" }, "", Act::Path(what)) }); }
         }
     }
     /// A theme of the user's: checked, and kept with the app's settings under a name that is free.
@@ -185,7 +198,7 @@ impl App {
             File::Theme => { let e = match self.import_theme(p) { Ok(n) => format!("ok:{n}"), Err(e) => e }; self.sheet(|s, a| s.did(a, &format!("theme:{e}"))); }
             File::Font => if let Err(e) = self.import_font(p) { self.say(&e); },
             File::Folder => { self.choose("defaultTerminalPath", json!(p.to_string_lossy())); self.sheet(|s, a| s.did(a, "folder")); }
-            File::Attach(t) => self.chat_attach(&t, vec![p.to_path_buf()]), File::Project => { self.chat_in(Some(p.to_string_lossy().into_owned())); } File::ChatDir(t) => self.chat_act(&t, &format!("cwd:{}", p.to_string_lossy())),
+            File::Attach(t) => self.chat_attach(&t, vec![p.to_path_buf()]), File::Project => { self.chat_in(Some(p.to_string_lossy().into_owned())); } File::Move(t) => self.move_thread(&t, &p.to_string_lossy()), File::ChatDir(t) => self.chat_act(&t, &format!("cwd:{}", p.to_string_lossy())),
             File::Page(t, _) => self.web.say(&t, "files", json!({ "files": [p.to_string_lossy()] })),
             w => self.back_file(w, p),
         }
@@ -201,7 +214,9 @@ pub fn paint(a: &mut App, cv: &mut Canvas) {
     a.hits.push((Rect::new(0, 0, w, h), Hit::Outside));
     let (dw, side) = if d.title.is_some() { (z(420.0), 18.0) } else { (z(440.0), 16.0) };
     let dw = dw.min(w - z(16.0)).max(z(120.0));
-    let lines = if d.field.is_some() { vec![] } else { wrap(cv, &d.label, dw - z(2.0 * side), 13.0 * k) };
+    let line = d.title.is_some() && d.field.is_some(); // a question with a line to write on under it
+    let mut lines: Vec<_> = if d.field.is_some() && !line { vec![] } else { d.label.split('\n').flat_map(|l| wrap(cv, l, dw - z(2.0 * side), 13.0 * k)).collect() }; if line && d.label.is_empty() { lines.clear(); }
+    let most = ((h - z(260.0)) / z(20.0)).max(2) as usize; if lines.len() > most { lines.truncate(most); lines.last_mut().unwrap().push(("…".into(), false)); }
     let tail = if d.tail.is_empty() { vec![] } else { wrap(cv, &d.tail, dw - z(2.0 * side), 13.0 * k) };
     // The chips, in rows: where each lies from the first one's corner.
     let room = dw - z(2.0 * side); let mut chips: Vec<(Rect, String, String)> = vec![]; { let (mut x, mut y) = (0, 0); let more = d.procs.len().saturating_sub(MOST);
@@ -210,16 +225,16 @@ pub fn paint(a: &mut App, cv: &mut Canvas) {
             if x > 0 && x + n > room { x = 0; y += z(30.0); } chips.push((Rect::new(x, y, n, z(24.0)), name, meta)); x += n + z(6.0);
         } }
     let block = chips.last().map_or(0, |c| c.0.y + c.0.h + z(16.0));
-    let top = if d.title.is_some() { block + z(20.0 * tail.len() as f32) } else { 0 } + z(match (&d.title, &d.field) { (Some(_), _) => 18.0 + 26.0 + 16.0 + 20.0 * lines.len() as f32, (_, Some(_)) => 52.0, _ => 32.0 + 20.0 * lines.len() as f32 }) + one;
+    let top = if d.title.is_some() { block + z(20.0 * tail.len() as f32) } else { 0 } + z(match (&d.title, &d.field) { (Some(_), _) => 18.0 + 26.0 + 16.0 + 20.0 * lines.len() as f32, (_, Some(_)) => 52.0, _ => 32.0 + 20.0 * lines.len() as f32 }) + if line { z(42.0) } else { 0 } + one;
     let body = top + if d.color.is_some() { z(73.0) } else { 0 };
     let r = Rect::new((w - dw) / 2, (h - body - z(45.0) + 1) / 2, dw, body + z(45.0));
     a.hits.push((r, Hit::Inside));
      cv.round(r, 19.0 * k, t.surface, 1.0, 4.0);
     let was = cv.clip; cv.clip = Rect { h: body, ..r }.cut(&was); cv.round(r, 19.0 * k, t.bg, 1.0, 4.0); cv.clip = was;
     cv.fill(Rect::new(r.x, r.y + body, r.w, one), t.line); if body > top { cv.fill(Rect::new(r.x, r.y + top, r.w, one), t.line); } cv.frame(r, 19.0 * k, k, edge);
-    let mut x = r.x + z(side) + if d.field.is_some() { one } else { 0 };
+    let mut x = r.x + z(side) + if d.field.is_some() && !line { one } else { 0 };
     let mut under = Rect::default();
-    if let Some(f) = &d.field {
+    if let Some(f) = d.field.as_ref().filter(|_| !line) {
         if let Some((kind, v)) = &d.icon {
             let b = Rect::new(x, r.y + z(12.0), z(30.0), z(30.0)); under = b;
             let hot = matches!(a.hover, Hit::Ask(ICON | CLEAR));
@@ -243,15 +258,15 @@ pub fn paint(a: &mut App, cv: &mut Canvas) {
     let mut own = Rect::default();
     if let Some(c) = &d.color {
         let y = r.y + top;
-        cv.text(r.x + one + z(16.0), y + z(24.4), "Tab color", MEDIUM, 12.0 * k, t.muted);
-        let set = SWATCHES.iter().position(|s| s == c);
+        cv.text(r.x + one + z(16.0), y + z(24.4), if matches!(d.act, Act::Tint(_)) { "Without one: the theme's own" } else { "Tab color" }, MEDIUM, 12.0 * k, t.muted);
+        let ready = swatches(&d.act, a.dark()); let set = ready.iter().position(|s| s == c);
         for i in 0..9u32 {
             let b = Rect::new(r.x + one + z(16.0 + 32.0 * i as f32), y + z(37.0), z(24.0), z(24.0)); let part = SWATCH + i;
             let on = set.map_or(8, |s| s as u32) == i;
             if on && i != 0 { cv.round(b.inset(-z(4.0)), 16.0 * k, t.accent, 1.0, 2.0); cv.round(b.inset(-z(2.0)), 14.0 * k, t.bg, 1.0, 2.0); }
             let (cx, cy) = (b.x as f32 + 12.0 * k, b.y as f32 + 12.0 * k);
             if i == 8 && !on { cv.wheel(cx, cy, 12.0 * k, |f| WHEEL.windows(2).nth((f * 8.0) as usize).map_or(WHEEL[0], |p| mix(p[0], p[1], f * 8.0 % 1.0))); cv.text(b.x + z(9.0), b.y + z(17.0), "+", REGULAR, 11.0 * k, mix(0xc8c8c8, t.muted, 0.5)); cv.text(b.x + z(9.0), b.y + z(16.0), "+", REGULAR, 11.0 * k, t.muted); }
-            else { cv.round(b, 12.0 * k, if i == 8 { hex(c).unwrap_or(t.bg) } else { hex(SWATCHES[i as usize]).unwrap_or(t.bg) }, 1.0, 2.0); }
+            else { cv.round(b, 12.0 * k, if i == 8 { hex(c).unwrap_or(t.bg) } else { hex(ready[i as usize]).unwrap_or(t.bg) }, 1.0, 2.0); if matches!(d.act, Act::Tint("bg" | "fg")) { cv.ring(b, k, mix(t.bg, t.fg, 0.25)); } }
             if i == 0 { cv.ring(b, k, t.border); cv.icon(cx, cy, crate::app::CLOSE, 11.0 * k, t.muted, false); }
             if a.hover == Hit::Ask(part) && (!on || i == 0) { cv.ring(b, k, t.muted); }
             if i == 8 { own = b; }
@@ -259,9 +274,11 @@ pub fn paint(a: &mut App, cv: &mut Canvas) {
         }
     }
     let mut y = r.y + one + z(16.0);
-    if let Some(l) = &d.title { y += z(2.0); cv.icon(x as f32 + 8.0 * k, y as f32 + 10.0 * k, WARN, 16.0 * k, t.error, false); cv.text(x + z(24.0), y + z(15.0), l, SEMIBOLD, 14.0 * k, t.fg); y += z(26.0); }
+    if let Some(l) = &d.title { y += z(2.0); cv.icon(x as f32 + 8.0 * k, y as f32 + 10.0 * k, if d.mark != 0 { d.mark } else { WARN }, 16.0 * k, if d.mark != 0 { t.muted } else { t.error }, false); cv.text(x + z(24.0), y + z(15.0), l, SEMIBOLD, 14.0 * k, t.fg); y += z(26.0); }
     let mut rows = |cv: &mut Canvas, y: &mut i32, l: Vec<Vec<(String, bool)>>| for l in l { let mut x = x; for (word, strong) in l { x += cv.text(x, *y + z(13.9), &word, if strong { MEDIUM } else { REGULAR }, 13.0 * k, if strong || d.title.is_none() { t.fg } else { t.muted }); } *y += z(20.0); };
-    rows(cv, &mut y, lines); let from = y + z(8.0); y += block;
+    rows(cv, &mut y, lines);
+    if let Some(f) = d.field.as_ref().filter(|_| line) { let b = Rect::new(x, y + z(8.0), r.w - z(2.0 * side), z(34.0)); cv.round(b, 12.0 * k, t.surface, 1.0, 4.0); cv.frame(b, 12.0 * k, k, t.accent); field(cv, f, b.x + z(12.0), b.y + z(21.8), b.w - z(24.0), 13.0 * k, &t, k); y += z(42.0); }
+    let from = y + z(8.0); y += block;
     for (i, (c, name, meta)) in chips.iter().enumerate() {
         let b = Rect { x: x + c.x, y: from + c.y, ..*c }; cv.round(b, 10.0 * k, t.hover, 1.0, 4.0); cv.frame(b, 10.0 * k, k, t.line); let mut x = b.x + z(8.0);
         if let Some(p) = d.procs.get(i).filter(|_| i < MOST) { let c = p.agent.unwrap_or(t.muted); match a.logos.get(&p.bin, z(12.0)) { Some(l) => cv.logo(x, b.y + z(6.0), z(12.0), l, c), None => cv.icon(x as f32 + 6.0 * k, b.y as f32 + 12.0 * k, icon("terminal-window"), 12.0 * k, c, false) } x += z(17.0); }
@@ -271,6 +288,7 @@ pub fn paint(a: &mut App, cv: &mut Canvas) {
     rows(cv, &mut y, tail);
     let (mut right, y) = (r.x + r.w - z(12.0), r.y + body + one + z(10.0));
     for (l, hit) in [(d.ok, Hit::Ok), ("Cancel", Hit::Cancel)] {
+        if d.lone && hit == Hit::Cancel { continue; }
         let (hot, ok) = (a.hover == hit, hit == Hit::Ok);
         let bw = cv.width(l, MEDIUM, 13.0 * k) + z(22.0); let b = Rect::new(right - bw, y, bw, z(24.0));
         let (mut fill, mut line, mut c) = match (ok, d.danger) { (false, _) => (if hot { t.hover } else { t.surface }, t.border, t.fg), (true, false) => { let f = if hot { mix(t.accent, 0xffffff, 0.15) } else { t.accent }; (f, f, 0x0d1017) }, _ => (mix(t.surface, t.error, if hot { 0.16 } else { 0.08 }), mix(t.surface, t.error, if hot { 0.65 } else { 0.4 }), t.error) };
@@ -280,7 +298,7 @@ pub fn paint(a: &mut App, cv: &mut Canvas) {
         a.hits.push((b, hit)); right -= bw + z(8.0);
     }
     if let Some((_, on)) = d.again {
-        let l = "Don't ask again"; let b = Rect::new(r.x + z(16.0), y + z(5.0), z(14.0), z(14.0)); let all = Rect::new(b.x - z(4.0), y, z(30.0) + cv.width(l, REGULAR, 12.0 * k), z(24.0)); let hot = a.hover == Hit::Ask(AGAIN);
+        let l = if matches!(d.act, Act::PageSaid) { "No more from this page" } else { "Don't ask again" }; let b = Rect::new(r.x + z(16.0), y + z(5.0), z(14.0), z(14.0)); let all = Rect::new(b.x - z(4.0), y, z(30.0) + cv.width(l, REGULAR, 12.0 * k), z(24.0)); let hot = a.hover == Hit::Ask(AGAIN);
         tv_ui::Look::new(t.clone(), k).check(cv, b, on as u8 as f32, false, tv_ui::State { hot: hot as u8 as f32, ..Default::default() }); cv.text(b.x + z(22.0), y + z(16.2), l, REGULAR, 12.0 * k, if hot { t.fg } else { t.dim }); a.hits.push((all, Hit::Ask(AGAIN)));
     }
     if !d.hint.is_empty() { cv.fit(r.x + z(16.0), y + z(16.6), right - r.x - z(24.0), &d.hint, REGULAR, 12.0 * k, t.dim); }

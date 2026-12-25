@@ -16,7 +16,7 @@ use winit::event::KeyEvent;
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 
 const PART: u32 = 100;
-pub const CATS: [(&str, &str, &str); 8] = [("general", "General", "gear-six"), ("appearance", "Appearance", "sun"), ("terminal", "Terminal", "terminal-window"), ("shortcuts", "Shortcuts", "keyboard"), ("threads", "Threads", "chats-circle"), ("providers", "Providers", "robot"), ("skills", "Skills", "sparkle"), ("advanced", "Advanced", "faders-horizontal")];
+pub const CATS: [(&str, &str, &str); 9] = [("general", "General", "gear-six"), ("appearance", "Appearance", "sun"), ("terminal", "Terminal", "terminal-window"), ("shortcuts", "Shortcuts", "keyboard"), ("threads", "Threads", "chats-circle"), ("providers", "Providers", "robot"), ("skills", "Skills", "sparkle"), ("mcp", "MCP servers", "puzzle-piece"), ("advanced", "Advanced", "faders-horizontal")];
 const FONTS: [(&str, &str); 11] = [("Geist Mono", "'Geist Mono', 'Cascadia Code', 'Consolas', monospace"), ("JetBrains Mono", "'JetBrainsMono Nerd Font', 'JetBrains Mono', 'Fira Code', 'Cascadia Code', 'Consolas', 'Courier New', monospace"),
     ("Fira Code", "'Fira Code', 'JetBrains Mono', 'Cascadia Code', 'Consolas', 'Courier New', monospace"), ("Cascadia Code", "'Cascadia Code', 'Fira Code', 'Consolas', 'Courier New', monospace"), ("Hack", "'Hack', 'Fira Code', 'Consolas', 'Courier New', monospace"),
     ("Source Code Pro", "'Source Code Pro', 'JetBrains Mono', 'Consolas', 'Courier New', monospace"), ("Ubuntu Mono", "'Ubuntu Mono', 'DejaVu Sans Mono', 'Consolas', 'Courier New', monospace"), ("DejaVu Sans Mono", "'DejaVu Sans Mono', 'Consolas', 'Courier New', monospace"),
@@ -26,9 +26,9 @@ const USAGE: &str = include_str!("../../core/src/cli_usage.txt");
 
 /// What is under the pointer: part `PART + i` is the i-th of these.
 #[derive(Clone, PartialEq, Debug)] pub enum Hot { Shut, Cat(usize), Found(usize), Flip(&'static str), Pull(&'static str), Open(&'static str), Pick(usize), Type(String), Do(&'static str, String) }
-#[derive(Clone, Copy, PartialEq)] enum Ctl { Switch, Pick, Slide(f64, f64, f64), Folder, Button(&'static str, &'static str), Back, ChatBack, Line(&'static str) }
+#[derive(Clone, Copy, PartialEq)] enum Ctl { Switch, Pick, Slide(f64, f64, f64), Folder, Button(&'static str, &'static str), Back, ChatBack, Line(&'static str), Tint }
 #[derive(Clone, Copy)] struct Row { key: &'static str, name: &'static str, note: &'static str, find: &'static str, ctl: Ctl }
-#[derive(Clone, Copy)] enum Bit { Head(&'static str, &'static str), Card(&'static [Row]), Streamer, Schemes, Themes, Type, Ssh, Keys, Skills, Providers, Phone, Usage }
+#[derive(Clone, Copy)] enum Bit { Head(&'static str, &'static str), Card(&'static [Row]), Streamer, Schemes, Themes, Type, Ssh, Keys, Skills, Providers, Phone, Usage, Mcps }
 const fn row(key: &'static str, name: &'static str, note: &'static str, find: &'static str, ctl: Ctl) -> Row { Row { key, name, note, find, ctl } }
 use Ctl::*;
 const STREAMER: [Row; 3] = [row("streamer.enabled", "Streamer mode", "Hide emails, usernames, IPs, and pairing keys while streaming, screen-sharing, or taking screenshots", "streamer mode privacy blur hide redact screen share recording broadcast", Switch),
@@ -36,23 +36,26 @@ const STREAMER: [Row; 3] = [row("streamer.enabled", "Streamer mode", "Hide email
     row("streamer.usernames", "Blur usernames", "Blur home-directory usernames in terminals, tab titles, and thread work details, and redact on copy", "streamer mode privacy blur hide username usernames path work details redact copy", Switch)];
 const TYPE: [Row; 5] = [row("fontFamily", "Font family", "Preset, imported, or custom CSS stack", "", Pick), row("ownFont", "Custom CSS font-family", "", "custom typeface", Line("'JetBrains Mono', monospace")), row("importFont", "Import font", "TTF, OTF, WOFF or WOFF2 files", "", Button("Import", "")),
     row("fontSize", "Font size", "", "", Slide(8.0, 32.0, 1.0)), row("lineHeight", "Line height", "", "", Slide(1.0, 2.0, 0.05))];
-const BITS: [&[Bit]; 8] = [
-        &[Bit::Head("Privacy", ""), Bit::Streamer, Bit::Head("Notifications", ""), Bit::Card(&[row("notifyOnCommandFinish", "Notify when a command or agent finishes", "When a command ends or Claude Code / Codex finishes a response in an inactive tab", "", Switch), row("notificationSound", "Notification sound", "Play a chime for agent questions and finish notifications", "", Switch)]),
-            Bit::Head("Browser & links", ""), Bit::Card(&[row("terminalLinkTarget", "Open terminal links in", "Where web links from a terminal open on Ctrl+click. Ctrl+Shift+click uses the other option", "", Pick), row("searchEngine", "Search engine", "Used when typing search queries in browser tabs", "", Pick), row("customSearchUrl", "Custom search URL", "Use %s as the search query placeholder", "custom search engine", Line("https://example.com/search?q=%s")),
-            row("browserEngine", "Browser engine", "What draws web pages in tabs: the built-in engine, or a Chromium browser you have, hidden and with its own profile", "external browser driver chrome chromium edge brave vivaldi web pages", Pick), row("browserPath", "Browser program", "The program file of a browser based on Chromium", "external browser path", Line(if cfg!(windows) { r"C:\\Program Files\\…\\chrome.exe" } else { "/usr/bin/chromium" }))])],
-        &[Bit::Head("Color scheme", "dark mode light mode system theme"), Bit::Schemes, Bit::Themes, Bit::Head("Interface", ""), Bit::Card(&[row("animationsEnabled", "Animations", "Fade and scale modals, fade menus, and slide drawers. Respects reduced motion; off automatically on low-power machines", "", Switch),
+const BITS: [&[Bit]; 9] = [
+        &[Bit::Head("Privacy", ""), Bit::Streamer, Bit::Head("Notifications", ""), Bit::Card(&[row("notifyOnCommandFinish", "Notify when a command or agent finishes", "When a command ends or Claude Code / Codex finishes a response in an inactive tab", "", Switch), row("notifyOnAsk", "Notify when an agent needs you", "When it asks something or wants a permission", "question approval", Switch), row("notifyWhen", "Show notifications", "When a message from the system is wanted. The tab is marked in any case", "always background focus never", Pick), row("notificationSound", "Notification sound", "Play a chime for agent questions and finish notifications", "", Switch), row("warnMemory", "Warn when memory runs low", "Says what takes the most in your terminals and chats", "ram", Switch), row("keepAwake", "Keep the computer awake while agents work", "It doesn't go to sleep by itself until they are done. The screen may still turn off", "sleep suspend awake caffeine", Switch)]),
+            Bit::Head("Browser & links", ""), Bit::Card(&[row("terminalLinkTarget", "Open terminal links in", "Where web links from a terminal open on Ctrl+click. Ctrl+Shift+click uses the other option", "", Pick), row("programPages", "Programs open pages in a tab", "A page that a program in a terminal opens, such as npm start or a login, comes in a tab here instead of your browser. For terminals opened from now on", "BROWSER xdg-open links dev server", Switch), row("pageDialogs", "Messages from pages", "Pages can show a message or ask something, as in a browser. When off, or while an agent works in the page, they get no for an answer at once", "alert confirm prompt javascript dialogs popups", Switch), row("searchEngine", "Search engine", "Used when typing search queries in browser tabs", "", Pick), row("customSearchUrl", "Custom search URL", "Use %s as the search query placeholder", "custom search engine", Line("https://example.com/search?q=%s")),
+            row("browserEngine", "Browser engine", "What draws web pages in tabs: the built-in engine, or a Chromium browser you have, hidden and with its own profile", "external browser driver chrome chromium edge brave vivaldi web pages", Pick), row("browserGet", "Chromium for tabs", "Google's Chrome for Testing, only for pages in tabs here. About 200 MB, in TerminalVibe's own folder", "download chromium browser engine driver update remove", Button("Download", "")), row("browserPath", "Browser program", "The program file of a browser based on Chromium", "external browser path", Line(if cfg!(windows) { r"C:\\Program Files\\…\\chrome.exe" } else { "/usr/bin/chromium" }))])],
+        &[Bit::Head("Color scheme", "dark mode light mode system theme"), Bit::Schemes, Bit::Themes, Bit::Head("Your colors", "own custom color background text accent save theme"),
+            Bit::Card(&[row("tint.accent", "Accent", "Buttons, switches, the open tab, links", "own accent color", Tint), row("tint.bg", "Background", "The sidebar, cards and lines follow it", "own background color", Tint), row("tint.fg", "Text", "Quieter text is made from it, and stays readable", "own text foreground color", Tint),
+                row("tint.save", "Save as a theme", "Keeps these colors under a name, with the theme's terminal colors", "", Button("Save", "plus"))]), Bit::Head("Interface", ""), Bit::Card(&[row("animationsEnabled", "Animations", "Fade and scale modals, fade menus, and slide drawers. Respects reduced motion; off automatically on low-power machines", "", Switch),
             row("lowMem", "Low-memory mode", "Web pages share processes and keep less in memory. Lowest RAM on weak machines, but one busy page can slow the others. Restart to apply", "", Switch), row("gpu", "GPU acceleration", if cfg!(windows) { "Use the graphics card for the window and for web pages. Can be smoother, but takes more memory. Web pages follow after a restart" } else { "Use the graphics card for web pages. Sites with blurs, animations and video stay smooth; without it they take less memory. Restart to apply" }, "hardware acceleration graphics card gpu smooth scroll performance", Switch),
             row("sidebarMode", "Sidebar style", "How the workspaces sidebar is shown", "", Pick), row("showWsProcs", "Workspace process details", "Show running processes under each workspace button", "", Switch)]),
             Bit::Head("Typography", ""), Bit::Type, Bit::Head("Background image", ""), Bit::Card(&[row("backgroundMode", "Background image mode", "Show an image per tab, per workspace, or globally", "wallpaper opacity transparency", Back), row("chatBackgroundImage", "Chat background image", "Show a background image behind chat threads", "chat thread ui wallpaper opacity transparency background image", ChatBack)])],
-        &[Bit::Head("Shell & startup", ""), Bit::Card(&[row("defaultShell", "Default shell", "Shell used by new terminal tabs", "bash zsh fish", Pick), row("defaultTerminalPath", "Default folder", "Working directory for new terminals (leave empty to follow current directory)", "", Folder), row("scrollback", "Scrollback lines", "Number of output lines kept in memory", "", Slide(1000.0, 100000.0, 1000.0))]),
+        &[Bit::Head("Shell & startup", ""), Bit::Card(&[row("defaultShell", "Default shell", "Shell used by new terminal tabs", "bash zsh fish", Pick), row("defaultTerminalPath", "Default folder", "Working directory for new terminals (leave empty to follow current directory)", "", Folder), row("scrollback", "Scrollback lines", "Number of output lines kept in memory", "", Slide(1000.0, 100000.0, 1000.0)), row("keepTerminals", "Keep terminals when the app closes", "Shells and what runs in them go on in the background, and are back when you open TerminalVibe again. They end when the computer restarts", "tmux detach attach background persist session restore", Switch)]),
             Bit::Head("Cursor", ""), Bit::Card(&[row("cursorStyle", "Cursor style", "", "", Pick), row("cursorBlink", "Cursor blink", "", "", Switch)]), Bit::Head("SSH hosts", "ssh hosts remote server phone tmux"), Bit::Ssh],
         &[Bit::Head("Keyboard shortcuts", ""), Bit::Keys],
         &[Bit::Head("Sidebar", ""), Bit::Card(&[row("thread.place", "Threads position", "Show threads in their own sidebar (right or left) or under the workspaces", "", Pick), row("thread.layout", "Thread arrangement", "Choose how threads are grouped in the sidebar", "", Pick)]),
-            Bit::Head("New threads", ""), Bit::Card(&[row("thread.harness", "Default agent", "The agent a new thread starts with. It can still be changed in the thread's model picker", "", Pick), row("thread.folder", "Default folder", "Where a new thread's agent works. No project gives each thread its own scratch folder", "", Pick), row("thread.titles", "Title generator", "Writes a short title from a thread's first message. Off keeps the first line", "", Pick)]),
+            Bit::Head("New threads", ""), Bit::Card(&[row("thread.harness", "Default agent", "The agent a new thread starts with. It can still be changed in the thread's model picker", "", Pick), row("thread.folder", "Default folder", "Where a new thread's agent works. No project gives each thread its own scratch folder", "", Pick), row("thread.titles", "Title generator", "Writes a short title from a thread's first message. Off keeps the first line", "", Pick), row("thread.branchPrefix", "Branches of worktrees", "What the name of a new worktree's branch begins with", "worktree branch prefix git", Line("tv/"))]),
             Bit::Head("Side chats", ""), Bit::Card(&[row("thread.sideModel", "Side chat model", "The model a new side chat (/btw) starts with. Another agent than the thread's gets its history to read", "", Pick), row("thread.sideEffort", "Side chat effort", "Reasoning effort for a new side chat. A model without that level uses its default", "", Pick)]),
-            Bit::Head("Composer & usage", ""), Bit::Card(&[row("thread.markdown", "Composer markdown", "Renders markdown in the message box as you type. The text sent is unchanged", "", Pick), row("thread.maxMessages", "Max visible messages", "Initial messages shown per thread. Older messages can be loaded with one click", "", Pick), row("thread.usageDisplay", "Usage display", "Show remaining or consumed quota in usage limits", "", Pick), row("speech", "Dictation language", "Speech-to-text for the composer's mic. Downloaded models run offline, on this device", "voice microphone vosk whisper speech model", Button("Manage models", ""))])],
+            Bit::Head("Composer & usage", ""), Bit::Card(&[row("thread.markdown", "Composer markdown", "Renders markdown in the message box as you type. The text sent is unchanged", "", Pick), row("thread.suggest", "Suggest the next prompt", "Claude offers what you may say next in the empty message box; Tab takes it. Each one costs a small request of your plan", "prediction", Switch), row("thread.detail", "Shown of the work", "What stands open above an answer by itself. A click still opens or folds any part", "verbose thinking view mode steps", Pick), row("thread.maxMessages", "Max visible messages", "Initial messages shown per thread. Older messages can be loaded with one click", "", Pick), row("thread.usageDisplay", "Usage display", "Show remaining or consumed quota in usage limits", "", Pick), row("speech", "Dictation language", "Speech-to-text for the composer's mic. Downloaded models run offline, on this device", "voice microphone vosk whisper speech model", Button("Manage models", ""))])],
         &[Bit::Providers],
         &[Bit::Skills],
+        &[Bit::Mcps],
         &[Bit::Head("Phone app", "phone app mobile companion pairing key token address qr scan"), Bit::Phone, Bit::Head("Command line", "cli commands"), Bit::Usage],
 ];
 /// A setting's value: in the state itself, or among those of the chats or of streamer mode.
@@ -60,9 +63,10 @@ pub fn value(a: &App, key: &str) -> Value {
     let v = match key.split_once('.') { Some(("thread", k @ ("place" | "layout"))) => return tv_core::store::get(if k == "place" { "tv-threads-place" } else { "tv-threads-layout" }).map_or(json!(if k == "place" { "right" } else { "status" }), Value::from), Some(("thread", k)) => &a.set["threadSettings"][k], Some((_, k)) => &a.set["streamerSettings"][k], None => &a.set[key] };
     if !v.is_null() { return v.clone(); }
     match key {
-        "streamer.emails" | "streamer.usernames" | "notifyOnCommandFinish" | "notificationSound" | "animationsEnabled" | "showWsProcs" | "cursorBlink" => json!(true), "terminalLinkTarget" => json!("tab"), "searchEngine" => json!("google"), "sidebarMode" => json!("normal"), "backgroundMode" => json!("none"),
+        "thread.detail" => json!("answers"), "thread.branchPrefix" => json!("tv/"), "thread.suggest" => json!(true),
+        "streamer.emails" | "streamer.usernames" | "notifyOnCommandFinish" | "notifyOnAsk" | "warnMemory" | "pageDialogs" | "notificationSound" | "animationsEnabled" | "showWsProcs" | "cursorBlink" => json!(true), "notifyWhen" => json!("tab"), "terminalLinkTarget" => json!("tab"), "searchEngine" => json!("google"), "sidebarMode" => json!("normal"), "backgroundMode" => json!("none"),
         "fontFamily" => json!(FONTS[0].1), "fontSize" => json!(14), "lineHeight" => json!(1.2), "scrollback" => json!(10000), "cursorStyle" => json!("block"), "backgroundOpacity" | "chatBackgroundOpacity" => json!(0.85), "theme" => json!("graphite"), "colorScheme" => json!("dark"),
-        "thread.folder" => json!("scratch"), "thread.titles" => json!("agent"), "thread.markdown" => json!("on"), "thread.maxMessages" => json!("20"), "thread.usageDisplay" => json!("consumed"), "gpu" => json!(crate::web::CARD), "streamer.enabled" | "lowMem" => json!(false), _ => json!(""),
+        "thread.folder" => json!("scratch"), "thread.titles" => json!("agent"), "thread.markdown" => json!("on"), "thread.maxMessages" => json!("20"), "thread.usageDisplay" => json!("consumed"), "gpu" => json!(crate::web::CARD), "streamer.enabled" | "lowMem" | "keepAwake" | "keepTerminals" | "programPages" => json!(false), _ => json!(""),
     }
 }
 pub fn put(a: &mut App, key: &str, v: Value) {
@@ -76,7 +80,7 @@ pub fn put(a: &mut App, key: &str, v: Value) {
             let on = |k: &str| s["enabled"] == true && s[k] == true; let (e, u) = (on("emails"), on("usernames"));
             a.choose("streamerSettings", s); a.choose("hideEmails", json!(e)); put(a, "thread.usernames", json!(if u { "blur" } else { "show" }));
         }
-        None => { if key == "lowMem" { tv_core::config::set_low_memory(v == true); a.toast(crate::toasts::Toast::new(crate::toasts::Kind::Plain, "Low-memory mode applies after restart")); } a.choose(key, v); if key.starts_with("browser") { a.web_engine(); a.layout(); } }
+        None => { if key == "programPages" { tv_core::opens::set(v == true); } if key == "lowMem" { tv_core::config::set_low_memory(v == true); a.toast(crate::toasts::Toast::new(crate::toasts::Kind::Plain, "Low-memory mode applies after restart")); } a.choose(key, v); if key.starts_with("browser") { a.web_engine(); a.layout(); } }
     }
 }
 fn norm(t: &str) -> String { t.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ") }
@@ -91,12 +95,12 @@ struct Pop { key: &'static str, at: Rect, list: Vec<(String, String)>, sel: usiz
 pub struct Settings {
     cat: usize, top: i32, tall: i32, /** Its menu at the left: where it is, how much of it is out of sight, how far it was. */ nav: (Rect, i32, i32), pub fields: HashMap<String, Field>, pub on: String, hot: Vec<Hot>, pop: Option<Pop>, found: Vec<Found>, goal: Option<String>, lit: Option<(String, Instant)>,
     rects: HashMap<&'static str, Rect>, shells: Vec<(String, String)>, hosts: Vec<Value>, host: String, host_no: String, tests: HashMap<String, Value>, rec: Option<(&'static str, ModifiersState)>,
-    pub prov: crate::agents::Prov, pub skills: Option<Vec<Value>>, skill_no: String, skill_kind: usize, done: bool, busy: bool, pair: Option<Value>, wall: Value, asking: bool, code: Option<(usize, Vec<bool>)>, bare: HashSet<String>, themes: Vec<(String, String, Theme)>, themed: String, theme_no: String, pub asked: HashSet<&'static str>,
+    pub prov: crate::agents::Prov, pub skills: Option<Vec<Value>>, skill_no: String, skill_kind: usize, done: bool, busy: bool, pair: Option<Value>, wall: Value, asking: bool, code: Option<(usize, Vec<bool>)>, /** MCP servers: ours, those found in the agents' own files, the one that is edited, what is wrong. */ mcp: (Vec<Value>, Vec<Value>, String, String), bare: HashSet<String>, themes: Vec<(String, String, Theme)>, themed: String, theme_no: String, pub asked: HashSet<&'static str>,
 }
 impl Settings {
     pub fn new(a: &App, cat: Option<&str>) -> Settings {
         let c = cat.or(a.set["settingsCategory"].as_str()).unwrap_or("general");
-        Settings { cat: CATS.iter().position(|x| x.0 == c).unwrap_or(0), top: 0, tall: 0, nav: Default::default(), fields: HashMap::new(), on: "find".into(), hot: vec![], pop: None, found: vec![], goal: None, lit: None, rects: HashMap::new(), shells: vec![], hosts: vec![], host: String::new(), host_no: String::new(), tests: HashMap::new(), rec: None, prov: Default::default(), skills: None, skill_no: String::new(), skill_kind: 0, done: false, busy: false, pair: None, wall: Value::Null, asking: false, code: None, bare: HashSet::new(), themes: vec![], themed: String::new(), theme_no: String::new(), asked: HashSet::new() }
+        Settings { cat: CATS.iter().position(|x| x.0 == c).unwrap_or(0), top: 0, tall: 0, nav: Default::default(), fields: HashMap::new(), on: "find".into(), hot: vec![], pop: None, found: vec![], goal: None, lit: None, rects: HashMap::new(), shells: vec![], hosts: vec![], host: String::new(), host_no: String::new(), tests: HashMap::new(), rec: None, prov: Default::default(), skills: None, skill_no: String::new(), skill_kind: 0, done: false, busy: false, pair: None, wall: Value::Null, asking: false, code: None, mcp: Default::default(), bare: HashSet::new(), themes: vec![], themed: String::new(), theme_no: String::new(), asked: HashSet::new() }
     }
     pub fn field(&self, id: &str) -> &str { self.fields.get(id).map_or("", |f| f.text.as_str()) }
     fn need(&mut self, what: &'static str, f: impl FnOnce() -> Value + Send + 'static) { if self.asked.insert(what) { ask(what, f); } }
@@ -109,7 +113,7 @@ impl Settings {
     fn options(&self, a: &App, key: &str) -> Vec<(String, String)> {
         let l = |l: &[(&str, &str)]| l.iter().map(|x| (x.0.to_owned(), x.1.to_owned())).collect::<Vec<_>>();
         match key {
-            "terminalLinkTarget" => l(&[("tab", "Browser tab"), ("external", "System browser")]), "searchEngine" => l(&[("google", "Google"), ("duckduckgo", "DuckDuckGo"), ("brave", "Brave"), ("startpage", "Startpage"), ("custom", "Custom")]),
+            "notifyWhen" => l(&[("tab", "The tab isn't in view"), ("app", "The app isn't in front"), ("always", "Always")]), "terminalLinkTarget" => l(&[("tab", "Browser tab"), ("external", "System browser")]), "searchEngine" => l(&[("google", "Google"), ("duckduckgo", "DuckDuckGo"), ("brave", "Brave"), ("startpage", "Startpage"), ("custom", "Custom")]),
             "sidebarMode" => l(&[("normal", "Default"), ("hover", "Expand on hover"), ("hidden", "Hidden (toggle button)")]), "backgroundMode" => l(&[("none", "Disabled"), ("per-tab", "Per tab"), ("per-workspace", "Per workspace"), ("global", "Global window")]),
             "cursorStyle" => l(&[("block", "Block"), ("underline", "Underline"), ("bar", "Bar")]),
             "fontFamily" => FONTS.iter().map(|f| (f.1.into(), f.0.into())).chain(a.set["customFonts"].as_object().into_iter().flatten().map(|f| (own_font(f.0), f.0.clone()))).chain([("__custom__".into(), "Custom CSS font-family…".into())]).collect(),
@@ -119,7 +123,7 @@ impl Settings {
             "thread.harness" => [(String::new(), "Last used".to_owned())].into_iter().chain(self.agents().into_iter()).collect(),
             "thread.folder" => l(&[("scratch", "No project"), ("workspace", "Workspace folder")]),
             "thread.titles" => l(&[("agent", "The thread's agent")]).into_iter().chain(models()).chain(l(&[("off", "Off")])).collect(), "thread.sideModel" => l(&[("", "Same as thread")]).into_iter().chain(models()).collect(),
-            "thread.sideEffort" => l(&[("", "Same as thread"), ("low", "Low"), ("medium", "Medium"), ("high", "High"), ("xhigh", "Extra High"), ("max", "Max")]), "thread.markdown" => l(&[("on", "Rendered"), ("markers", "Show markers"), ("off", "Plain text")]),
+            "thread.sideEffort" => l(&[("", "Same as thread"), ("low", "Low"), ("medium", "Medium"), ("high", "High"), ("xhigh", "Extra High"), ("max", "Max")]), "thread.detail" => l(&[("answers", "Answers only"), ("steps", "Steps and thoughts"), ("all", "Everything")]), "thread.markdown" => l(&[("on", "Rendered"), ("markers", "Show markers"), ("off", "Plain text")]),
             "thread.maxMessages" => l(&[("10", "10 messages"), ("20", "20 messages"), ("40", "40 messages"), ("80", "80 messages"), ("150", "150 messages"), ("0", "All messages")]), "thread.usageDisplay" => l(&[("consumed", "Consumed"), ("remaining", "Remaining")]),
             _ => vec![],
         }
@@ -129,7 +133,7 @@ impl Settings {
         l.iter().position(|o| o.0 == v).unwrap_or(if key == "fontFamily" { l.len() - 1 } else { 0 })
     }
     /// Whether a row is there now.
-    fn there(&self, a: &App, key: &str) -> bool { match key { "customSearchUrl" => value(a, "searchEngine") == "custom", "browserPath" => value(a, "browserEngine") == "custom", "ownFont" => { let l = self.options(a, "fontFamily"); self.fields.contains_key("ownFont") || self.chosen(a, "fontFamily") == l.len() - 1 } _ => true } }
+    fn there(&self, a: &App, key: &str) -> bool { match key { "tint.save" => ["accent", "bg", "fg"].iter().any(|k| a.tint(k).is_some()), "programPages" => cfg!(unix), "customSearchUrl" => value(a, "searchEngine") == "custom", "browserGet" => crate::getweb::can(), "browserPath" => value(a, "browserEngine") == "custom", "ownFont" => { let l = self.options(a, "fontFamily"); self.fields.contains_key("ownFont") || self.chosen(a, "fontFamily") == l.len() - 1 } _ => true } }
 
     // ── Looking for a setting ──
     fn search(&mut self, a: &App) {
@@ -147,6 +151,7 @@ impl Settings {
             add(i, c.1, "", String::new());
             let mut rows = |l: &[Row]| for r in l { if self.there(a, r.key) || r.key == "customSearchUrl" || r.key == "ownFont" { let o = if r.ctl == Pick || r.ctl == Back { self.options(a, r.key).into_iter().map(|o| o.1).collect::<Vec<_>>().join(" ") } else { String::new() }; add(i, r.name, &format!("{} {} {o}", r.note, r.find), r.key.into()); } };
             for b in BITS[i] { match b { Bit::Card(l) => rows(l), Bit::Streamer => rows(&STREAMER), Bit::Type => rows(&TYPE), _ => {} } }
+            if c.0 == "mcp" { add(i, "MCP servers", "mcp server tools connector context protocol command address headers environment variables npx docker", "#".into()); }
             for b in BITS[i] { match b { Bit::Head(n, w) if !w.is_empty() => add(i, n, w, format!("#{n}")), Bit::Themes => add(i, "Themes", "color palette import theme", "#Themes".into()), Bit::Skills => add(i, "Skills", "TerminalVibe orchestration agent splits panes skills", "#".into()),
                 Bit::Providers => add(i, "Providers", "providers agents claude codex antigravity opencode enable binary path config folder CLAUDE_CONFIG_DIR CODEX_HOME launch arguments environment variables account", "#".into()),
                 Bit::Keys => { for s in crate::SHORTCUTS { add(i, s.2, &a.key_label(s.0), format!("key:{}", s.0)); } add(i, "Reset to defaults", "restore keyboard shortcuts", "key:".into()); } _ => {} } }
@@ -219,7 +224,7 @@ impl Settings {
     }
     fn width_of(&self, a: &App, cv: &mut Canvas, p: &Pen, r: &Row) -> (i32, i32) {
         let z = |v| p.z(v); let bx = |s: &Self, cv: &mut Canvas, k: &str| { let (l, i) = (s.options(a, k), s.chosen(a, k)); s.box_width(cv, p, l.get(i).map_or("", |o| o.1.as_str()), l.get(i).is_some_and(|o| mark(k, o).is_some())) };
-        match r.ctl { Switch => (z(36.0), z(20.0)), Pick => (bx(self, cv, r.key), z(32.0)), Slide(..) => (z(180.0), z(24.0)), Folder => (z(305.0), z(34.0)), Line(_) => (z(300.0), z(34.0)), Button(..) if r.key == "speech" => (z(270.0), z(32.0)), Button(..) => (z(100.0), z(32.0)),
+        match r.ctl { Switch => (z(36.0), z(20.0)), Pick => (bx(self, cv, r.key), z(32.0)), Tint => (z(160.0), z(32.0)), Slide(..) => (z(180.0), z(24.0)), Folder => (z(305.0), z(34.0)), Line(_) => (z(300.0), z(34.0)), Button(..) if r.key == "speech" => (z(270.0), z(32.0)), Button(..) if r.key == "browserGet" => (z(290.0), z(32.0)), Button(..) => (z(100.0), z(32.0)),
             Back => { let (m, b) = (value(a, "backgroundMode"), bx(self, cv, r.key)); if m == "none" { (b, z(32.0)) } else if m == "global" { (z(310.0), z(78.0)) } else { (b + z(270.0), z(66.0)) } } ChatBack => (z(310.0), z(36.0)) }
     }
     /// One setting: what it is on the left, its control on the right. Returns how tall it is.
@@ -242,7 +247,17 @@ impl Settings {
             Slide(lo, hi, _) => { let v = value(a, r.key).as_f64().unwrap_or(lo); let l = match r.key { "fontSize" => format!("{v:.0}px"), "scrollback" => thousands(v as i64), _ => { let s = format!("{v:.2}"); s.strip_suffix('0').unwrap_or(&s).to_owned() } }; self.slider(a, cv, p, right, cy + z(12.0), r.key, (lo, hi), &l); }
             Folder => { let b = self.button(a, cv, p, right, cy + z(1.0), "Browse", "folder", Hot::Do("folder", String::new())); if !self.fields.contains_key(r.key) { let v = value(a, r.key).as_str().unwrap_or("").to_owned(); self.fields.insert(r.key.into(), Field { cur: v.len(), text: v, all: false, ..Default::default() }); } self.input(a, cv, p, Rect::new(b - z(218.0), cy, z(210.0), z(34.0)), r.key, if cfg!(windows) { r"e.g. ~ or C:\projects" } else { "e.g. ~ or /home/projects" }, false); }
             Line(hint) => { let from = if r.key == "ownFont" { "fontFamily" } else { r.key }; if !self.fields.contains_key(r.key) { let v = value(a, from).as_str().unwrap_or("").to_owned(); self.fields.insert(r.key.into(), Field { cur: v.len(), text: v, all: false, ..Default::default() }); } self.input(a, cv, p, Rect::new(right - z(300.0), cy, z(300.0), z(34.0)), r.key, hint, false); }
+            Tint => {
+                let kind = &r.key[5..]; let own = a.tint(kind); let c = match kind { "bg" => t.bg, "fg" => t.fg, _ => t.accent }; let l = own.clone().unwrap_or_else(|| "From the theme".into()); let b = Rect::new(right - z(160.0), cy, z(160.0), z(32.0));
+                let hot = self.hot(a, cv, p, b, Hot::Do("tint", kind.into())); cv.round(b, 16.0 * k, t.bg, 1.0, 4.0); cv.frame(b, 16.0 * k, k, if hot { t.accent } else { t.border }); let o = Rect::new(b.x + z(9.0), b.y + z(7.0), z(18.0), z(18.0)); cv.round(o, 9.0 * k, c, 1.0, 2.0); cv.ring(o, k, mix(t.bg, t.fg, 0.25));
+                cv.fit(b.x + z(35.0), b.y + z(20.8), b.w - z(62.0), &l, REGULAR, 13.0 * k, if own.is_some() { t.fg } else { t.muted });
+                if own.is_some() { let e = Rect::new(b.x + b.w - z(26.0), b.y + z(6.0), z(20.0), z(20.0)); let hot = self.hot(a, cv, p, e, Hot::Do("untint", kind.into())); cv.icon(e.x as f32 + 10.0 * k, e.y as f32 + 10.0 * k, CLOSE, 11.0 * k, if hot { t.fg } else { t.muted }, false); }
+            }
             Button(l, _) if r.key == "speech" => { let bw = cv.width(l, MEDIUM, 13.0 * k) + z(40.0); let n = a.mic_label(); let w = cv.width(&n, REGULAR, 12.5 * k); cv.text(right - bw - w, cy + z(20.4), &n, REGULAR, 12.5 * k, t.muted); self.button(a, cv, p, right, cy, l, "", Hot::Do(r.key, String::new())); }
+            Button(..) if r.key == "browserGet" => {
+                let have = tv_core::engine::version(); let mut at = right; let line = if let Some(g) = a.engine_get { at = self.button(a, cv, p, at, cy, "Stop", "", Hot::Do("browserGet", "stop".into())); g.words() } else if let Some(v) = have { at = self.button(a, cv, p, at, cy, "Remove", "", Hot::Do("browserGet", "drop".into())); at = self.button(a, cv, p, at - z(8.0), cy, "Update", "", Hot::Do("browserGet", String::new())); v } else { at = self.button(a, cv, p, at, cy, "Download", "download-simple", Hot::Do("browserGet", String::new())); String::new() };
+                if !line.is_empty() { let w = cv.width(&line, REGULAR, 12.5 * k).min(at - z(12.0) - right + z(290.0)); cv.fit(at - z(12.0) - w, cy + z(20.4), w + z(1.0), &line, REGULAR, 12.5 * k, t.muted); }
+            }
             Button(l, g) => { self.button(a, cv, p, right, cy, l, g, Hot::Do(r.key, String::new())); }
             Back => {
                 let b = self.list_box(a, cv, p, right, cy, r.key); let m = value(a, r.key); let pct = format!("{:.0}%", value(a, "backgroundOpacity").as_f64().unwrap_or(0.85) * 100.0);
@@ -287,7 +302,7 @@ impl Settings {
         z(156.0)
     }
     fn gallery(&mut self, a: &mut App) {
-        let is = format!("{}{}", a.set["colorScheme"], a.dark()); if self.themed == is && !self.themes.is_empty() { return; } self.themed = is;
+        let is = format!("{}{}{}", a.set["colorScheme"], a.dark(), a.set["theme"]); if self.themed == is && !self.themes.is_empty() { return; } self.themed = is;
         let mut l: Vec<(String, String)> = THEMES.iter().map(|t| (t.0.into(), t.1.into())).collect(); let d = tv_core::util::config_dir().join("themes");
         let mut own: Vec<String> = std::fs::read_dir(&d).into_iter().flatten().flatten().filter_map(|e| e.file_name().to_str()?.strip_suffix(".json").map(str::to_owned)).filter(|n| !THEMES.iter().any(|t| t.0 == n)).collect(); own.sort();
         l.extend(own.into_iter().filter_map(|n| { let v = tv_core::config::read_json(&d.join(format!("{n}.json")))?; v["bg"].is_string().then(|| (n.clone(), v["label"].as_str().unwrap_or(&n).to_owned())) }));
@@ -309,7 +324,10 @@ impl Settings {
             let q = Rect::new(c.x + z(9.0), c.y + z(9.0), c.w - z(18.0), z(100.0)); cv.round(q, 10.0 * k, t.bg, 1.0, 4.0); cv.frame(q, 10.0 * k, k, mix(t.bg, t.fg, 0.1));
             let mid = q.x + q.w / 2; for (j, c) in [t.bg, t.fg, t.accent].into_iter().enumerate() { let o = Rect::new(mid - z(48.0) + j as i32 * z(30.0), q.y + z(22.5), z(36.0), z(36.0)); cv.round(o.inset(-p.one()), 19.0 * k, mix(t.bg, t.fg, 0.14), 1.0, 2.0); cv.round(o, 18.0 * k, t.bg, 1.0, 2.0); cv.round(o.inset(z(2.0)), 16.0 * k, c, 1.0, 2.0); }
             for j in 0..6 { cv.round(Rect::new(mid - z(46.0) + j * z(16.0), q.y + z(72.5), z(12.0), z(5.0)), 2.0 * k, t.palette[1 + j as usize], 1.0, 2.0); }
-            cv.fit(c.x + z(13.0), c.y + z(132.2), c.w - z(50.0), label, MEDIUM, 12.0 * k, p.t.fg); if on { cv.icon((c.x + c.w) as f32 - 21.0 * k, c.y as f32 + 128.0 * k, icon("check-circle"), 16.0 * k, p.t.accent, false); }
+            cv.fit(c.x + z(13.0), c.y + z(132.2), c.w - z(50.0), label, MEDIUM, 12.0 * k, p.t.fg);
+            // One of the user's own can go again.
+            let near = { let (mx, my) = a.pointer(); c.cut(&cv.clip).has(mx, my) }; if near && !THEMES.iter().any(|t| t.0 == id) { let b = Rect::new(c.x + c.w - z(if on { 58.0 } else { 34.0 }), c.y + z(115.0), z(26.0), z(26.0)); let over = self.hot(a, cv, p, b, Hot::Do("theme-del", id.clone())); if over { cv.round(b, 10.0 * k, p.t.hover, 1.0, 4.0); } cv.icon(b.x as f32 + 13.0 * k, b.y as f32 + 13.0 * k, icon("trash"), 14.0 * k, if over { p.t.error } else { p.t.muted }, false); }
+            if on { cv.icon((c.x + c.w) as f32 - 21.0 * k, c.y as f32 + 128.0 * k, icon("check-circle"), 16.0 * k, p.t.accent, false); }
         }
         y + (list.len() as i32 + 2) / 3 * z(158.0) - z(10.0) - from
     }
@@ -362,6 +380,49 @@ impl Settings {
             at + z(39.3) - y
         })
     }
+    fn mcps(&mut self, a: &mut App, cv: &mut Canvas, p: &Pen, x: i32, y: i32, w: i32) -> i32 {
+        self.need("mcp", mcps_now); let (z, k, t, mut top) = (|v| p.z(v), p.k, &p.t, y);
+        cv.fit(x, top + z(13.0), w, "Tools for your agents. A server is set up once here, and every chat gets it, whichever agent runs in it.", REGULAR, 12.5 * k, t.muted); top += z(30.0);
+        top += self.card(a, cv, p, x, top, w, |s, a, cv, p, y| {
+            let (x, w) = (x + p.one(), w - 2 * p.one()); let mut at = y; let l = s.mcp.0.clone();
+            for v in &l {
+                let name = v["name"].as_str().unwrap_or("").to_owned(); let r = Rect::new(x, at, w, z(57.0)); let on = v["enabled"] != false; let web = v["url"].is_string();
+                if s.mcp.2 == name { cv.shade(r, t.accent, 0.08); } cv.fill(Rect { y: r.y + r.h - p.one(), h: p.one(), ..r }, t.line); cv.icon(x as f32 + 24.0 * k, at as f32 + 28.0 * k, icon(if web { "globe" } else { "terminal-window" }), 16.0 * k, t.muted, false);
+                let mut right = x + w - z(16.0); let sw = Rect::new(right - z(36.0), at + z(18.0), z(36.0), z(20.0)); s.hot(a, cv, p, sw, Hot::Do("mcp-flip", name.clone())); Self::switch(cv, p, sw.x, sw.y, on, 0.0); right -= z(48.0);
+                for (n, glyph) in [("mcp-del", "trash"), ("mcp-edit", "pencil-simple"), ("mcp-test", "arrows-clockwise")] { s.small(a, cv, p, Rect::new(right - z(28.0), at + z(14.0), z(28.0), z(28.0)), glyph, n == "mcp-del", Hot::Do(n, name.clone())); right -= z(34.0); }
+                let key = format!("mcp:{name}"); if let Some(v) = s.tests.get(&key).cloned() {
+                    let n = v["tools"].as_array().map_or(0, Vec::len); let (g, l, c) = if v["testing"] == true { ("circle-notch", "Starting it…".to_owned(), t.muted) } else if v["ok"] == true { ("check-circle", format!("{n} tool{}", if n == 1 { "" } else { "s" }), 0x4fc6a0) } else { ("warning-circle", v["message"].as_str().unwrap_or("").to_owned(), t.error) };
+                    let lw = cv.width(&l, REGULAR, 11.5 * k).min(z(250.0)); let lx = right - lw - z(4.0); s.hot(a, cv, p, Rect::new(lx, at + z(16.0), lw, z(24.0)), Hot::Do("", key)); cv.fit(lx, at + z(32.2), lw + 1, &l, REGULAR, 11.5 * k, c); cv.icon(lx as f32 - 12.0 * k, at as f32 + 28.0 * k, icon(g), 13.0 * k, c, false); right = lx - z(24.0);
+                }
+                let (what, vars) = tv_core::mcps::shown(v); let n = v[if web { "headers" } else { "env" }].as_object().map_or(0, |o| o.len()); let _ = vars; let more = if n == 0 { what } else { format!("{what}  ·  {n} {}{}", if web { "header" } else { "variable" }, if n == 1 { "" } else { "s" }) };
+                cv.fit(x + z(42.0), at + z(24.4), right - x - z(50.0), &name, MEDIUM, 12.5 * k, if on { t.fg } else { t.muted }); cv.fit(x + z(42.0), at + z(42.6), right - x - z(50.0), &more, REGULAR, 11.5 * k, t.dim); at += r.h;
+            }
+            let edit = !s.mcp.2.is_empty(); let (l, r) = (x + z(16.0), x + w - z(16.0)); at += z(14.0); let n = z(170.0).min((r - l) / 3);
+            s.input(a, cv, p, Rect::new(l, at, n, z(34.0)), "mcpName", "Name, e.g. github", false); s.input_as(a, cv, p, Rect::new(l + n + z(8.0), at, r - l - n - z(8.0), z(34.0)), "mcpWhat", "npx -y @some/server, https://example.com/mcp, or JSON", false, 1); at += z(42.0);
+            let web = s.field("mcpWhat").trim_start().starts_with("http"); let mut right = s.button(a, cv, p, r, at, if edit { "Save" } else { "Add server" }, "", Hot::Do("mcp-save", String::new())) - z(8.0); if edit { right = s.button(a, cv, p, right, at, "Cancel", "", Hot::Do("mcp-shut", String::new())) - z(8.0); }
+            let seen = s.on == "mcpVars"; s.input_as(a, cv, p, Rect::new(l, at, right - l, z(34.0)), "mcpVars", if web { "Headers, e.g. Authorization: Bearer …" } else { "Variables, e.g. API_KEY=…" }, false, if seen { 1 } else { 2 }); at += z(34.0);
+            if !s.mcp.3.is_empty() { let e = s.mcp.3.clone(); cv.fit(l, at + z(18.0), r - l, &e, REGULAR, 12.0 * k, t.error); at += z(20.0); }
+            cv.fit(l, at + z(20.4), r - l, "JSON from a server's page can be pasted whole into the second field. Chats get changes when their agent starts again.", REGULAR, 11.5 * k, t.dim); at + z(36.0) - y
+        });
+        if !self.mcp.1.is_empty() {
+            top += z(24.0); cv.text(x, top + z(12.0), "Found in your agents", MEDIUM, 13.0 * k, t.fg); top += z(26.0);
+            top += self.card(a, cv, p, x, top, w, |s, a, cv, p, y| {
+                let (x, w) = (x + p.one(), w - 2 * p.one()); let mut at = y; let l = s.mcp.1.clone(); let last = l.len().saturating_sub(1);
+                for (i, v) in l.iter().enumerate() {
+                    let name = v["name"].as_str().unwrap_or("").to_owned(); if i < last { cv.fill(Rect::new(x, at + z(56.0), w, p.one()), t.line); } cv.icon(x as f32 + 24.0 * k, at as f32 + 28.0 * k, icon(if v["url"].is_string() { "globe" } else { "terminal-window" }), 16.0 * k, t.muted, false);
+                    let right = s.button(a, cv, p, x + w - z(16.0), at + z(11.0), "Give to all", "", Hot::Do("mcp-take", name.clone())); cv.fit(x + z(42.0), at + z(24.4), right - x - z(50.0), &name, MEDIUM, 12.5 * k, t.fg);
+                    cv.fit(x + z(42.0), at + z(42.6), right - x - z(50.0), &format!("{} only  ·  {}", v["from"].as_str().unwrap_or(""), tv_core::mcps::shown(v).0), REGULAR, 11.5 * k, t.dim); at += z(57.0);
+                }
+                at - y
+            });
+        }
+        top - y
+    }
+    fn mcp_form(&mut self, was: &str, name: &str, what: &str, vars: &str) { self.mcp.2 = was.into(); self.mcp.3.clear(); for (id, t) in [("mcpName", name), ("mcpWhat", what), ("mcpVars", vars)] { self.fields.insert(id.into(), Field { text: t.into(), cur: t.len(), all: false, ..Default::default() }); } }
+    /// It was tried, or did not work.
+    fn mcp_done(&mut self, r: Result<(), String>) -> bool { let ok = r.is_ok(); if let Err(e) = r { self.mcp.3 = e; } let v = mcps_now(); self.mcp_told(&v); ok }
+    fn mcp_told(&mut self, v: &Value) { (self.mcp.0, self.mcp.1) = (v[0].as_array().cloned().unwrap_or_default(), v[1].as_array().cloned().unwrap_or_default()); }
+    fn mcp_try(&mut self, n: String) { self.tests.insert(format!("mcp:{n}"), json!({ "testing": true })); ask("mcp-test", move || json!([n, tv_core::mcps::probe(&n)])); }
     fn keys(&mut self, a: &mut App, cv: &mut Canvas, p: &Pen, x: i32, y: i32, w: i32) -> i32 {
         self.card(a, cv, p, x, y, w, |s, a, cv, p, y| {
             let (x, w) = (x + p.one(), w - 2 * p.one()); let (z, k, t, mut at) = (|v| p.z(v), p.k, &p.t, y + z_(p, 10.0)); s.input(a, cv, p, Rect::new(x + z(16.0), at, w - z(32.0), z(34.0)), "keys", "Search shortcuts…", true); at += z(42.0);
@@ -462,9 +523,16 @@ impl Settings {
     fn act(&mut self, a: &mut App, what: &'static str, v: String) -> bool {
         match what {
             "scheme" => a.choose("colorScheme", json!(v)), "theme" => { self.theme_no.clear(); a.choose("theme", json!(v)); }
-            "theme-file" => crate::files::choose(File::Theme), "speech" => a.mic_models(None), "importFont" => crate::files::choose(File::Font), "folder" => crate::files::choose(File::Folder), "picture" => crate::files::choose(if v == "chatBackgroundImage" { File::ChatBack } else { File::Back }),
+            "tint" => a.act(crate::app::Act::Tint(match &*v { "bg" => "bg", "fg" => "fg", _ => "accent" }), false), "untint" => a.set_tint(&v, ""), "tint.save" => a.prompt("Theme name", "", crate::app::Act::SaveTheme),
+            "theme-del" => { a.warn("Delete theme?", format!("\u{1}{v}\u{2} and its file will be gone."), "Delete", crate::app::Act::DropTheme(v)); }
+            "theme-file" => crate::files::choose(File::Theme), "speech" => a.mic_models(None), "browserGet" => match &*v { "stop" => a.stop_engine(), "drop" => a.drop_engine(), _ => a.get_engine() }, "importFont" => crate::files::choose(File::Font), "folder" => crate::files::choose(File::Folder), "picture" => crate::files::choose(if v == "chatBackgroundImage" { File::ChatBack } else { File::Back }),
             "unpicture" => a.choose(if v == "chatBackgroundImage" { "chatBackgroundImage" } else { "globalBackgroundImage" }, json!("")),
             "unfont" => { let mut f = a.set["customFonts"].clone(); f.as_object_mut().map(|f| f.shift_remove(&v)); if value(a, "fontFamily") == own_font(&v) { a.choose("fontFamily", json!(FONTS[0].1)); } a.choose("customFonts", f); }
+            "mcp-flip" => { self.mcp_done(tv_core::mcps::flip(&v)); } "mcp-test" => self.mcp_try(v), "mcp-shut" => self.mcp_form("", "", "", ""),
+            "mcp-edit" => if let Some(s) = self.mcp.0.iter().find(|s| s["name"] == v.as_str()).cloned() { let (what, vars) = tv_core::mcps::shown(&s); self.mcp_form(&v, &v, &what, &vars); self.on = "mcpWhat".into(); },
+            "mcp-del" => a.dialog = Some(Dialog { ready: true, label: format!("Remove the MCP server \"{v}\"? New chats no longer get its tools."), ok: "Remove", danger: true, act: Act::Sheet(format!("mcp-del:{v}")), ..Default::default() }),
+            "mcp-take" => if let Some(mut s) = self.mcp.1.iter().find(|s| s["name"] == v.as_str()).cloned() { s.as_object_mut().map(|o| o.shift_remove("from")); if self.mcp_done(tv_core::mcps::save(vec![s], "")) { self.mcp_try(v); } },
+            "mcp-save" => { let l = match tv_core::mcps::typed(self.field("mcpName"), self.field("mcpWhat"), self.field("mcpVars")) { Ok(l) => l, Err(e) => { self.mcp.3 = e; return true; } }; let was = self.mcp.2.clone(); let names: Vec<String> = l.iter().filter_map(|s| s["name"].as_str().map(Into::into)).collect(); if self.mcp_done(tv_core::mcps::save(l, &was)) { self.mcp_form("", "", "", ""); for n in names { self.mcp_try(n); } } }
             "ssh-test" => { self.tests.insert(v.clone(), json!({ "testing": true })); ask("ssh-test", move || json!([v, shells::ssh_test(&v)])); }
             "ssh-edit" => if let Some(h) = self.hosts.iter().find(|h| h["name"] == v.as_str()).cloned() { let g = |k: &str| h[k].as_str().unwrap_or("").to_owned(); let to = format!("{}{}", if g("user").is_empty() { String::new() } else { g("user") + "@" }, if g("hostName").is_empty() { v.clone() } else { g("hostName") }); self.ssh_form(&v, &v, &to, if g("port").is_empty() { "22".into() } else { g("port") }.as_str()); self.on = "sshName".into(); },
             "ssh-shut" => self.ssh_form("", "", "", "22"),
@@ -494,7 +562,7 @@ impl Settings {
     fn agents(&self) -> Vec<(String, String)> { self.prov.on().into_iter().map(|g| (g.id, g.name)).collect() }
     fn typed(&mut self, a: &mut App) {
         let t = self.field(&self.on).to_owned();
-        match self.on.as_str() { "find" => self.search(a), k @ ("defaultTerminalPath" | "customSearchUrl") => put(a, k, json!(t.trim())), "ownFont" if !t.trim().is_empty() => put(a, "fontFamily", json!(t.trim())), _ => self.prov_typed() }
+        match self.on.as_str() { "find" => self.search(a), k @ ("defaultTerminalPath" | "customSearchUrl" | "thread.branchPrefix") => put(a, k, json!(t.trim())), "ownFont" if !t.trim().is_empty() => put(a, "fontFamily", json!(t.trim())), _ => self.prov_typed() }
     }
     /// A key was recorded. Another shortcut that had it gets the old one.
     fn bound(&mut self, a: &mut App, id: &'static str, v: Value) {
@@ -508,10 +576,12 @@ impl Settings {
 fn said(cv: &mut Canvas, x: i32, base: i32, w: i32, text: &str, sz: f32, c: u32) -> i32 { mono(cv, x, base, w, text, sz, c); (text.chars().count() as f32 * 0.6 * sz).round() as i32 }
 fn z_(p: &Pen, v: f32) -> i32 { p.z(v) }
 pub fn own_font(n: &str) -> String { format!("'{}', monospace", n.replace(['\'', '"'], "").trim()) }
+fn mcps_now() -> Value { json!([tv_core::mcps::list(), tv_core::mcps::found()]) }
 fn shells_now() -> Value { shells::list().iter().map(|s| s.json()).collect() }
 fn models() -> Vec<(String, String)> { [("opus", "Claude Opus 5.6"), ("sonnet", "Claude Sonnet 5.6"), ("haiku", "Claude Haiku 5.5"), ("fable", "Claude Fable 5.2"), ("claude-opus-5-5", "Claude Opus 5.5"), ("claude-opus-5", "Claude Opus 5"), ("claude-opus-4-8", "Claude Opus 4.8"), ("claude-opus-4-7", "Claude Opus 4.7"), ("claude-opus-4-6", "Claude Opus 4.6"), ("claude-sonnet-5-5", "Claude Sonnet 5.5"), ("claude-sonnet-5", "Claude Sonnet 5"), ("claude-haiku-4-5", "Claude Haiku 4.5"), ("claude-fable-5-1", "Claude Fable 5.1"), ("claude-fable-5", "Claude Fable 5")].iter().map(|m| (format!("claude|{}", m.0), format!("Claude Code · {}", m.1))).collect() }
 
 impl Sheet for Settings {
+    fn anew(&mut self) { self.themes.clear(); }
     fn cursor(&self, _a: &App, p: u32) -> u8 { match p { 0 | 2 => 2, 1 => 1, _ => match self.hot.get(p.wrapping_sub(PART) as usize) { Some(Hot::Type(_)) => 1, Some(Hot::Do(n, _)) if n.is_empty() => 2, _ => 0 } } }
     fn paint(&mut self, a: &mut App, cv: &mut Canvas) {
         self.need("shells", shells_now); if CATS[self.cat].0 == "threads" && self.asked.insert("prov") { self.prov_look(false); }
@@ -533,7 +603,7 @@ impl Sheet for Settings {
             for i in 0..n { let b = Rect::new(r.x + z(8.0), y, nw - z(17.0), z(48.0)); if b.y > r.y + r.h { break; } if self.hot(a, cv, &p, b, Hot::Found(i)) { cv.round(b, 10.0 * k, t.hover, 1.0, 4.0); } let f = &self.found[i]; cv.fit(b.x + z(10.0), b.y + z(20.0), b.w - z(20.0), &f.name, REGULAR, 13.0 * k, t.fg); if !f.goal.is_empty() { cv.text(b.x + z(10.0), b.y + z(37.4), CATS[f.cat].1, REGULAR, 11.0 * k, t.muted); } y += z(52.0); }
         } else {
             for (i, c) in CATS.iter().enumerate() {
-                if let Some(l) = match i { 0 => Some("App"), 4 => Some("Agents"), 7 => Some("System"), _ => None } { y += z(14.0); if !narrow { cv.text(r.x + z(18.0), y + z(15.8), l, MEDIUM, 11.5 * k, t.dim); } y += z(26.0); }
+                if let Some(l) = match i { 0 => Some("App"), 4 => Some("Agents"), 8 => Some("System"), _ => None } { y += z(14.0); if !narrow { cv.text(r.x + z(18.0), y + z(15.8), l, MEDIUM, 11.5 * k, t.dim); } y += z(26.0); }
                 let b = Rect::new(r.x + z(8.0), y, nw - z(17.0), z(32.0)); let hot = self.hot(a, cv, &p, b, Hot::Cat(i)); let on = i == self.cat; if on || hot { cv.round(b, 10.0 * k, t.hover, 1.0, 4.0); } let ink = if on || hot { t.fg } else { t.muted };
                 cv.icon(b.x as f32 + 18.0 * k, b.y as f32 + 16.0 * k, icon(c.2), 16.0 * k, ink, false); if !narrow { cv.text(b.x + z(36.0), b.y + z(20.0), c.1, REGULAR, 13.0 * k, ink); } y += z(34.0);
             }
@@ -549,7 +619,7 @@ impl Sheet for Settings {
         for (i, b) in list.iter().enumerate() {
             if let Bit::Head(l, _) = b { self.mark(cv, &p, &format!("#{l}"), Rect::new(x, y, w, z(20.0))); cv.text(x + if matches!(*l, "SSH hosts" | "Phone app") { z(4.0) } else { 0 }, y + z(14.8), l, SEMIBOLD, 14.0 * k, t.fg); y += z(match *l { "Color scheme" => 36.0, "SSH hosts" | "Phone app" => 26.0, _ => 32.0 }); continue; }
             y += match b {
-                Bit::Card(l) => self.rows(a, cv, &p, x, y, w, l), Bit::Schemes => self.schemes(a, cv, &p, x, y, w), Bit::Themes => self.gallery_paint(a, cv, &p, x, y, w), Bit::Type => self.typography(a, cv, &p, x, y, w), Bit::Ssh => self.ssh(a, cv, &p, x, y, w), Bit::Keys => self.keys(a, cv, &p, x, y, w), Bit::Skills => self.skills(a, cv, &p, x, y, w), Bit::Usage => self.usage(a, cv, &p, x, y, w), Bit::Providers => self.providers(a, cv, &p, x, y, w), Bit::Phone => self.phone(a, cv, &p, x, y, w), Bit::Head(..) => 0,
+                Bit::Card(l) => self.rows(a, cv, &p, x, y, w, l), Bit::Schemes => self.schemes(a, cv, &p, x, y, w), Bit::Themes => self.gallery_paint(a, cv, &p, x, y, w), Bit::Type => self.typography(a, cv, &p, x, y, w), Bit::Ssh => self.ssh(a, cv, &p, x, y, w), Bit::Keys => self.keys(a, cv, &p, x, y, w), Bit::Skills => self.skills(a, cv, &p, x, y, w), Bit::Usage => self.usage(a, cv, &p, x, y, w), Bit::Mcps => self.mcps(a, cv, &p, x, y, w), Bit::Providers => self.providers(a, cv, &p, x, y, w), Bit::Phone => self.phone(a, cv, &p, x, y, w), Bit::Head(..) => 0,
                 Bit::Streamer => self.card(a, cv, &p, x, y, w, |s, a, cv, p, y| {
                     let (x, w) = (x + p.one(), w - 2 * p.one()); let h = s.row(a, cv, p, &STREAMER[0], x, y, w, true, false, 0.0); let dim = if value(a, "streamer.enabled") == true { 0.0 } else { 0.5 }; let mut at = y + h;
                     cv.fill(Rect::new(x, at, w, p.one()), p.t.line); at += p.one(); for (i, r) in STREAMER[1..].iter().enumerate() { at += s.row(a, cv, p, r, x + p.z(28.0), at, w - p.z(44.0), i == 0, true, dim); } at - y
@@ -603,7 +673,7 @@ impl Sheet for Settings {
         }
         match &e.logical_key {
             Key::Named(NamedKey::Escape) => { if self.add_shut() { return true; } if self.on == "find" && !self.field("find").is_empty() { self.fields.remove("find"); self.found.clear(); return true; } return false; }
-            Key::Named(NamedKey::Enter) => { if self.add_key(false, true) || self.arg_enter() {} else if self.on == "find" { self.show(a, 0); } else if self.on.starts_with("ssh") { self.act(a, "ssh-save", String::new()); } }
+            Key::Named(NamedKey::Enter) => { if self.add_key(false, true) || self.arg_enter() {} else if self.on == "find" { self.show(a, 0); } else if self.on.starts_with("mcp") { self.act(a, "mcp-save", String::new()); } else if self.on.starts_with("ssh") { self.act(a, "ssh-save", String::new()); } }
             Key::Named(NamedKey::Tab) => { let mut l: Vec<String> = self.hot.iter().filter_map(|h| if let Hot::Type(id) = h { Some(id.clone()) } else { None }).collect(); if self.prov.add.is_none() && !l.iter().any(|i| i == "find") { l.insert(0, "find".into()); } let i = l.iter().position(|x| *x == self.on).unwrap_or(0); if let Some(n) = l.get((i + if m.shift_key() { l.len() - 1 } else { 1 }) % l.len().max(1)) { self.on = n.clone(); } }
             Key::Named(NamedKey::PageDown) => self.top += a.z(400.0), Key::Named(NamedKey::PageUp) => self.top = (self.top - a.z(400.0)).max(0), Key::Named(n @ (NamedKey::ArrowDown | NamedKey::ArrowUp)) if self.add_key(*n == NamedKey::ArrowUp, false) => {} Key::Named(NamedKey::ArrowDown) => self.top += a.z(40.0), Key::Named(NamedKey::ArrowUp) => self.top = (self.top - a.z(40.0)).max(0),
             _ => { let f = self.fields.entry(self.on.clone()).or_default(); let was = f.text.clone(); f.key(e, m); if f.text != was { self.typed(a); } }
@@ -611,7 +681,7 @@ impl Sheet for Settings {
         true
     }
     fn typing(&mut self) -> Option<&mut Field> { self.fields.get_mut(&self.on) }
-    fn text(&mut self, a: &mut App, t: &str) { if self.rec.is_none() { self.fields.entry(self.on.clone()).or_default().put(t.lines().next().unwrap_or("")); self.typed(a); } }
+    fn text(&mut self, a: &mut App, t: &str) { let one; let t = if self.on == "mcpWhat" { one = t.split_whitespace().collect::<Vec<_>>().join(" "); &one } else { t }; if self.rec.is_none() { self.fields.entry(self.on.clone()).or_default().put(t.lines().next().unwrap_or("")); self.typed(a); } }
     #[cfg(test)] fn does(&mut self, a: &mut App, what: &'static str, v: &str) -> bool { self.act(a, what, v.into()) }
     fn over(&self) -> bool { self.done }
     fn grabs(&self) -> bool { self.rec.is_some() }
@@ -619,6 +689,7 @@ impl Sheet for Settings {
     fn mods(&mut self, a: &mut App, m: ModifiersState) { let Some((id, was)) = self.rec else { return }; if m.is_empty() && !was.is_empty() && crate::keys::standard(id).is_some_and(|s| s["key"] == "Click") && (was.control_key() || was.alt_key() || was.super_key()) { return self.bound(a, id, crate::keys::with(was, "Click")); } self.rec = Some((id, if m.bits().count_ones() < was.bits().count_ones() && !m.is_empty() { was } else { m })); }
     fn wheel(&mut self, a: &mut App, by: i32) { if let Some(o) = &mut self.pop { o.top = (o.top - by).clamp(0, o.tall.max(0)); } else if self.add_wheel(by) {} else if self.nav.0.has(a.scroll_at.0, a.scroll_at.1) { self.nav.1 = (self.nav.1 - by).clamp(0, self.nav.2); } else { self.top = (self.top - by).clamp(0, self.tall); } }
     fn did(&mut self, a: &mut App, what: &str) -> bool {
+        if let Some(n) = what.strip_prefix("mcp-del:") { if self.mcp.2 == n { self.mcp_form("", "", "", ""); } self.mcp.3.clear(); self.mcp_done(tv_core::mcps::remove(n)); }
         if let Some(n) = what.strip_prefix("ssh-del:") { match shells::ssh_remove(n).as_str() { Some(e) => self.host_no = e.into(), None => { if self.host == n { self.ssh_form("", "", "", "22"); } self.host_no.clear(); } } self.hosts_again(); }
         if let Some(e) = what.strip_prefix("theme:") { self.theme_no = e.into(); self.themes.clear(); }
         if what == "newkey" { ask("phone", tv_core::mobile::renew); }
@@ -628,6 +699,7 @@ impl Sheet for Settings {
     fn told(&mut self, a: &mut App, what: &str, v: Value) {
         match what {
             "shells" => self.shells = v.as_array().into_iter().flatten().filter_map(|s| Some((s["id"].as_str()?.to_owned(), s["label"].as_str()?.to_owned()))).collect(), "ssh" => self.hosts = v.as_array().cloned().unwrap_or_default(), "ssh-test" => { self.tests.insert(v[0].as_str().unwrap_or("").into(), v[1].clone()); }
+            "mcp" => self.mcp_told(&v), "mcp-test" => { self.tests.insert(format!("mcp:{}", v[0].as_str().unwrap_or("")), v[1].clone()); }
             "skills" | "skill" => { self.busy = false; match v { Value::Array(l) => { self.skills = Some(l); self.skill_no.clear(); } Value::String(e) => self.skill_no = e, _ => {} } }
             "wall" => { self.wall = v; self.asking = false; }
             "phone" => {
@@ -644,7 +716,8 @@ impl Sheet for Settings {
     fn tick(&mut self, a: &mut App, now: Instant) -> Option<Instant> { let p = self.prov_tick(a, now); let l = self.lit.as_ref().map(|l| l.1); if l.is_some_and(|t| t <= now) { self.lit = None; a.all = true; } [p, self.lit.as_ref().map(|l| l.1)].into_iter().flatten().min() }
     fn tip(&self, _a: &App, part: u32) -> Option<String> {
         let (w, v) = match self.what(part)? { Hot::Shut => return Some("Close settings".into()), Hot::Do(w, v) => (w, v), _ => return None };
-        Some(match w { "ssh-test" => "Test connection".into(), "ssh-edit" => "Edit".into(), "ssh-del" => "Delete".into(), "unkey" => "Reset to default".into(), "unpicture" => "Remove image".into(), "skill-dir" => "Open skills folder".into(), "skill-look" => "Refresh skills".into(), "prov-look" => "Refresh provider status".into(), "folder" => "Browse folder".into(), "prov-login" => "Opens the CLI's own sign-in in a new terminal tab".into(), "ssh-own" => "Shares its Host line with other names: edit it in ~/.ssh/config".into(), "copyaddress" => "Copy address".into(), "copykey" => "Copy key".into(), "newkey" => "New key".into(), "wall" => "Open the port in Windows Firewall".into(), "bare" => if self.bare.contains(&v) { "Click to hide".into() } else { "Click to show".into() }, "skill-file" => format!("Open {v}"), "arg-del" | "env-del" => "Remove".into(), "env-lock" => if self.prov.vars.get(v.parse::<usize>().ok()?).copied()? { "Sensitive: hidden. Click to show" } else { "Mark as sensitive" }.into(), _ => return None })
+        if let ("", Some(t)) = (w.as_ref(), self.tests.get(&v)) { let l: Vec<&str> = t["tools"].as_array().into_iter().flatten().filter_map(Value::as_str).collect(); return if l.is_empty() { t["message"].as_str().map(str::to_owned) } else { let more = l.len().saturating_sub(12); Some(l[..l.len() - more].join(", ") + &if more > 0 { format!(" and {more} more") } else { String::new() }) }; }
+        Some(match w { "mcp-test" => "Try it".into(), "mcp-edit" => "Edit".into(), "mcp-del" => "Remove".into(), "mcp-flip" => "On or off".into(), "ssh-test" => "Test connection".into(), "ssh-edit" => "Edit".into(), "ssh-del" => "Delete".into(), "unkey" => "Reset to default".into(), "unpicture" => "Remove image".into(), "theme-del" => "Delete theme".into(), "untint" => "Back to the theme's".into(), "skill-dir" => "Open skills folder".into(), "skill-look" => "Refresh skills".into(), "prov-look" => "Refresh provider status".into(), "folder" => "Browse folder".into(), "prov-login" => "Opens the CLI's own sign-in in a new terminal tab".into(), "ssh-own" => "Shares its Host line with other names: edit it in ~/.ssh/config".into(), "copyaddress" => "Copy address".into(), "copykey" => "Copy key".into(), "newkey" => "New key".into(), "wall" => "Open the port in Windows Firewall".into(), "bare" => if self.bare.contains(&v) { "Click to hide".into() } else { "Click to show".into() }, "skill-file" => format!("Open {v}"), "arg-del" | "env-del" => "Remove".into(), "env-lock" => if self.prov.vars.get(v.parse::<usize>().ok()?).copied()? { "Sensitive: hidden. Click to show" } else { "Mark as sensitive" }.into(), _ => return None })
     }
 }
 fn b_x(r: Rect, p: &Pen) -> i32 { r.x + p.z(8.0) }

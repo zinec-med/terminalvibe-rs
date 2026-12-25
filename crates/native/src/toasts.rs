@@ -20,6 +20,7 @@ impl Toast {
     pub fn more(self, t: &str) -> Toast { Toast { more: t.into(), ..self } }
     /// A button to a tab.
     pub fn leads(self, tab: String) -> Toast { Toast { button: Some(("Show", Act::Go(tab))), ..self } }
+    pub fn with(self, l: &'static str, act: Act) -> Toast { Toast { button: Some((l, act)), ..self } }
     pub fn lasting(self, ms: u64) -> Toast { Toast { left: Some(Duration::from_millis(ms)), ..self } }
 }
 impl Toasts {

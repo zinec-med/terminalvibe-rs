@@ -2,9 +2,9 @@
 //! The complete app (chats, web tabs, tasks, settings) is `terminalvibe-desktop`; both use the same saved workspaces.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 #[cfg(test)] mod speed;
-mod keep; mod sound; mod snapshot;
-mod app; mod field; mod ask; mod back; mod chat; mod chatmore; mod chatmenu; mod viewer; mod annotate; mod chatview; mod schedule; mod skill; mod sources; mod login; mod cli; mod element; 
-mod dictate; mod hear; mod whisper; mod blocks; mod code; mod driver; mod hands; mod hl; mod remote; mod pointer; mod ask_page; mod secret; mod graph; mod refs; mod phone; mod qr; #[cfg(windows)] mod caption; #[cfg(windows)] mod droptarget; #[cfg(target_os = "linux")] #[path = "dropx.rs"] mod droptarget; 
+mod keep; mod sound; mod snapshot; mod panes; mod alerts; mod says; mod marks; mod review;
+mod app; mod field; mod ask; mod back; mod chat; mod chatmore; mod chatmenu; mod viewer; mod annotate; mod chatview; mod checks; mod schedule; mod snooze; mod speak; mod goals; mod held; mod room; mod skill; mod sources; mod login; mod cli; mod element; 
+mod dictate; mod addmodel; mod getweb; mod hear; mod whisper; mod blocks; mod code; mod driver; mod hands; mod hl; mod remote; mod pointer; mod ask_page; mod secret; mod graph; mod refs; mod phone; mod qr; #[cfg(windows)] mod caption; #[cfg(windows)] mod droptarget; #[cfg(target_os = "linux")] #[path = "dropx.rs"] mod droptarget; 
 
 mod tty; mod veil; mod diffs; mod explorer; mod panel; mod edit; mod files; mod flow; mod groups; mod hints; mod keys; mod logos; mod md; mod mdin; mod menu; mod model; mod models; mod motion; mod roll; mod palette; mod pics; mod picker; mod profiles; mod sheet;
 mod page; mod shelf; mod pulls; mod foot; mod updates; mod agents; mod notices; mod settings; mod side; mod toasts; mod usage; mod tasks; mod trays; mod term; mod theme; mod thread; mod view; mod web; mod slot; mod drawn; mod embed;
@@ -22,7 +22,7 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy,
 use winit::window::{Window, WindowId};
 
 #[derive(Debug)]
-pub enum Ev { News, /** Whether a page is all one color, by the browser's own picture of it. */ Shows(String, bool), /** A workspace went to the Claude in a terminal, or why it did not. */ Attached(String, Option<String>), /** What runs in each terminal, or else the folder it is in. */ Programs(Vec<(String, Option<String>, Option<String>)>), Phone(String, serde_json::Value, phone::Back), Refer(u64, refs::Found), Exit(String, String), Pasted(String, String), #[cfg(any(windows, target_os = "linux"))] Drag(droptarget::Drag), Freed, Attention, Quit, Finished(serde_json::Value), Go(String), Said(String, String, String), Web(serde_json::Value), WebOver(u32), /** One clicked in a page's own window. */ PageClick(u64), WebPic(String, i32, i32, Vec<u32>), WebCopy(pics::Pic), Look(String, i32, i32, Vec<u32>), Sheet(&'static str, serde_json::Value), File(ask::File, Result<Vec<std::path::PathBuf>, ()>), Chat(String, &'static str, serde_json::Value), ChatPic(String, String, Option<pics::Pic>), Site(String, Option<pics::Pic>), Agent(serde_json::Value), Hands(String, String, serde_json::Value), Pointer(serde_json::Value), Pilot(serde_json::Value), Secret(serde_json::Value), Dead(String) }
+pub enum Ev { News, /** Whether a page is all one color, by the browser's own picture of it. */ Shows(String, bool), /** A workspace went to the Claude in a terminal, or why it did not. */ Attached(String, Option<String>), /** What runs in each terminal, or else the folder it is in. */ Programs(Vec<(String, Option<String>, Option<String>)>), Phone(String, serde_json::Value, phone::Back), Refer(u64, refs::Found), Exit(String, String), Pasted(String, String), #[cfg(any(windows, target_os = "linux"))] Drag(droptarget::Drag), Freed, Attention, Quit, Finished(serde_json::Value), Go(String), Said(String, String, String), Web(serde_json::Value), WebOver(u32), /** One clicked in a page's own window. */ PageClick(u64), WebPic(String, i32, i32, Vec<u32>), WebCopy(pics::Pic), Look(String, i32, i32, Vec<u32>), Sheet(&'static str, serde_json::Value), /** How the download of a browser goes. */ Engine(serde_json::Value), File(ask::File, Result<Vec<std::path::PathBuf>, ()>), Chat(String, &'static str, serde_json::Value), ChatPic(String, String, Option<pics::Pic>), Site(String, Option<pics::Pic>), Agent(serde_json::Value), Hands(String, String, serde_json::Value), Pointer(serde_json::Value), Pilot(serde_json::Value), Secret(serde_json::Value), Dead(String) }
 pub static PROXY: OnceLock<EventLoopProxy<Ev>> = OnceLock::new();
 pub fn tell(e: Ev) { if let Some(p) = PROXY.get() { let _ = p.send_event(e); } }
 /// The app's shortcuts: name, keys, and what they do. The user's own come from the saved settings.
@@ -36,6 +36,13 @@ pub const SHORTCUTS: &[(&str, &str, &str)] = &[
     ("usageLimits", "Ctrl+Shift+U", "Usage limits"), ("streamerMode", "", "Toggle streamer mode"), ("dictation", "Ctrl+Alt+M", "Toggle dictation (mic)"), ("askBrowser", "Ctrl+Space", "Ask the browser (in a browser tab)"), ("switchWs1", "Alt+1", "Switch to workspace 1"),
     ("switchWs2", "Alt+2", "Switch to workspace 2"), ("switchWs3", "Alt+3", "Switch to workspace 3"), ("switchWs4", "Alt+4", "Switch to workspace 4"), ("switchWs5", "Alt+5", "Switch to workspace 5"), ("switchWs6", "Alt+6", "Switch to workspace 6"),
     ("switchWs7", "Alt+7", "Switch to workspace 7"), ("switchWs8", "Alt+8", "Switch to workspace 8"), ("switchWs9", "Alt+9", "Switch to workspace 9"),
+    ("reopenTab", "Ctrl+Alt+R", "Reopen closed tab"), ("typeAll", "Ctrl+Alt+B", "Type in all terminals at once"), ("paneNumbers", "Ctrl+Alt+P", "Show pane numbers"), ("nextLayout", "Ctrl+Alt+O", "Next pane layout"), ("spreadPanes", "Ctrl+Alt+S", "Even out panes"),
+    ("prevPrompt", "Ctrl+Shift+ArrowUp", "Previous command"), ("nextPrompt", "Ctrl+Shift+ArrowDown", "Next command"), ("copyOutput", "", "Copy last command's output"), ("copyMode", "Ctrl+Alt+C", "Copy mode (keyboard)"), ("pasteHistory", "Ctrl+Alt+V", "Paste history"),
+    ("restartTerminal", "", "Restart terminal"), ("saveOutput", "", "Save terminal output"), ("logOutput", "", "Write terminal output to a file"), ("watchTalk", "", "Alert on new output"), ("watchHush", "", "Alert when quiet"), ("nextAlert", "Ctrl+Alt+A", "Next alert"), ("newChat", "Ctrl+Alt+N", "New chat"), ("openWork", "Ctrl+Alt+G", "Uncommitted changes"), ("reviewWork", "", "Review the uncommitted changes"),
+    ("pickModel", "Ctrl+Alt+I", "Choose the chat's model"), ("effortUp", "Ctrl+Alt+K", "More reasoning (chat)"), ("effortDown", "Ctrl+Alt+J", "Less reasoning (chat)"), ("nextAccess", "Ctrl+Alt+Y", "Next access mode (chat)"), ("chatDetail", "Ctrl+Alt+U", "Show more or less of the work (chat)"), ("shortcutList", "Ctrl+Alt+H", "All shortcuts"),
+    ("lastPane", "Ctrl+Alt+Z", "Last pane"), ("lastTab", "", "Last tab"), ("growLeft", "Alt+Shift+H", "Resize pane left"), ("growDown", "Alt+Shift+J", "Resize pane down"), ("growUp", "Alt+Shift+K", "Resize pane up"), ("growRight", "Alt+Shift+L", "Resize pane right"),
+    ("swapNext", "", "Swap with the next pane"), ("swapPrev", "", "Swap with the previous pane"), ("rotatePanes", "", "Rotate panes"), ("layoutColumns", "", "Layout: even columns"), ("layoutRows", "", "Layout: even rows"), ("layoutMainLeft", "", "Layout: this pane left, the others beside it"),
+    ("layoutMainTop", "", "Layout: this pane on top, the others below"), ("layoutTiled", "", "Layout: tiles"),
 ];
 static WOKEN: AtomicBool = AtomicBool::new(false);
 pub fn news() { if !WOKEN.swap(true, SeqCst) { tell(Ev::News); } }
@@ -169,6 +176,7 @@ impl ApplicationHandler<Ev> for Main {
             Ev::Web(v) => self.app.web_said(&v),
             Ev::WebPic(id, w, h, px) => self.app.web.put(&id, web::Picture::own(w, h, px)), Ev::WebCopy(p) => app::clip_pic(p), Ev::Look(id, w, h, px) => self.app.looked(&id, w, h, px), Ev::Shows(id, plain) => self.app.compared(&id, plain),
             Ev::PageClick(w) => self.app.page_clicked(w), Ev::WebOver(pid) => if self.app.web.over(pid) { self.app.engine_over(); },
+            Ev::Engine(v) => self.app.engine_told(v),
             Ev::Sheet(what, v) => { self.app.sheet(|s, a| { s.told(a, what, v); !s.over() }); }
             Ev::File(what, r) => self.app.file_came(what, r),
             Ev::Agent(v) => self.app.agent_asked(v), Ev::Hands(k, what, v) => self.app.hands(&k, &what, v), Ev::Pointer(v) => self.app.pointer_event(&v), Ev::Pilot(v) => self.app.pilot_said(&v), Ev::Secret(v) => self.app.secret_asked(v), Ev::Phone(m, v, b) => self.app.phone_asked(&m, v, b), Ev::Refer(n, f) => self.app.refer_found(n, f), Ev::Dead(id) => { self.app.ended.insert(id); },
@@ -221,7 +229,7 @@ impl ApplicationHandler<Ev> for Main {
     fn new_events(&mut self, _el: &ActiveEventLoop, _c: StartCause) {}
     /// All that happened is known: paint once, and say when to look again.
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
-        if self.app.quit { return el.exit(); }
+        if self.app.quit { alerts::asleep(); return el.exit(); } self.app.awake_tick();
         let now = Instant::now();
         let mut next: Option<Instant> = None;
         let mut by = |t: Instant| next = Some(next.map_or(t, |n| n.min(t)));
@@ -237,7 +245,7 @@ impl ApplicationHandler<Ev> for Main {
         if let Some(t) = self.app.drawn_tick(now) { by(t); } if let Some(t) = self.app.web.rests_at() { by(t); } if let Some(t) = self.app.keys_tick(now) { by(t); }
         self.app.site_icons(); self.app.blocks_sync(); self.app.blocks_end(); if let Some(t) = self.app.blocks_rest() { by(t); }
         if crate::veil::NEWS.swap(false, std::sync::atomic::Ordering::SeqCst) { self.app.all = true; } self.app.secrets_tick(); self.app.over_hover(); for t in [self.app.over_tick(now), self.app.ask_turns(now), self.app.fit_pages(now)].into_iter().flatten() { by(t); }
-        for t in [self.app.web_loads(now), self.app.tips(now), self.app.drops(now)].into_iter().flatten() { by(t); }
+        for t in [self.app.web_loads(now), self.app.tips(now), self.app.drops(now), self.app.numbers_tick(now), self.app.alerts_tick(now), self.app.work_tick(now), self.app.snooze_tick(now), self.app.checks_tick(now), self.app.room_tick(now)].into_iter().flatten() { by(t); }
         if !self.app.hidden { if let Some(t) = self.app.sheet_tick(now) { by(t); } }
         drop(s); let s = Stall::of("motion"); if self.app.hidden { self.app.motion.show = Default::default(); } else if let Some(t) = self.app.motion_tick(now) { by(t); }
         drop(s); if self.app.blinks() { let t = self.app.caret_at + Duration::from_millis(600); if t <= now { self.app.blink(); by(now + Duration::from_millis(600)); } else { by(t); } } else if !self.app.blink_on { self.app.blink(); }
@@ -330,7 +338,7 @@ fn stop_when_told() {
 
 /// What needs no window: the tools a chat's agent starts this program for, and the commands that only print or save.
 fn helper() -> bool {
-    let args: Vec<String> = std::env::args().skip(1).collect(); if args.first().is_some_and(|a| a == "mcp-tools") { tv_core::mcp::serve(); return true; } if args.first().is_some_and(|a| a == hear::WORD) { hear::run(); return true; }
+    let args: Vec<String> = std::env::args().skip(1).collect(); if args.first().is_some_and(|a| a == tv_core::mcps::WORD) { std::process::exit(tv_core::mcps::run(args.get(1).map_or("", |s| s))); } if args.first().is_some_and(|a| a == tv_core::opens::WORD) { std::process::exit(tv_core::opens::run(&args[1..])); } if args.first().is_some_and(|a| a == tv_core::keeper::WORD) { tv_core::keeper::run(); return true; } if args.first().is_some_and(|a| a == "mcp-tools") { tv_core::mcp::serve(); return true; } if args.first().is_some_and(|a| a == hear::WORD) { hear::run(); return true; }
     let o = tv_core::cli::parse(&args); let what = o.cmd.as_deref().unwrap_or(""); if !matches!(what, "help" | "list" | "close") { return false; }
     #[cfg(windows)] unsafe { windows_sys::Win32::System::Console::AttachConsole(u32::MAX); }
     config::ensure_dirs(); print!("{}", match what { "list" => tv_core::cli::list(&o), "close" => tv_core::cli::close(&o), _ => tv_core::cli::USAGE.to_owned() }); true
@@ -367,13 +375,13 @@ fn main() {
     // The phone app, when the window is up.
     std::thread::spawn(|| { std::thread::sleep(Duration::from_millis(1500)); tv_core::mobile::start(); });
     let mut app = App::new();
-    app.know_agents(); app.layout(); // starts the shells while the window opens
+    app.know_agents(); app.take_terms(); app.layout(); // starts the shells while the window opens
     let mut m = Main { beat: false, aside: vec![], #[cfg(windows)] flip: None, #[cfg(windows)] gave_up: 0, app, surface: None, painted: Instant::now() - FRAME, given_back: false, lean: Some(Instant::now() + Duration::from_secs(5)) };
     if let Err(e) = el.run_app(&mut m) { eprintln!("[window] {e}"); }
     m.surface = None; #[cfg(windows)] { m.flip = None; } m.app.window = None;
     // Nobody that it started stays: neither the web engine, nor agents at work, nor what runs in the terminals, nor sign-ins.
     over_soon(); m.app.web.bye(); tv_core::pilot::close_all(); drop(control); tv_core::agentcli::login_cancel(); tv_core::git::login_cancel();
-    std::thread::scope(|s| { s.spawn(tv_core::chat::close_all); s.spawn(terms::close_all); });
+    std::thread::scope(|s| { s.spawn(tv_core::chat::close_all); m.app.give_terms(); s.spawn(terms::close_all); });
     tv_core::shells::remove_hooks(); config::end_cli(); drop(m); tv_core::sys::leave();
 }
 /// The app was closed: if anything holds that up, it ends all the same.

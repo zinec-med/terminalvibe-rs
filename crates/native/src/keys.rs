@@ -50,7 +50,7 @@ pub fn is(e: &KeyEvent, m: ModifiersState, s: &serde_json::Value) -> bool {
     }
 }
 /// The number on a key of the upper row, also where the keyboard types it with shift (AZERTY).
-fn digit(e: &KeyEvent) -> Option<String> { let winit::keyboard::PhysicalKey::Code(c) = e.physical_key else { return None }; format!("{c:?}").strip_prefix("Digit").map(str::to_owned) }
+pub fn digit(e: &KeyEvent) -> Option<String> { let winit::keyboard::PhysicalKey::Code(c) = e.physical_key else { return None }; format!("{c:?}").strip_prefix("Digit").map(str::to_owned) }
 /// Keys and a letter as the saved state has them.
 pub fn with(m: ModifiersState, key: &str) -> serde_json::Value { let mut v = serde_json::json!({ "ctrl": m.control_key(), "shift": m.shift_key(), "alt": m.alt_key(), "meta": m.super_key(), "key": key }); v["label"] = label(&v).into(); v }
 pub fn label(s: &serde_json::Value) -> String {

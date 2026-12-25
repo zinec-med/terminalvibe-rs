@@ -51,6 +51,8 @@ pub trait Sheet {
     /// It was let go.
     fn dropped(&mut self, _a: &mut App, _part: u32) {}
     fn tip(&self, _a: &App, _part: u32) -> Option<String> { None }
+    /// Files it has read are other ones now.
+    fn anew(&mut self) {}
 }
 /// Work that takes time, on a thread of its own. The answer comes to `told`.
 pub fn ask(what: &'static str, f: impl FnOnce() -> Value + Send + 'static) { std::thread::spawn(move || tell(Ev::Sheet(what, f()))); }

@@ -22,6 +22,12 @@ pub trait Sink: Send + 'static {
     /// The process ended by itself (or was killed) and its output has been delivered.
     fn exit(&mut self, code: i32);
 }
+/// The terminal itself, apart from its program: where keys go, where its screen comes from, the three handles of the
+/// console (its orders, a reference, its process), and the program.
+pub struct Ends(pub [Handle; 6]);
+/// What an HPCON points to, in every Windows that has them (and in Wine).
+#[repr(C)] #[derive(Clone, Copy)] struct Inside { orders: HANDLE, reference: HANDLE, process: HANDLE }
+fn copy(h: HANDLE) -> io::Result<Handle> { let mut n = std::ptr::null_mut(); check(unsafe { DuplicateHandle(GetCurrentProcess(), h, GetCurrentProcess(), &mut n, 0, 0, DUPLICATE_SAME_ACCESS) })?; Ok(Handle(n)) }
 struct Console(HPCON);
 unsafe impl Send for Console {}
 /// Older Windows waits here until all output is read.
@@ -43,6 +49,8 @@ pub struct Pty {
     rows: AtomicI32,
     cols: AtomicI32,
     stopped: AtomicBool,
+    /// Given away: its threads end, its program doesn't. And whether they have ended.
+    away: AtomicBool, left: (Mutex<bool>, Condvar), ends: Mutex<Option<(Handle, std::thread::JoinHandle<()>)>>, child: Arc<Handle>,
 }
 fn check(ok: i32) -> io::Result<()> { if ok == 0 { Err(io::Error::last_os_error()) } else { Ok(()) } }
 fn pipe() -> io::Result<(Handle, Handle)> { let (mut r, mut w) = (std::ptr::null_mut(), std::ptr::null_mut()); check(unsafe { CreatePipe(&mut r, &mut w, std::ptr::null(), 64 << 10) })?; Ok((Handle(r), Handle(w))) }
@@ -94,13 +102,25 @@ pub fn spawn(spec: Spec, scrollback: Arc<AtomicUsize>, sink: impl Sink) -> io::R
         ok?;
     }
     drop(Handle(pi.hThread));
-    let (child, pid) = (Handle(pi.hProcess), pi.dwProcessId as i32);
+    run(con, keys, screen, Handle(pi.hProcess), pi.dwProcessId as i32, cols, rows, scrollback, sink)
+}
+/// One that was given back.
+pub fn adopt(e: Ends, pid: i32, cols: u16, rows: u16, scrollback: Arc<AtomicUsize>, sink: impl Sink) -> io::Result<Arc<Pty>> {
+    use windows_sys::Win32::System::Memory::{GetProcessHeap, HeapAlloc}; let [keys, screen, orders, reference, process, child] = e.0;
+    if unsafe { WaitForSingleObject(child.0, 0) } != WAIT_TIMEOUT { return Err(io::ErrorKind::NotFound.into()); }
+    // Closing the console frees this.
+    let con = unsafe { let p = HeapAlloc(GetProcessHeap(), 0, size_of::<Inside>()).cast::<Inside>(); if p.is_null() { return Err(io::ErrorKind::OutOfMemory.into()); } p.write(Inside { orders: orders.0, reference: reference.0, process: process.0 }); std::mem::forget((orders, reference, process)); Console(p as HPCON) };
+    run(con, keys, screen, child, pid, cols, rows, scrollback, sink)
+}
+#[allow(clippy::too_many_arguments)]
+fn run(con: Console, keys: Handle, screen: Handle, child: Handle, pid: i32, cols: u16, rows: u16, scrollback: Arc<AtomicUsize>, sink: impl Sink) -> io::Result<Arc<Pty>> {
+    let (child, again) = (Arc::new(child), copy(screen.0)?);
     let pty = Arc::new(Pty { pid, console: Mutex::new(Some(con)), keys, input: Mutex::default(), out: Mutex::default(), news: Condvar::new(), acked: AtomicUsize::new(0), waiting: AtomicBool::new(false), scrollback,
-        rows: AtomicI32::new(rows.into()), cols: AtomicI32::new(cols.into()), stopped: AtomicBool::new(false) });
-    let thread = |name: &str, f: Box<dyn FnOnce() + Send>| std::thread::Builder::new().name(format!("{name}-{pid}")).stack_size(128 * 1024).spawn(f).map(drop);
+        rows: AtomicI32::new(rows.into()), cols: AtomicI32::new(cols.into()), stopped: AtomicBool::new(false), away: AtomicBool::new(false), left: Default::default(), ends: Mutex::default(), child: child.clone() });
+    let thread = |name: &str, f: Box<dyn FnOnce() + Send>| std::thread::Builder::new().name(format!("{name}-{pid}")).stack_size(128 * 1024).spawn(f);
     let p = pty.clone();
-    thread("read", Box::new(move || p.read(screen)))?;
-    let (p, child) = (pty.clone(), Arc::new(child));
+    let reads = thread("read", Box::new(move || p.read(screen)))?; *pty.ends.lock().unwrap() = Some((again, reads));
+    let p = pty.clone();
     let c = child.clone();
     thread("wait", Box::new(move || { unsafe { WaitForSingleObject(c.0, INFINITE); } p.out.lock().unwrap().ended = true; p.news.notify_all(); }))?;
     let p = pty.clone();
@@ -116,12 +136,13 @@ impl Pty {
             let mut n = 0;
             let ok = unsafe { ReadFile(from.0, b.as_mut_ptr(), b.len() as u32, &mut n, std::ptr::null_mut()) } != 0;
             let mut o = self.out.lock().unwrap();
+            if self.away.load(SeqCst) { o.bytes.extend_from_slice(&b[..if ok { n as usize } else { 0 }]); o.eof = true; self.news.notify_all(); return; }
             if !ok { o.eof = true; self.news.notify_all(); return; }
             // Read on after the end: closing the terminal waits for that.
             if self.stopped.load(SeqCst) { continue; }
             o.bytes.extend_from_slice(&b[..n as usize]);
             self.news.notify_all();
-            while o.bytes.len() >= ROOM && !self.stopped.load(SeqCst) { o = self.news.wait(o).unwrap(); }
+            while o.bytes.len() >= ROOM && !self.stopped.load(SeqCst) && !self.away.load(SeqCst) { o = self.news.wait(o).unwrap(); }
         }
     }
     fn put(&self, mut d: &[u8]) { while !d.is_empty() { let mut n = 0; if unsafe { WriteFile(self.keys.0, d.as_ptr(), d.len() as u32, &mut n, std::ptr::null_mut()) } == 0 || n == 0 { return; } d = &d[n as usize..]; } }
@@ -147,6 +168,15 @@ impl Pty {
     }
     /// Hang up, as closing a terminal window does. Nothing more is delivered.
     pub fn kill(&self) { self.stopped.store(true, SeqCst); self.wake(); }
+    /// Give the terminal away: what it said so far is delivered, the rest is for who has it then.
+    pub fn detach(&self) -> io::Result<Ends> {
+        use std::os::windows::io::AsRawHandle; use windows_sys::Win32::{Storage::FileSystem::{GetFileType, FILE_TYPE_PIPE}, System::IO::CancelSynchronousIo};
+        let e = { let c = self.console.lock().unwrap(); let c = c.as_ref().ok_or(io::ErrorKind::NotFound)?; let i = unsafe { *(c.0 as *const Inside) }; if unsafe { GetFileType(i.orders) } != FILE_TYPE_PIPE { return Err(io::ErrorKind::Unsupported.into()); }
+            let screen = self.ends.lock().unwrap().as_ref().map(|e| copy(e.0.0)).ok_or(io::ErrorKind::NotFound)??; Ends([copy(self.keys.0)?, screen, copy(i.orders)?, copy(i.reference)?, copy(i.process)?, copy(self.child.0)?]) };
+        self.away.store(true, SeqCst); let reads = self.ends.lock().unwrap().take().ok_or(io::ErrorKind::NotFound)?.1; let end = Instant::now() + Duration::from_secs(3);
+        while !reads.is_finished() { unsafe { CancelSynchronousIo(reads.as_raw_handle() as _); } self.news.notify_all(); if Instant::now() > end { return Err(io::ErrorKind::TimedOut.into()); } std::thread::sleep(Duration::from_millis(2)); }
+        let (g, w) = self.left.1.wait_timeout_while(self.left.0.lock().unwrap(), Duration::from_secs(3), |l| !*l).unwrap(); drop(g); if w.timed_out() { return Err(io::ErrorKind::TimedOut.into()); } Ok(e)
+    }
     /// Everything in the terminal is told that its window closes.
     fn close(&self) { if let Some(c) = self.console.lock().unwrap().take() { std::thread::spawn(move || drop(c)); } }
 
@@ -179,6 +209,7 @@ impl Pty {
             if ended && until.is_none() { until = Some(Instant::now() + EXIT_DRAIN); self.close(); }
             flow.tick(Instant::now(), &mut |d| sink.data(d));
         }
+        if self.away.load(SeqCst) { let b = std::mem::take(&mut self.out.lock().unwrap().bytes); if !b.is_empty() { flow.data(utf8.push(&b), Instant::now(), &mut |d| sink.data(d)); } flow.end(&mut |d| sink.data(d)); std::mem::forget(self.console.lock().unwrap().take()); *self.left.0.lock().unwrap() = true; self.left.1.notify_all(); return; }
         if !self.stopped.swap(true, SeqCst) { flow.end(&mut |d| sink.data(d)); }
         self.news.notify_all();
         self.close();

@@ -30,8 +30,9 @@ impl App {
         }
     }
     /// Where the button of a menu is.
-    fn foot_at(&self, id: &str, b: &str) -> Option<Rect> { self.hits.iter().rev().find(|h| matches!(&h.1, Hit::Chat(t, On::Btn(x)) if t == id && *x == b)).map(|h| h.0) }
+    pub fn foot_at(&self, id: &str, b: &str) -> Option<Rect> { self.hits.iter().rev().find(|h| matches!(&h.1, Hit::Chat(t, On::Btn(x)) if t == id && *x == b)).map(|h| h.0) }
     pub fn foot_click(&mut self, id: &str, b: &str) {
+        if b == "checks" { return self.checks_menu(id); }
         let cwd = self.chat_cwd(id);
         match b {
             "cwd" => {
@@ -49,9 +50,14 @@ impl App {
         let (cwd, c) = (self.chat_cwd(id), self.chat_of(id)); let cur = self.branch_known(&cwd); let saved = st(&c, "branch").to_owned(); let g = icon("git-branch"); let act = |s: String| Act::Chat(id.into(), s);
         let mut l: Vec<Item> = l.as_array().into_iter().flatten().filter_map(|b| b.as_str()).map(|b| { let on = cur.as_deref() == Some(b); Item::new(g, format!("{b}{}{}", if on { " (current)" } else { "" }, if saved == b { " (thread)" } else { "" }), if on && (saved == b || saved.is_empty()) { act("none".into()) } else { act(format!("branch:{b}")) }) }).collect(); if l.is_empty() { l.push(Item::new(g, "No branches", act("none".into()))); }
         // Before the first message: here, or in a folder and on a branch of its own.
-        let mut tail = 0; let new = self.chats.get(id).is_some_and(|c| c.fresh()); if new && cur.is_some() && c["side"].is_null() && c["subagent"].is_null() && c["worktree"]["root"].is_null() { let on = c["worktree"] == true; tail = 2; l.push(Item { sep: true, ..Item::new(icon("folder"), format!("Project folder{}", if on { "" } else { " (thread)" }), act("worktree:".into())) }); l.push(Item::new(icon("git-fork"), format!("New worktree{}", if on { " (thread)" } else { "" }), act("worktree:1".into()))); }
+        let mut tail = 0; let new = self.chats.get(id).is_some_and(|c| c.fresh()); if new && cur.is_some() && c["side"].is_null() && c["subagent"].is_null() && c["worktree"]["root"].is_null() { let on = c["worktree"] == true; tail = 2; l.push(Item { sep: true, ..Item::new(icon("folder"), format!("Project folder{}", if on { "" } else { " (thread)" }), act("worktree:".into())) }); l.push(Item::new(icon("git-fork"), format!("New worktree{}", if on { " (thread)" } else { "" }), act("worktree:1".into()))); if on { tail = 3; let has = !self.tree_setup(&cwd).is_empty(); l.push(Item { tip: "A command that gets a new worktree of this project ready, such as npm install. Files that Git ignores come along when .worktreeinclude names them".into(), ..Item::new(icon("wrench"), if has { "Change the set-up command…" } else { "Add a set-up command…" }, act("treesetup:".into())) }); } }
         let at = self.foot_at(id, "branch").map_or(self.pointer(), |r| (r.x + r.w, r.y - self.z(6.0))); self.open_items(Menu { up: true, right: true, chip: Some((id.into(), "branch")), tail, find: Some((Default::default(), "Search branches…")), none: "No matching branches", ..Menu::new(at, l) });
     }
+    /// A chat about to get a worktree, with how the user wants those.
+    pub fn tree_how(&self, id: &str, mut v: Value) -> Value { if v["worktree"] == true { let d = self.chat_cwd(id); v["treeHow"] = json!({ "prefix": crate::settings::value(self, "thread.branchPrefix"), "setup": self.tree_setup(&d) }); } v }
+    fn tree_setup(&self, cwd: &str) -> String { self.set["worktreeSetup"][cwd].as_str().unwrap_or("").to_owned() }
+    /// What is run in a project's new worktrees.
+    pub fn setup_set(&mut self, id: &str, t: &str) { let d = self.chat_cwd(id); let mut m = self.set["worktreeSetup"].clone(); if !m.is_object() { m = json!({}); } if t.trim().is_empty() { m.as_object_mut().unwrap().remove(&d); } else { m[d] = json!(t.trim()); } self.choose("worktreeSetup", m); self.say(if t.trim().is_empty() { "New worktrees of this project are only copies again" } else { "Runs in each new worktree of this project, before the agent starts" }); }
     fn pulls_menu(&mut self, id: &str) {
         let Some(v) = self.pulls.get(&self.chat_cwd(id)).map(|p| p.v.clone()) else { return }; let l: Vec<Item> = v["pulls"].as_array().into_iter().flatten().map(|p| { let l = format!("#{} {}{}", p["number"], if p["draft"] == true { "Draft · " } else { "" }, st(p, "title")); Item { tip: l.clone(), aside: Some(("Merge", Act::Chat(id.into(), format!("merge:{}|{}", p["number"], st(p, "url"))))), ..Item::new(icon("git-pull-request"), l, Act::Chat(id.into(), format!("pull:{}|{}", p["number"], st(p, "url")))) } }).collect();
         if l.is_empty() { let e = v["error"].as_str().unwrap_or("No open pull requests").to_owned(); return self.say(&e); } let at = self.foot_at(id, "pr").map_or(self.pointer(), |r| (r.x + r.w, r.y - self.z(6.0))); self.open_items(Menu { up: true, chip: Some((id.into(), "pr")), right: true, pick: true, ..Menu::new(at, l) });
@@ -60,6 +66,7 @@ impl App {
     pub fn foot_act(&mut self, id: &str, k: &str, v: &str) -> bool {
         match k {
             "none" => {} "pr" => self.look_pulls(id),
+            "treesetup" => { let t = self.tree_setup(&self.chat_cwd(id)); self.ask_line(crate::ask::Dialog { ok: "Save", hold: "npm install", ..crate::ask::Dialog::line("Run in each new worktree of this project", &t, Act::Shelf("treesetup".into(), id.into())) }); }
             "worktree" => { let on = !v.is_empty(); self.chat_set(id, |c| if on { c["worktree"] = json!(true); } else { c.as_object_mut().unwrap().remove("worktree"); }); self.redraw_chat(id); }
             "branch" => { let (cwd, b) = (self.chat_cwd(id), v.to_owned()); if self.switching.is_some() { return true; } let l: Vec<String> = self.chats.keys().cloned().collect(); if l.iter().any(|i| self.chat_cwd(i) == cwd && self.chats.get_mut(i).is_some_and(|c| c.engaged())) { self.say("Wait for the active thread in this folder to finish before switching branches."); return true; }
                 self.switching = Some(cwd.clone()); self.aloud(id, "switched", move || { let v = if api("git:branch", &[json!(cwd)]).ok().as_ref().and_then(|v| v.as_str()) == Some(&*b) { json!({ "ok": true }) } else { api("git:checkout", &[json!(cwd), json!(b)]).unwrap_or_else(|e| json!({ "error": e })) }; json!({ "cwd": cwd, "branch": b, "v": v }) }); }
@@ -79,11 +86,13 @@ impl App {
 pub fn paint(a: &mut App, cv: &mut Canvas, id: &str, r: Rect, fresh: bool, chat: &Value, hits: &mut Vec<(Rect, On)>) {
     let (t, k) = (a.theme.clone(), a.scale); let z = |v: f32| (v * k).round() as i32; let cwd = a.chat_cwd(id); let none = cwd.is_empty() || chat["scratch"] == true; let is = |b: &'static str| a.hover == Hit::Chat(id.into(), On::Btn(b)) || a.lit_chip(id, b);
     let chip = |cv: &mut Canvas, x: i32, w: i32, ic: &str, l: &str, code: bool, hot: bool, tint: Option<u32>| { let b = Rect::new(x, r.y, w, z(24.0)); if hot { cv.round(b, 10.0 * k, t.hover, 1.0, 4.0); } let c = if hot { t.fg } else { t.muted }; cv.icon(x as f32 + 12.5 * k, r.y as f32 + 12.0 * k, icon(ic), 13.0 * k, tint.unwrap_or(c), false); if code { mono(cv, x + z(25.0), r.y + z(16.0), w - z(28.0), l, 11.5 * k, c); } else { cv.fit(x + z(25.0), r.y + z(16.2), w - z(30.0), l, REGULAR, 12.0 * k, c); } b };
-    let mut right = r.x + r.w; let cur = a.branch_known(&cwd); let saved = st(chat, "branch"); let shown = if saved.is_empty() { cur.clone().unwrap_or_default() } else { saved.into() };
+    let mut turns = None; let mut right = r.x + r.w; let cur = a.branch_known(&cwd); let saved = st(chat, "branch"); let shown = if saved.is_empty() { cur.clone().unwrap_or_default() } else { saved.into() };
     if !none && !shown.is_empty() {
         let new = chat["worktree"] == true; let off = !saved.is_empty() && cur.as_deref().is_some_and(|b| b != saved); let l = if new { "New worktree".into() } else { cut_to(&shown, ((r.w / 3) as f32 / (6.9 * k)) as usize) }; let w = z(31.0) + if new { cv.width(&l, REGULAR, 12.0 * k) } else { (l.chars().count() as f32 * 6.9 * k).round() as i32 }; right -= w;
         hits.push((chip(cv, right, w, if new { "git-fork" } else if off { "warning" } else if !chat["worktree"].is_null() { "git-fork" } else { "git-branch" }, &l, !new, is("branch"), None), On::Btn("branch"))); right -= z(4.0);
-        let p = a.pulls.get(&cwd).filter(|_| cur.is_some()); let n = p.and_then(|p| p.v["pulls"].as_array()).map_or(0, Vec::len); if n > 0 || p.is_some_and(|p| p.v["auth"] == true) { let l = match n { 0 => "Pull requests".into(), 1 => format!("PR #{}", p.unwrap().v["pulls"][0]["number"]), n => format!("{n} PRs") }; let w = z(31.0) + cv.width(&l, REGULAR, 12.0 * k); if right - w > r.x + z(90.0) { right -= w; hits.push((chip(cv, right, w, "git-pull-request", &l, false, is("pr"), None), On::Btn("pr"))); right -= z(4.0); } }
+        let (own, spin) = crate::checks::chip(a, cv, id, &cwd, right, r.x + z(90.0), r.y, hits); turns = spin; if own > 0 { right -= own + z(4.0); } let mine = if own > 0 { a.pr_of(&cwd).map(|p| p.v["number"].clone()) } else { None };
+        let p = a.pulls.get(&cwd).filter(|_| cur.is_some()); let n = p.and_then(|p| p.v["pulls"].as_array()).map_or(0, Vec::len); if n > 0 && !(n == 1 && mine.is_some_and(|m| m == p.unwrap().v["pulls"][0]["number"])) || p.is_some_and(|p| p.v["auth"] == true) { let l = match n { 0 => "Pull requests".into(), 1 => format!("PR #{}", p.unwrap().v["pulls"][0]["number"]), n => format!("{n} PRs") }; let w = z(31.0) + cv.width(&l, REGULAR, 12.0 * k); if right - w > r.x + z(90.0) { right -= w; hits.push((chip(cv, right, w, "git-pull-request", &l, false, is("pr"), None), On::Btn("pr"))); right -= z(4.0); } }
     }
     let l = if none { "No project".into() } else { crate::model::short(&cwd) }; let w = (z(31.0) + cv.width(&l, REGULAR, 12.0 * k)).min(right - r.x - z(8.0)); if w > z(40.0) { let b = chip(cv, r.x, w, if none { "selection" } else { "folder" }, &l, false, fresh && is("cwd"), None); hits.push((b, if fresh { On::Btn("cwd") } else { On::Btn("where") })); }
+    if let Some(s) = turns { a.spins.push(s); }
 }

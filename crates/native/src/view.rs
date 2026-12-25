@@ -97,7 +97,7 @@ pub fn pane(a: &mut App, cv: &mut Canvas, i: usize, all: bool, age: u8, act: &Op
         let want = |r: usize| all || rows.get(r) == Some(&true) || age == 2 && last.get(r) == Some(&true);
         let caret = if !focused || !a.focused || a.dialog.is_some() || a.finding() || a.sheet.is_some() { Caret::Hollow } else if a.blink_on { Caret::Full } else { Caret::Hidden };
         let s = tv.screen.lock();
-        term::paint(cv, &s, &a.theme, ty, area, x, y, &want, caret, back.as_deref());
+        term::paint(cv, &s, &a.theme, ty, area, x, y, &want, caret, back.as_deref()); if let Some(r) = crate::marks::read_tag(cv, &a.theme, a.scale, &s, area) { if !all { done.push(r); } }
         let n = s.size.rows;
         drop(s);
         let id = tab.clone().unwrap();
@@ -219,11 +219,13 @@ fn broken(a: &mut App, cv: &mut Canvas, id: &str, r: Rect, f: &crate::web::Fault
     use crate::web::Fault; let (t, k) = (a.theme.clone(), a.scale); let z = |v: f32| (v * k).round() as i32; let side = a.extras.contains_key(id) || id.ends_with("#tools"); let was = cv.clip; cv.clip = r.cut(&was); let mid = r.x + r.w / 2;
     let url = a.web.page(id).map(|p| p.url.clone()).unwrap_or_default(); let own = |u: &str| crate::web::host(u).unwrap_or_else(|| u.to_owned());
     let other = match f { Fault::Engine(_) if !a.web.alien => None, Fault::Engine(_) => a.web.exe().and_then(|e| crate::driver::better(&e)), _ => None };
+    let get = matches!(f, Fault::Absent) || matches!(f, Fault::Engine(_)) && a.web.alien && !a.web.exe().is_some_and(|e| tv_core::engine::is_own(&e)) && crate::getweb::can(); let coming = a.engine_get.filter(|_| get);
     // Size, height and colour of each line; the address in the letters of code.
     let (head, lines, again): (String, Vec<(String, f32, bool)>, &str) = match f {
         Fault::Reach(u, _) if side => (format!("Can\u{2019}t reach {}", own(if u.is_empty() { &url } else { u })), vec![], "Try again"),
         Fault::Reach(u, why) => { let off = ["CONNECT", "TIMED_OUT", "NOT_RESOLVED", "UNREACHABLE"].iter().any(|w| why.contains(w)); ("Can't reach this page".into(), vec![(if u.is_empty() { url.clone() } else { u.clone() }, 12.0, true), (if off { "Cannot connect to the site. It may be offline or unreachable." } else { "Failed to load page." }.into(), 12.0, false), (why.trim_start_matches("net::").to_owned(), 12.0, false)], "Try again") }
         Fault::Crash => ("This page crashed".into(), if side { vec![] } else { vec![("The browser process for this tab stopped responding.".into(), 13.0, false)] }, if side { "Try again" } else { "Reload" }),
+        Fault::Absent => ("Tabs need a browser to show pages".into(), vec![("There is none on this computer yet. TerminalVibe can download Chromium for it, about 200 MB: Google's Chrome for Testing. It stays in TerminalVibe's own folder, and can be removed in the settings.".into(), 13.0, false)], "Try again"),
         Fault::Engine(l) => ("The page can't be shown".into(), vec![(l.clone(), 13.0, false)], "Try again"),
     };
     let wide = (r.w - z(48.0)).min(z(420.0)).max(1); let rows: Vec<(String, f32, bool)> = lines.into_iter().flat_map(|(l, s, m)| if m { let n = ((wide as f32 / (0.6 * s * k)) as usize).max(4); let c: Vec<char> = l.chars().take(n * 4).collect(); c.chunks(n).map(|c| (c.iter().collect(), s, true)).collect::<Vec<_>>() } else { wrap(cv, &l, wide, s * k).into_iter().map(|l| (l.into_iter().map(|w| w.0).collect::<String>().trim_end().to_owned(), s, false)).collect() }).collect();
@@ -232,9 +234,17 @@ fn broken(a: &mut App, cv: &mut Canvas, id: &str, r: Rect, f: &crate::web::Fault
     let (w, weight, c) = if side { (REGULAR, REGULAR, t.muted) } else { (SEMIBOLD, SEMIBOLD, t.fg) }; let hw = cv.width(&head, w, hs * k).min(wide); cv.fit(mid - hw / 2, y + z(14.6), hw + z(2.0), &head, weight, hs * k, c); y += z(20.0); if !rows.is_empty() { y += z(8.0); }
     for (l, s, m) in rows { if m { let w = (l.chars().count() as f32 * 0.6 * s * k) as i32; mono(cv, mid - w / 2, y + z(14.2), w + z(8.0), &l, s * k, t.muted); } else { let w = cv.width(&l, REGULAR, s * k); cv.text(mid - w / 2, y + z(14.2), &l, REGULAR, s * k, if s > 12.0 { t.muted } else { t.dim }); } y += z(20.0); }
     y += z(12.0); let look = tv_ui::Look::new(t.clone(), k); let away = matches!(f, Fault::Reach(..)) && !side; let mut l = vec![]; if away { l.push(("Open in browser", "arrow-square-out", crate::app::On::Away)); } let swap = other.as_ref().map(|b| format!("Use {}", b.0)); if let Some(s) = &swap { l.push((s, "", crate::app::On::Swap)); }
+    if let Some(g) = coming {
+        // How far it is, in place of the buttons.
+        let line = g.words(); let n = cv.width(&line, REGULAR, 13.0 * k); let s = look.button_width(cv, "Stop", ""); let w = z(200.0).min(wide - s - z(12.0)); let x = mid - (w + z(12.0) + s) / 2;
+        cv.round(Rect::new(x, y + z(6.0), w, z(4.0)), 2.0 * k, t.line, 1.0, 4.0); let done = (w as f32 * g.part()) as i32; if done > 0 { cv.round(Rect::new(x, y + z(6.0), done.max(z(4.0)), z(4.0)), 2.0 * k, t.accent, 1.0, 4.0); }
+        cv.fit(x, y + z(27.0), w.min(n + z(2.0)), &line, REGULAR, 12.0 * k, t.muted); let b = Rect::new(x + w + z(12.0), y, s, z(32.0)); let hit = Hit::Web(id.to_owned(), crate::app::On::Halt); look.button(cv, b, "Stop", "", tv_ui::look::Tone::Plain, tv_ui::State { hot: (a.hover == hit) as u8 as f32, ..Default::default() }); if !a.hits.iter().any(|h| h.1 == hit) { a.hits.push((b, hit)); }
+        cv.clip = was; return;
+    }
+    let main = if *f == Fault::Absent { crate::app::On::Get } else { crate::app::On::Retry }; if get { l.push((if *f == Fault::Absent { "Download" } else { "Download Chromium" }, "download-simple", crate::app::On::Get)); }
     l.push((again, "", crate::app::On::Retry));
     let ws: Vec<i32> = l.iter().map(|b| look.button_width(cv, b.0, b.1)).collect(); let mut x = mid - (ws.iter().sum::<i32>() + z(8.0) * (l.len() as i32 - 1)) / 2;
-    for ((s, i, on), w) in l.into_iter().zip(ws) { let b = Rect::new(x, y, w, z(32.0)); let hit = Hit::Web(id.to_owned(), on); let tone = if on == crate::app::On::Retry && !side && *f != Fault::Crash { tv_ui::look::Tone::Primary } else { tv_ui::look::Tone::Plain }; look.button(cv, b, s, i, tone, tv_ui::State { hot: (a.hover == hit) as u8 as f32, ..Default::default() }); if !a.hits.iter().any(|h| h.1 == hit) { a.hits.push((b, hit)); } x += w + z(8.0); }
+    for ((s, i, on), w) in l.into_iter().zip(ws) { let b = Rect::new(x, y, w, z(32.0)); let hit = Hit::Web(id.to_owned(), on); let tone = if on == main && !side && *f != Fault::Crash { tv_ui::look::Tone::Primary } else { tv_ui::look::Tone::Plain }; look.button(cv, b, s, i, tone, tv_ui::State { hot: (a.hover == hit) as u8 as f32, ..Default::default() }); if !a.hits.iter().any(|h| h.1 == hit) { a.hits.push((b, hit)); } x += w + z(8.0); }
     cv.clip = was;
 }
 pub fn cut_to(t: &str, n: usize) -> String { if t.chars().count() > n { t.chars().take(n.saturating_sub(1)).chain(['\u{2026}']).collect() } else { t.into() } }
@@ -365,7 +375,7 @@ fn chrome(a: &mut App, cv: &mut Canvas) {
             else if let Some(l) = tab.raw.get("chat").map(|c| a.agents.pick(c).harness).and_then(|h| Some((a.agents.ink(&h, c), logos.get(a.agents.bin(&h), z(13.0))?))) {
                 let live = a.chats.get(&tab.id).and_then(|c| c.live.as_ref()); let v = &tab.raw["chat"]; let yes = |k: &str| v[k] == true; let (ty, y) = (tx, r.y + z(9.0)); if a.agent_runs(&tab.id) { cv.logo(tx, y, z(13.0), l.1, l.0); } else { cv.logo(tx, y, z(13.0), &l.1.grey(), t.dim); } tx += z(20.0);
                 // How its last answer went, at the logo's corner, until it was seen.
-                let ask = live.is_some_and(|l| l.ask.is_some()); let b = if ask { Some(("question", t.accent)) } else if crate::shelf::quota(v).is_some() { Some(("warning-circle", crate::flow::warning(&t))) } else if yes("lastFailed") || yes("unseenError") { Some(("warning-circle", t.error)) } else if yes("unseenCompletion") { Some(("check-circle", crate::flow::success(&t))) } else { None };
+                let ask = live.is_some_and(|l| l.ask.is_some()); let b = if ask { Some(("question", t.accent)) } else if crate::shelf::quota(v).is_some() { Some(("warning-circle", crate::flow::warning(&t))) } else if yes("lastFailed") || yes("unseenError") { Some(("warning-circle", t.error)) } else if yes("unread") { Some(("bell", t.accent)) } else if yes("unseenCompletion") { Some(("check-circle", crate::flow::success(&t))) } else { None };
                 if let Some((i, c)) = b { let q = Rect::new(ty + z(7.5), y + z(7.5), z(11.0), z(11.0)); cv.round(q, 5.5 * k, if on || hot { if on { t.active } else { t.hover } } else { hb }, 1.0, 2.0); cv.icon(q.x as f32 + 5.5 * k, q.y as f32 + 5.5 * k, crate::icons::icon(i), 10.0 * k, c, false); } }
             else if icon != 0 { cv.icon(tx as f32 + 7.0 * k, r.y as f32 + 15.0 * k, icon, 14.0 * k, c, false); tx += z(20.0); }
             else if let Some(l) = agent(&tab.id).and_then(|p| logos.get(p, z(13.0))) { let ink = a.agent_in(&tab.id).map_or(c, |h| a.agents.ink(h, c)); cv.logo(tx, r.y + z(9.0), z(13.0), l, ink); tx += z(20.0); }
@@ -379,6 +389,7 @@ fn chrome(a: &mut App, cv: &mut Canvas) {
             {
                 let (c0, cr) = ((r.x + r.w - z(16.0), r.y + z(15.0)), z(20.0));
                 let b = Rect::new(c0.0 - cr / 2, c0.1 - cr / 2, cr, cr);
+                if !shut && a.alerts.contains(&tab.id) { cv.round(Rect::new(c0.0 - z(3.0), c0.1 - z(3.0), z(7.0), z(7.0)), 3.5 * k, crate::flow::warning(&t), 1.0, 2.0); }
                 if shut {
                     let hit = Hit::TabClose(tab.id.clone()); if !on { cv.pops.push(b.cut(&tabs)); }
                     let hot = is(&hit);
@@ -542,7 +553,7 @@ fn overlay(a: &mut App, cv: &mut Canvas, frosted: bool) {
         for g in &tip.agents { if let Some(l) = a.logos.get(&g.0, z(14.0)) { cv.logo(r.x + px, y + z(3.0), z(14.0), l, g.1); } else { cv.icon((r.x + px) as f32 + 7.0 * k, y as f32 + 10.0 * k, crate::icons::icon("robot"), 14.0 * k, g.1, false); } cv.text(r.x + px + z(22.0), y + z(14.6), &g.2, REGULAR, 12.0 * k, t.muted); let e = cv.width(&g.3, REGULAR, 12.0 * k); cv.text(r.x + r.w - px - e, y + z(14.6), &g.3, REGULAR, 12.0 * k, t.dim); y += z(21.0); }
         for p in &tip.programs { if let Some(l) = a.logos.get(p, z(14.0)) { cv.logo(r.x + px, y + z(3.0), z(14.0), l, t.muted); } else { cv.icon((r.x + px) as f32 + 7.0 * k, y as f32 + 10.0 * k, TERMINAL, 14.0 * k, t.dim, false); } cv.text(r.x + px + z(22.0), y + z(14.6), p, REGULAR, 12.0 * k, t.muted); y += z(21.0); }
     }
-    a.lift_paint(cv); a.attach_paint(cv); a.note_paint(cv); a.refer_paint(cv); if a.toasts.any() { crate::toasts::paint(a, cv); }
+    a.paint_numbers(cv); a.lift_paint(cv); a.attach_paint(cv); a.note_paint(cv); a.refer_paint(cv); if a.toasts.any() { crate::toasts::paint(a, cv); }
 }
 
 /// Something personal, made unreadable: soft bars instead of the words.

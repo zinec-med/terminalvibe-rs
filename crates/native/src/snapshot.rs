@@ -16,7 +16,7 @@ pub struct Note { pub id: String, pub text: String, pub kind: Kind, pub until: I
 #[derive(Clone, Copy, PartialEq)] pub enum Kind { Busy, Done, Bad }
 
 /// Every line a screen kept. What was only broken to fit is one line again.
-fn lines<T>(t: &Term<T>) -> (usize, String) {
+pub fn lines<T>(t: &Term<T>) -> (usize, String) {
     let g = t.grid(); let (a, b, w) = (t.topmost_line().0, t.bottommost_line().0, g.columns()); let mut out: Vec<String> = vec![]; let mut on = false;
     for l in a..=b {
         let r = &g[Line(l)]; let mut s = String::new(); for c in 0..w { let x = &r[Column(c)]; if !x.flags.intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER) { s.push(if x.c == '\0' { ' ' } else { x.c }); if let Some(z) = x.zerowidth() { s.extend(z); } } }
@@ -49,15 +49,16 @@ impl App {
     fn takes_context(&self, id: &str) -> bool { self.tab(id).is_some_and(|t| !t.web() && !t.is("locked")) && !self.talks(id) && !self.ended.contains(id) && term::get(id).is_some() && self.agent_in(id) == Some("claude") }
     /// What would take what is dragged says so.
     pub fn attach_light(&mut self) {
-        let to = match &self.drag { Some(crate::app::Drag::Side(s, true)) if !s.folder => self.claude_here().map(|id| (id, "Drop workspace to attach")), _ if self.files_over => self.claude_here().map(|id| (id, "Drop files to attach")), _ => None };
+        let to = match &self.drag { Some(crate::app::Drag::Side(s, true)) if !s.folder => self.claude_here().map(|id| (id, "Drop workspace to attach")), _ if self.files_over => match self.aside() { Some(true) => Some(("#threads".into(), "Folder: new chat")), Some(false) => Some(("#side".into(), "Folder: new workspace")), None => self.claude_here().map(|id| (id, "Drop files to attach")) }, _ => None };
         if to != self.attach_on { self.attach_on = to; self.all = true; }
     }
     pub fn attach_paint(&self, cv: &mut Canvas) {
-        let Some((id, s)) = &self.attach_on else { return }; let Some(p) = self.panes.iter().find(|p| p.tab.as_ref() == Some(id)) else { return }; let (t, k) = (&self.theme, self.scale); let z = |v: f32| (v * k).round() as i32;
-        cv.round(p.area, 26.0 * k, t.bg, 0.18, 4.0); cv.dashed(p.area, 26.0 * k, k, t.accent);
-        let w = cv.width(s, MEDIUM, 13.0 * k); let (bw, h) = ((w + z(54.0)).min(p.area.w - z(24.0)), z(38.0)); let r = Rect::new(p.area.x + (p.area.w - bw) / 2, p.area.y + (p.area.h - h) / 2, bw, h); let rad = h as f32 / 2.0;
+        let Some((id, s)) = &self.attach_on else { return }; let side = id.starts_with('#');
+        let area = if side { let top = self.z(crate::app::TITLE); let r = if id == "#threads" { self.shelf_rect() } else { Rect::new(self.side_x(), top, self.z(self.side_w), self.size.1 - top) }; r.inset(self.z(6.0)) } else { let Some(p) = self.panes.iter().find(|p| p.tab.as_ref() == Some(id)) else { return }; p.area }; let (t, k) = (&self.theme, self.scale); let z = |v: f32| (v * k).round() as i32;
+        let rad = if side { 14.0 } else { 26.0 } * k; cv.round(area, rad, t.bg, 0.18, 4.0); cv.dashed(area, rad, k, t.accent);
+        let w = cv.width(s, MEDIUM, 13.0 * k); let (bw, h) = ((w + z(54.0)).min(area.w - z(12.0)), z(38.0)); let r = Rect::new(area.x + (area.w - bw) / 2, area.y + (area.h - h) / 2, bw, h); let rad = h as f32 / 2.0;
         cv.shadow(r, rad, 16.0 * k, z(4.0), 0.2); cv.round(r, rad, mix(t.border, t.accent, 0.28), 1.0, 2.0); let i = k.round().max(1.0) as i32; cv.round(r.inset(i), rad - i as f32, t.bg, 1.0, 2.0);
-        cv.icon((r.x + z(15.0)) as f32 + 8.0 * k, r.y as f32 + 19.0 * k, icon("paperclip"), 16.0 * k, t.accent, false); cv.fit(r.x + z(39.0), r.y + z(23.6), r.w - z(54.0), s, MEDIUM, 13.0 * k, t.fg);
+        cv.icon((r.x + z(15.0)) as f32 + 8.0 * k, r.y as f32 + 19.0 * k, icon(if side { "folder-plus" } else { "paperclip" }), 16.0 * k, t.accent, false); cv.fit(r.x + z(39.0), r.y + z(23.6), r.w - z(54.0), s, MEDIUM, 13.0 * k, t.fg);
     }
     /// What is carried out of a chat goes with the mouse.
     pub fn lift_paint(&self, cv: &mut Canvas) {

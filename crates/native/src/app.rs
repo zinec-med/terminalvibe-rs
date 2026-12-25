@@ -38,7 +38,7 @@ pub enum Hit {
 }
 /// The parts of a browser tab's toolbar.
 #[derive(Clone, Copy, PartialEq, Debug)] pub enum Past { Body, Close, Row(usize), Del(usize), Clear }
-#[derive(Clone, Copy, PartialEq, Debug)] pub enum On { Back, Forward, Reload, Url, Zoom, Ask, Pick, Out, Float, More, /** What is there instead of a page: once more, or in the system's browser. */ Retry, Away, /** With another browser as the engine. */ Swap }
+#[derive(Clone, Copy, PartialEq, Debug)] pub enum On { Back, Forward, Reload, Url, Zoom, Ask, Pick, Out, Float, More, /** What is there instead of a page: once more, or in the system's browser. */ Retry, Away, /** With another browser as the engine; with one that is downloaded first, or not after all. */ Swap, Get, Halt }
 /// `sub`: it stands in the place of a chat, which has a pane of its own.
 pub struct Pane { pub sub: bool, pub float: bool, pub group: String, pub tab: Option<String>, pub rect: Rect, pub area: Rect, pub tv: Option<Arc<Tv>>, pub rows: Vec<bool>, pub last: Vec<bool> }
 pub struct Sash { pub rect: Rect, pub id: String, pub i: usize, pub row: bool, pub len: f64 }
@@ -52,10 +52,10 @@ pub struct Find { pub tab: String, pub field: Field, pub found: bool }
 #[derive(Clone, PartialEq, Debug, Default)]
 pub enum Act {
     /// The menu of the agents a chat can have, in a group.
-    Agents(String), #[default] Nothing, Go(String), AskWs, MakeWs, Pin(bool, String), Into(String, Option<String>), FolderFor(String), Lock(String), Profile(String), Path(File), Unback(File), Choose(File), Away(String, String), Join(String, Option<String>), Part(String), Float(String), DockTab(String), LaneName(String, String), Lane(String, String, Lane),
+    Agents(String), /** A tab, and what its menu does with it. */ More(String, &'static str), /** Changes that were taken back come again. */ Work(String), #[default] Nothing, Go(String), AskWs, MakeWs, Pin(bool, String), Into(String, Option<String>), FolderFor(String), Lock(String), Profile(String), Path(File), Unback(File), Choose(File), Away(String, String), Join(String, Option<String>), Part(String), Float(String), DockTab(String), LaneName(String, String), Lane(String, String, Lane),
     NewTab(String), NewIn(String), NewWs(Option<String>), Rename(String), RenameWs(String), RenameFolder(String), AddFolder, CloseTab(String), /** A locked tab was let go: what runs in it is still asked about. */ Unlocked(String), CloseMany(Vec<String>), CloseWs(String), DropFolder(String),
     SplitRight(String), SplitDown(String), Full(String), Copy(String), Paste(String), All(String), Clear(String), Find(String), Quit,
-    NewWeb(String, String), Web(String, &'static str), Allowed, Word(String, String), PagePick(String, i64), CopyImage(String, String), CopyText(String), Outside(String), Inspect(String, i32, i32), Dock(String, &'static str), Untool(String), History(String), Forget, Complete, Sheet(String), SnippetName, Snippet(String), Chat(String, String), NewChat(String), Shelf(String, String), NewProject(String), Beside(String, String),
+    NewWeb(String, String), Web(String, &'static str), Allowed, Word(String, String), PagePick(String, i64), CopyImage(String, String), CopyText(String), Outside(String), Inspect(String, i32, i32), Dock(String, &'static str), Untool(String), History(String), Forget, Complete, Sheet(String), SnippetName, /** A colour of the app, and all of them as a theme. */ Tint(&'static str), SaveTheme, DropTheme(String), /** An answer to a page. */ PageSaid, /** What a key does, by its name. */ Key(&'static str), Snippet(String), Chat(String, String), NewChat(String), Shelf(String, String), NewProject(String), Beside(String, String),
 }
 /// Said when the last one would be closed.
 pub const KEEPS: &str = "A workspace keeps at least one terminal or chat";
@@ -64,27 +64,34 @@ pub enum Drag { /// One of the window's own buttons is held down.
     Rail((i32, i32), i32), Field, Window((i32, i32)), Beside(String, u8, i32), Shelf(i32), Thread(String, bool), Chat(String, u8), Grip(String, u8, (i32, i32), [f64; 4]), Lane(String, String, bool), Sash(usize), Edge, Select(String), Thumb(String, i32), Tab(String, bool), Side(crate::side::Spot, bool), Ask(u32), Mouse(String, u8), Page(String, u8), Tools(String) }
 
 pub struct App {
+    /** The download of a browser, while there is one. */ pub engine_get: Option<crate::getweb::Get>,
     pub scanned: Option<Instant>,
     pub beside: HashMap<String, crate::panel::Beside>, pub extras: HashMap<String, Tab>, pub cuts: HashMap<String, crate::panel::Cut>, pub inner: Option<(String, String)>, pub panel_w: f32, pub unpacked: std::collections::HashSet<String>,
-    pub chats: HashMap<String, crate::chat::Chat>, pub agents: crate::models::Agents, pub chat_mode: String, pub limits: crate::usage::Limits, pub shelf: crate::shelf::Shelf, pub updates: crate::updates::Updates, pub pulls: HashMap<String, crate::foot::Known>, pub switching: Option<String>, pub sweep: Option<(Rect, Vec<u32>)>, pub spins: Vec<(Rect, crate::theme::Rgb, crate::theme::Rgb)>, spin_at: Instant, pub lists: HashMap<String, crate::hints::Known>, pub closed: Vec<Value>,
+    pub chats: HashMap<String, crate::chat::Chat>, pub agents: crate::models::Agents, pub chat_mode: String, pub limits: crate::usage::Limits, pub shelf: crate::shelf::Shelf, pub updates: crate::updates::Updates, pub checks: HashMap<String, crate::checks::Pr>, pub checks_at: Option<Instant>, pub pulls: HashMap<String, crate::foot::Known>, pub switching: Option<String>, pub sweep: Option<(Rect, Vec<u32>)>, pub spins: Vec<(Rect, crate::theme::Rgb, crate::theme::Rgb)>, spin_at: Instant, pub lists: HashMap<String, crate::hints::Known>, pub closed: Vec<Value>,
     pub fonts: Fonts, pub theme: Theme, pub model: Model, pub set: Value, pub scale: f32, pub size: (i32, i32), pub ty: Type, pub look: Look,
     /// When the last terminal of a workspace started anew because its shell had ended, and how often in a row.
-    reborn: Option<(Instant, u32)>,
+    reborn: Option<(Instant, u32)>, /// Until when every pane shows its number; and the tabs closed last.
+    pub numbers: Option<Instant>, pub gone: Vec<crate::panes::Gone>, /// Terminals that called and weren't looked at yet; what is known of those that are watched; what was looked for in copy mode.
+    pub alerts: Vec<String>, pub watched: HashMap<String, crate::alerts::Watch>, pub watch_at: Option<Instant>, pub sought: String,
     /** The last thing used was a key: what has the keyboard shows it. */ pub keyed: bool,
     pub panes: Vec<Pane>, pub sashes: Vec<Sash>, pub hits: Vec<(Rect, Hit)>, pub hover: Hit, pub menu: Option<Menu>, /** What was clicked to open it: another click there only closes it. */ menu_by: Hit, pub dialog: Option<Dialog>, pub find: Option<Find>, pub past: Option<Drawer>, pub sheet: Option<Box<dyn crate::sheet::Sheet>>, pub toasts: crate::toasts::Toasts, pub backs: Vec<std::rc::Rc<crate::back::Back>>, pub zooms: HashMap<String, (i32, Type)>, pub picked: Vec<String>, chosen: std::collections::BTreeSet<String>, pub pics: crate::pics::Pics, pub front: Vec<String>, pub recent: Vec<String>, pub unnoted: std::collections::HashSet<String>, pub drop_half: Option<(String, Half)>, pub lane_at: Option<(String, bool, Rect)>, pub said: Said, pub side_top: i32, pub side_tall: i32, pub side_spot: Option<crate::side::Spot>,
     /// The page that has the whole screen (a video, say).
     pub filled: Option<String>,
+    /// What pages say and ask.
+    pub says: crate::says::Says,
+    /// The colour of the app that is being chosen.
+    tried: Option<(&'static str, String)>,
     pub focused: bool, pub maximized: bool, pub hidden: bool, pub side: bool, pub peek: bool, pub working: HashMap<String, Instant>, pub cli: HashMap<String, crate::cli::Cli>, pub dictate: crate::dictate::Dictate, pub blocks: crate::blocks::Blocks,
     /// The chat whose composer would take what is dragged. Files from outside are held over the window.
     /// What the text under the mouse points to; the cell that was looked at; the agent that ran last in a terminal; what was just dropped on one.
-    pub refer: Option<crate::refs::Over>, pub refer_at: Option<(i32, i32)>, pub last_agent: HashMap<String, &'static str>, /** Terminals with an agent: when they last had output, and what it asks. */ pub askers: HashMap<String, (i64, Option<String>)>, pub phoned: HashMap<String, Instant>, pub dropped_note: Option<crate::snapshot::Note>, /** The terminal that would take what is dragged, and what it says. */ pub attach_on: Option<(String, &'static str)>,
-    pub drop_on: Option<String>, pub files_over: bool, pub text_over: bool, /** What is dragged out of a chat, a link or marked text, and whether it moved yet. */ pub lift: Option<(String, bool)>, pub side_w: f32, pub blink_on: bool, pub caret_at: Instant, pub typed: Instant,
+    pub refer: Option<crate::refs::Over>, pub refer_at: Option<(i32, i32)>, pub last_agent: HashMap<String, &'static str>, /** Terminals with an agent: when they last had output, and what it asks. */ pub room: crate::room::Room, pub askers: HashMap<String, (i64, Option<String>)>, pub phoned: HashMap<String, Instant>, pub dropped_note: Option<crate::snapshot::Note>, /** The terminal that would take what is dragged, and what it says. */ pub attach_on: Option<(String, &'static str)>,
+    pub drop_on: Option<String>, pub voice: Option<crate::speak::Voice>, pub files_over: bool, pub text_over: bool, /** What is dragged out of a chat, a link or marked text, and whether it moved yet. */ pub lift: Option<(String, bool)>, pub side_w: f32, pub blink_on: bool, pub caret_at: Instant, pub typed: Instant,
     /// What is to be painted: `all` of it; the same but only for the mouse (`near`); what is over the window (`top`). `soft`: the change is a hover, and fades.
     pub writes: Vec<Rect>, pub motion: crate::motion::Motion, pub near: bool, pub top: bool, pub soft: bool, pub repaint: bool, /// Until when terminals keep their width: a side or an edge is being pulled.
     pub hold: Option<Instant>, /// What scrolls, as it was painted; how many of these are in the window itself; where the mouse was when it last scrolled.
     pub reels: Vec<crate::roll::Reel>, pub areas: Vec<crate::paint::Area>, pub low: usize, pub scroll_at: (i32, i32), /// The field that is typed in, and the mouse that marks in it.
     pub spot: Option<crate::field::Spot>, /** What came with the mouse in the last picture, and in this one. */ pub pops: Vec<Rect>, pub popped: Vec<Rect>, pub beam: Option<(Rect, Vec<u32>, crate::theme::Rgb)>, pub beams: bool, pub hand: Option<crate::field::Hand>, /// A side or an edge was pulled since the last frame.
-    pub tugs: bool, pub grown: bool, pub again_at: u8, pub all: bool, pub again: bool, pub window: Option<Arc<Window>>, pub quit: bool, pub drop_at: Option<(String, usize)>, pub slid: HashMap<String, (i32, String, i32, i32)>, pub logos: crate::logos::Logos, /** The folder a tab is named after. */ #[cfg(windows)] pub homes: HashMap<String, String>, pub running: HashMap<String, String>, pub programs_at: Option<Instant>,
+    pub tugs: bool, pub grown: bool, pub again_at: u8, pub all: bool, pub again: bool, pub window: Option<Arc<Window>>, pub quit: bool, /** This time terminals don't go on. */ pub end_all: bool, pub drop_at: Option<(String, usize)>, pub slid: HashMap<String, (i32, String, i32, i32)>, pub logos: crate::logos::Logos, /** The folder a tab is named after. */ #[cfg(windows)] pub homes: HashMap<String, String>, pub running: HashMap<String, String>, pub programs_at: Option<Instant>,
     pub tip: Option<(Rect, bool, Tip)>, /** What the mouse is over within a chat: its place and its hint. */ hint: Option<(Rect, String)>, tip_at: Option<Instant>, tip_warm: Instant, drops: Vec<std::path::PathBuf>, drop_by: Option<Instant>, pub wayland: bool, /** Where pages with a window of their own were painted last, and what lies over them. */ pub covers: Vec<crate::paint::Under>, keys_at: Instant, keys_gone: bool, clicked_page: bool, pub web: Web, pub over: HashMap<String, crate::pointer::Over>, pub asks: HashMap<String, crate::ask_page::Bar>, pub ask_at: Option<String>, pub secrets: Vec<Value>, pub under: Option<Box<dyn crate::sheet::Sheet>>, pub ended: std::collections::HashSet<String>, pub bar: Option<String>, pub web_at: String, pub docks: HashMap<String, (&'static str, f32)>, dock: &'static str, tick_at: Instant,
     mouse: (i32, i32), pub mods: ModifiersState, pub drag: Option<Drag>, clicks: (Instant, (i32, i32), u8), wheel: f32, state_seen: Option<SystemTime>, pub save_at: Option<Instant>, pub tick: bool,
 }
@@ -97,9 +104,9 @@ impl App {
         let (theme, now) = (crate::theme::of(&Value::Null), Instant::now());
         let ty = Type { size: 14.0, w: 8, h: 19, base: 15, px: 1 };
         let look = Look { scrollback: 10000, cursor: CursorShape::Block, blink: true };
-        let mut a = App { keyed: false, reborn: None, beside: HashMap::new(), extras: HashMap::new(), cuts: HashMap::new(), inner: None, panel_w: crate::panel::width(), unpacked: Default::default(), chats: HashMap::new(), chat_mode: String::new(), limits: Default::default(), shelf: crate::shelf::Shelf::new(), updates: Default::default(), pulls: HashMap::new(), switching: None, sweep: None, spins: vec![], spin_at: now, lists: HashMap::new(), agents: Default::default(), closed: vec![], fonts: Fonts::new(), theme, model: Model::default(), set: Value::Null, scale: 1.0, size: (1200, 684), ty, look, panes: vec![], sashes: vec![], hits: vec![], hover: Hit::None, menu: None, menu_by: Hit::None, dialog: None, find: None, past: None, sheet: None, toasts: Default::default(), backs: vec![], zooms: HashMap::new(), picked: vec![], chosen: Default::default(), pics: Default::default(), front: vec![], recent: vec![], unnoted: Default::default(), drop_half: None, lane_at: None, said: Said::default(), side_top: 0, side_tall: 0, side_spot: None,
-            focused: true, maximized: false, hidden: false, side: true, peek: false, #[cfg(windows)] homes: HashMap::new(), working: HashMap::new(), cli: HashMap::new(), dictate: Default::default(), blocks: Default::default(), refer: None, refer_at: None, last_agent: HashMap::new(), askers: HashMap::new(), phoned: HashMap::new(), lift: None, dropped_note: None, attach_on: None, drop_on: None, files_over: false, text_over: false, side_w: 200.0, blink_on: true, caret_at: now, typed: now, writes: vec![], motion: Default::default(), near: false, top: false, soft: false, repaint: false, hold: None, reels: vec![], areas: vec![], low: 0, scroll_at: (-1, -1), spot: None, beam: None, beams: false, pops: vec![], popped: vec![], hand: None, tugs: false, grown: false, again_at: 0, all: true, again: false, window: None, quit: false, drop_at: None, slid: HashMap::new(), logos: Default::default(), running: HashMap::new(), programs_at: None,
-            tip: None, tip_at: None, hint: None, tip_warm: now, drops: vec![], drop_by: None, wayland: false, covers: vec![], keys_at: now, keys_gone: false, clicked_page: false, filled: None, web: Web::default(), over: HashMap::new(), asks: HashMap::new(), ask_at: None, secrets: vec![], under: None, ended: Default::default(), bar: None, web_at: String::new(), docks: HashMap::new(), dock: web::dock(), tick_at: now,
+        let mut a = App { keyed: false, reborn: None, numbers: None, gone: vec![], alerts: vec![], watched: HashMap::new(), watch_at: None, sought: String::new(), beside: HashMap::new(), extras: HashMap::new(), cuts: HashMap::new(), inner: None, panel_w: crate::panel::width(), unpacked: Default::default(), chats: HashMap::new(), chat_mode: String::new(), limits: Default::default(), shelf: crate::shelf::Shelf::new(), updates: Default::default(), pulls: HashMap::new(), checks: HashMap::new(), checks_at: None, switching: None, sweep: None, spins: vec![], spin_at: now, lists: HashMap::new(), agents: Default::default(), closed: vec![], fonts: Fonts::new(), theme, model: Model::default(), set: Value::Null, scale: 1.0, size: (1200, 684), ty, look, panes: vec![], sashes: vec![], hits: vec![], hover: Hit::None, menu: None, menu_by: Hit::None, dialog: None, find: None, past: None, sheet: None, toasts: Default::default(), backs: vec![], zooms: HashMap::new(), picked: vec![], chosen: Default::default(), pics: Default::default(), front: vec![], recent: vec![], unnoted: Default::default(), drop_half: None, lane_at: None, said: Said::default(), side_top: 0, side_tall: 0, side_spot: None,
+            focused: true, maximized: false, hidden: false, side: true, peek: false, #[cfg(windows)] homes: HashMap::new(), working: HashMap::new(), cli: HashMap::new(), dictate: Default::default(), blocks: Default::default(), refer: None, refer_at: None, last_agent: HashMap::new(), askers: HashMap::new(), room: Default::default(), phoned: HashMap::new(), lift: None, dropped_note: None, attach_on: None, drop_on: None, voice: None, files_over: false, text_over: false, side_w: 200.0, blink_on: true, caret_at: now, typed: now, writes: vec![], motion: Default::default(), near: false, top: false, soft: false, repaint: false, hold: None, reels: vec![], areas: vec![], low: 0, scroll_at: (-1, -1), spot: None, beam: None, beams: false, pops: vec![], popped: vec![], hand: None, tugs: false, grown: false, again_at: 0, all: true, again: false, window: None, quit: false, end_all: false, drop_at: None, slid: HashMap::new(), logos: Default::default(), running: HashMap::new(), programs_at: None,
+            engine_get: None, tip: None, tip_at: None, hint: None, tip_warm: now, drops: vec![], drop_by: None, wayland: false, covers: vec![], keys_at: now, keys_gone: false, clicked_page: false, filled: None, tried: None, says: Default::default(), web: Web::default(), over: HashMap::new(), asks: HashMap::new(), ask_at: None, secrets: vec![], under: None, ended: Default::default(), bar: None, web_at: String::new(), docks: HashMap::new(), dock: web::dock(), tick_at: now,
             scanned: None, mouse: (-1, -1), mods: ModifiersState::empty(), drag: None, clicks: (now, (0, 0), 0), wheel: 0.0, state_seen: seen(), save_at: None, tick: false };
         a.open_state();
         a
@@ -115,27 +122,50 @@ impl App {
     }
     /// Put everything open away, and open another profile. None: the one that was open is gone, its state with it.
     pub fn other_profile(&mut self, id: Option<&str>) {
-        if let Some(id) = id { self.save_now(); if !config::profile_switch(id) { return self.say("This profile no longer exists"); } }
+        if let Some(id) = id { self.save_now(); if !config::profile_switch(id) { return self.say("This profile no longer exists"); } self.give_terms(); }
         (self.save_at, self.find, self.past, self.bar, self.drag, self.tip) = (None, None, None, None, None, None);
         for t in self.model.ws.iter().flat_map(|w| w.tabs().into_iter().map(|t| t.id.clone())).collect::<Vec<_>>() { self.end_tab(t); }
         self.running.clear(); self.slid.clear(); self.panes.clear(); self.sashes.clear(); self.beside.clear(); self.extras.clear(); self.unpacked.clear(); self.inner = None;
-        self.open_state(); self.layout(); self.all = true;
+        self.open_state(); self.take_terms(); self.layout(); self.all = true;
     }
     /// A tab's page, shell and screen end.
-    pub fn end_tab(&mut self, id: String) { self.end_beside(&id); self.unpacked.remove(&id); self.cli.remove(&id); if self.chats.contains_key(&id) { self.end_agent(&id); self.chats.remove(&id); } self.web.close(&id); self.docks.remove(&id); std::thread::spawn(move || { terms::close(&id); term::forget(&id); PROXY.get().map(|p| p.send_event(Ev::Freed)); }); }
+    pub fn end_tab(&mut self, id: String) { crate::alerts::forget(&id); self.end_beside(&id); self.unpacked.remove(&id); self.cli.remove(&id); if self.chats.contains_key(&id) { self.end_agent(&id); self.chats.remove(&id); } self.web.close(&id); self.docks.remove(&id); std::thread::spawn(move || { terms::close(&id); term::forget(&id); PROXY.get().map(|p| p.send_event(Ev::Freed)); }); }
+    /// The colours: the theme's, with the user's own, and the one that is being chosen.
+    fn retheme(&mut self, set: &Value) {
+        let side = if self.light(set) { "light" } else { "dark" }; let mut own = if set["themeColors"].is_object() { set["themeColors"].clone() } else { json!({}) };
+        if let Some((k, c)) = &self.tried { own[side][*k] = json!(c); }
+        self.theme = crate::theme::of(&json!({ "theme": set["theme"], "colorScheme": side, "themeColors": own })); term::set_colours(&self.theme);
+    }
+    /// While a colour of the app is chosen, the app has it already.
+    fn try_colour(&mut self) {
+        let now = self.dialog.as_ref().and_then(|d| if let Act::Tint(k) = d.act { Some((k, d.color.clone().unwrap_or_default())) } else { None }); if now == self.tried { return; }
+        self.tried = now; let set = self.set.clone(); self.retheme(&set); self.all = true;
+    }
+    /// The user's own colours in this light: "bg", "fg", "accent".
+    pub fn tint(&self, k: &str) -> Option<String> { self.set["themeColors"][if self.light(&self.set) { "light" } else { "dark" }][k].as_str().filter(|c| crate::theme::hex(c).is_some()).map(str::to_owned) }
+    pub fn set_tint(&mut self, k: &str, c: &str) {
+        let side = if self.light(&self.set) { "light" } else { "dark" }; let mut v = self.set["themeColors"].clone(); if !v.is_object() { v = json!({}); } if !v[side].is_object() { v[side] = json!({}); }
+        let o = v[side].as_object_mut().unwrap(); if k.is_empty() { o.clear(); } else if c.is_empty() { o.remove(k); } else { o.insert(k.into(), json!(c)); } self.choose("themeColors", v);
+    }
+    /// The colours as they are now, as a theme with a name.
+    fn save_theme(&mut self, name: &str) {
+        let base = name.replace(['/', '\\', '\0', ':', '*', '?', '"', '<', '>', '|'], "-"); let d = tv_core::util::config_dir().join("themes"); let own = crate::theme::Theme::list();
+        let name = (1..).map(|n| if n == 1 { base.clone() } else { format!("{base} ({n})") }).find(|n| own[n].is_null() && !d.join(format!("{n}.json")).exists()).unwrap();
+        let _ = std::fs::create_dir_all(&d); if !tv_core::config::write_text(&d.join(format!("{name}.json")), &serde_json::to_string_pretty(&self.theme.to_json(&name)).unwrap()) { return self.say("Could not save the theme"); }
+        self.set_tint("", ""); self.choose("theme", json!(name)); self.toast(crate::toasts::Toast::new(crate::toasts::Kind::Good, format!("“{name}” saved")).more("It is under Themes, and a file in the themes folder that you can give to others"));
+    }
     /// The settings the complete app saved.
     fn settings(&mut self, set: Value) {
         { let s = &set["streamerSettings"]; let old = !s.is_object() && set["threadSettings"]["usernames"] == "blur"; if crate::veil::set(s["enabled"] == true || old, if old { set["hideEmails"] != false } else { s["emails"] != false }, s["usernames"] != false) { let l: Vec<String> = self.chats.keys().cloned().collect(); for id in l { self.redraw_chat(&id); } self.all = true; } }
         crate::web::GPU.store(set["gpu"].as_bool().unwrap_or(crate::web::CARD), std::sync::atomic::Ordering::SeqCst);
-        self.theme = crate::theme::of(&json!({ "theme": set["theme"], "colorScheme": if self.light(&set) { "light" } else { "dark" } }));
-        term::set_colours(&self.theme);
+        self.retheme(&set);
         self.look = Look {
             scrollback: num(&set["scrollback"], 10000.0).clamp(0.0, 100000.0) as usize, blink: set["cursorBlink"] != false,
             cursor: match set["cursorStyle"].as_str() { Some("bar") => CursorShape::Beam, Some("underline") => CursorShape::Underline, _ => CursorShape::Block },
         };
         terms::set_scrollback(self.look.scrollback);
         self.fonts.own_fonts(&set["customFonts"]); self.fonts.set_terminal_font(set["fontFamily"].as_str().unwrap_or(""));
-        if let Some(s) = set["defaultShell"].as_str() { terms::set_default_shell(s); }
+        if let Some(s) = set["defaultShell"].as_str() { terms::set_default_shell(s); } tv_core::opens::set(set["programPages"] == true);
         terms::set_notify(set["notifyOnCommandFinish"] != false);
         if set["sidebarMode"] != self.set["sidebarMode"] { self.peek = false; if set["sidebarMode"] == "hidden" { self.side = false; } }
         if set["fontSize"] != self.set["fontSize"] { self.zooms.clear(); }
@@ -287,7 +317,7 @@ impl App {
             Hit::Full(_) => key(if self.model.now().is_some_and(|w| w.max.is_some()) { "Restore" } else { "Maximize" }, "maximizeTab"), Hit::More(_) => "More actions".into(), Hit::Flip(_) => "Switch between chat and terminal".into(),
             Hit::Tab(t) => crate::veil::tab(self.tab(t)?), Hit::Sound(t) => if self.sounds(t)? { "Unmute tab" } else { "Mute tab" }.into(), Hit::Term(_) if crate::veil::emails() && self.address().is_some() => if self.address()? { "Click to hide" } else { "Click to show" }.into(), Hit::LockShut(_) | Hit::Toast(_, 1) => "Dismiss".into(), Hit::Slide(_, d) => if *d < 0 { "Scroll tabs left" } else { "Scroll tabs right" }.into(), Hit::Dock(_) => "Dock".into(),
             Hit::Lane(b, l) => { let g = self.model.now()?.groups().into_iter().find(|g| g.id == *b)?; let (v, n) = (g.lane(l)?, g.tabs.iter().filter(|t| t.lane() == Some(l)).count()); format!("{} \u{b7} {n} tab{} \u{b7} click to {}", v["name"].as_str().filter(|n| !n.is_empty()).unwrap_or("Group"), if n == 1 { "" } else { "s" }, if v["collapsed"] == true { "expand" } else { "collapse" }) } Hit::TabClose(_) => key("Close", "closeTerminal"),
-            Hit::Web(t, on) => match on { On::Back => "Back".into(), On::Forward => "Forward".into(), On::Reload => if self.web.page(t)?.loading { "Stop" } else { "Reload" }.into(), On::Ask => key("Ask the browser", "askBrowser"), On::Pick => "Pick an element".into(), On::Out => if self.extras.contains_key(t) { "Open as tab" } else { "Open in new tab" }.into(), On::Float => "Float".into(), On::More => "More".into(), On::Zoom => "Reset zoom".into(), On::Url | On::Retry | On::Away | On::Swap => return None },
+            Hit::Web(t, on) => match on { On::Back => "Back".into(), On::Forward => "Forward".into(), On::Reload => if self.web.page(t)?.loading { "Stop" } else { "Reload" }.into(), On::Ask => key("Ask the browser", "askBrowser"), On::Pick => "Pick an element".into(), On::Out => if self.extras.contains_key(t) { "Open as tab" } else { "Open in new tab" }.into(), On::Float => "Float".into(), On::More => "More".into(), On::Zoom => "Reset zoom".into(), On::Url | On::Retry | On::Away | On::Swap | On::Get | On::Halt => return None },
             Hit::Item(n) => { beside = true; self.menu.as_ref()?.item(*n).map(|i| i.tip.clone()).filter(|t| !t.is_empty())? }
             Hit::Past(Past::Close) => "Close".into(), Hit::Past(Past::Del(_)) => "Remove from history".into(),
             Hit::Past(Past::Row(i)) => self.past.as_ref()?.all.get(*i)?["url"].as_str()?.into(),
@@ -373,7 +403,7 @@ impl App {
                 else if self.web.pages.remove(&id).is_some() && self.model.of_tab(&id).is_some() { self.drop_tab(&id); self.changed(); }
                 return;
             }
-            "picture" => { self.web.picture(&id, v); if live { self.blocks_web("picture"); } return; } "tab" | "menu" | "state" | "went" | "url" | "title" | "icon" | "asks" if live => return, "gone" | "failed" | "paint" if live => return self.blocks_web(v["is"].as_str().unwrap_or("")),
+            "picture" => { self.web.picture(&id, v); if live { self.blocks_web("picture"); } return; } "tab" | "menu" | "state" | "went" | "url" | "title" | "icon" | "asks" if live => return, "dialog" if live => return self.page_says(&id, v), "gone" | "failed" | "paint" if live => return self.blocks_web(v["is"].as_str().unwrap_or("")),
             "image" => { if let Some((w, h, px)) = self.web.copied(v) { clip_pic(crate::pics::Pic { w: w as i32, h: h as i32, px }); } return; }
             "file" => return crate::files::choose(crate::ask::File::Page(id, crate::ask::Wish { many: v["many"] == true, folder: v["folder"] == true, kinds: v["kinds"].as_array().into_iter().flatten().filter_map(|k| k.as_str().map(str::to_owned)).collect() })),
             "pick" => return self.page_pick(&id, v),
@@ -382,7 +412,7 @@ impl App {
             "saved" => return self.say(&format!("Saved {}", word("path"))), "unsaved" => return self.say(&format!("{} could not be downloaded", word("name"))),
             _ => {}
         }
-        if v["is"] == "asks" { return self.page_asks(&id, v); }
+        if v["is"] == "asks" { return self.page_asks(&id, v); } if v["is"] == "dialog" { return self.page_says(&id, v); } if v["is"] == "dialog-gone" { return self.page_over(&id); }
         let Some(p) = self.web.pages.get_mut(&id) else { return };
         match v["is"].as_str().unwrap_or("") {
             "paint" => { for r in v["parts"].as_array().into_iter().flatten() { let n = |i: usize| r[i].as_i64().unwrap_or(0) as i32; p.news.push(Rect::new(n(0), n(1), n(2), n(3))); } if p.news.len() > 24 { let (w, h) = p.pic.as_ref().map_or((0, 0), |c| (c.w, c.h)); p.news = vec![Rect::new(0, 0, w, h)]; } }
@@ -523,6 +553,7 @@ impl App {
             On::Back => self.web.say(tab, "back", json!({})), On::Forward => self.web.say(tab, "forward", json!({})),
             On::Reload => if p.failed.is_some() { let u = p.url.clone(); self.navigate(tab, &u); } else if p.loading { self.web.say(tab, "stop", json!({})); } else { self.web.say(tab, "reload", json!({})); },
             On::Retry => { let u = p.url.clone(); self.navigate(tab, &u); } On::Away => { let u = p.url.clone(); self.act(Act::Outside(u), true); }
+            On::Get => self.get_engine(), On::Halt => self.stop_engine(),
             On::Swap => if let Some(b) = self.web.exe().and_then(|e| crate::driver::better(&e)) { crate::settings::put(self, "browserEngine", json!(b.1.to_string_lossy())); self.all = true; }
             On::Url => { if self.bar.as_deref() != Some(tab) { p.bar.cur = p.bar.text.len(); p.bar.all = !p.bar.text.is_empty(); self.bar = Some(tab.into()); } else { p.bar.all = false; } }
             On::Zoom => self.web.unzoom(tab),
@@ -546,7 +577,8 @@ impl App {
         let by = self.drop_by?;
         if by > now { return Some(by); }
         self.drop_by = None;
-        let l = std::mem::take(&mut self.drops);
+        let l = std::mem::take(&mut self.drops); if self.drop_folders(&l) { return None; }
+        if let Hit::Shelf(crate::shelf::On::Card(t)) = self.at(self.mouse.0, self.mouse.1) { self.open_thread(&t); if let Some(id) = self.active().filter(|a| self.is_chat(a)) { self.chat_attach(&id, l); } return None; }
         if let Some(id) = match self.at(self.mouse.0, self.mouse.1) { Hit::Page(id) if id != crate::blocks::PAGE => Some(id), _ => None } { self.to_page(&id, "drop", json!({ "files": l })); } else if let Hit::Chat(id, _) = self.at(self.mouse.0, self.mouse.1) { self.focus(&id); self.chat_attach(&id, l); } else { let to = if let Hit::Term(t) = self.at(self.mouse.0, self.mouse.1) { Some(t) } else { self.active_tv().map(|t| t.0) }; if let Some(t) = to { self.drop_on_term(&t, &l); } }
         None
     }
@@ -653,13 +685,13 @@ impl App {
     /// A tab's terminal, started when it is first looked at.
     pub fn show(&self, t: &Tab, size: Size) -> Arc<Tv> {
         if let Some(v) = term::get(&t.id) {
-            if crate::phone::held(&t.id) { return v; }
+            if crate::phone::held(&t.id) || crate::held::returns(&t.id) { return v; }
             let hold = self.hold.is_some(); let new = { let mut s = v.screen.lock(); let size = if hold { Size { cols: s.size.cols, ..size } } else { size }; let new = s.size != size; s.resize(size); s.cell = self.cell_of(&t.id); new };
             if new { v.news.store(true, SeqCst); } let told = (size.cols as u32) << 16 | size.rows as u32;
             if !hold && v.told.swap(told, SeqCst) != told { v.quiet.store(crate::chat::now(), SeqCst); terms::resize(&t.id, size.cols as u16, size.rows as u16); }
             return v;
         }
-        let v = term::open(&t.id, size, &self.look); v.told.store((size.cols as u32) << 16 | size.rows as u32, SeqCst); v.screen.lock().cell = self.cell_of(&t.id);
+        let v = term::open(&t.id, size, &self.look); v.told.store((size.cols as u32) << 16 | size.rows as u32, SeqCst); v.screen.lock().cell = self.cell_of(&t.id); if let Some(l) = AGAIN.lock().unwrap().remove(&t.id) { v.say(&t.id, &l); }
         let (id, cwd, shell) = (t.id.clone(), t.str("cwd").map(str::to_owned), t.str("shell").map(str::to_owned));
         let spec = terms::Spec { id: id.clone(), cols: Some(size.cols as u16), rows: Some(size.rows as u16), cwd, shell, ..Default::default() };
         let run = RUNS.lock().unwrap().remove(&id);
@@ -734,14 +766,33 @@ impl App {
         let live = from.and_then(|t| terms::folder(&t.id).map(|p| tv_core::util::show(&p)).or(t.str("cwd").map(str::to_owned)));
         Tab::new(ws.or(live).or_else(|| self.set["defaultTerminalPath"].as_str().filter(|s| !s.is_empty()).map(str::to_owned)), None)
     }
-    pub fn add_ws(&mut self, folder: Option<&str>, name: Option<String>) {
+    pub fn add_ws(&mut self, folder: Option<&str>, name: Option<String>) { self.add_ws_in(folder, name, None); }
+    /// `at`: the folder it is for.
+    fn add_ws_in(&mut self, folder: Option<&str>, name: Option<String>, at: Option<String>) {
         let mut w = Ws::new(name.unwrap_or_else(|| self.model.next_name()), folder);
-        let t = Tab::new(self.set["defaultTerminalPath"].as_str().filter(|s| !s.is_empty()).map(str::to_owned), None);
+        if let Some(d) = &at { w.raw.insert("cwd".into(), json!(d)); }
+        let t = Tab::new(at.or_else(|| self.set["defaultTerminalPath"].as_str().filter(|s| !s.is_empty()).map(str::to_owned)), None);
         (w.active, w.layout) = (t.id.clone(), Some(Node::Group(Group::of(t))));
         if folder.is_none() { self.model.order.push((false, w.id.clone())); }
         self.model.active = w.id.clone();
         self.model.ws.push(w);
         self.changed();
+    }
+    /// Which sidebar the mouse is over: the threads (true, beside their cards) or the workspaces.
+    pub fn aside(&self) -> Option<bool> {
+        if self.dialog.is_some() || self.sheet.is_some() || self.menu.is_some() { return None; } let (x, y) = self.mouse; if y < self.z(TITLE) { return None; }
+        match self.at(x, y) { Hit::Shelf(crate::shelf::On::Card(_)) => None, Hit::Shelf(_) => Some(true), _ => self.in_side(x).then_some(false) }
+    }
+    /// Folders let go over a sidebar: a chat in each, or a workspace.
+    fn drop_folders(&mut self, l: &[std::path::PathBuf]) -> bool {
+        let Some(chat) = self.aside() else { return false }; let l: Vec<String> = l.iter().filter(|p| p.is_dir()).take(8).map(|p| tv_core::util::show(p)).collect(); if l.is_empty() { return false; }
+        let into = match self.at(self.mouse.0, self.mouse.1) { Hit::Folder(f) | Hit::FolderAdd(f) | Hit::FolderMore(f) => Some(f), _ => None };
+        for d in l {
+            if chat { self.chat_in(Some(d)); continue; }
+            if let Some(w) = self.model.ws.iter().find(|w| w.raw.get("cwd").and_then(Value::as_str) == Some(&*d)).map(|w| w.id.clone()) { self.go(&w); continue; }
+            self.add_ws_in(into.as_deref(), Some(crate::shelf::folder(&d)), Some(d));
+        }
+        true
     }
     pub fn changed(&mut self) { self.find = None; self.past = None; self.bar = None; self.layout(); self.touch(); self.caret(); }
     pub fn go(&mut self, ws: &str) { if self.model.active != ws { self.model.active = ws.into(); self.changed(); } }
@@ -852,7 +903,12 @@ impl App {
         let procs: Vec<Proc> = l.iter().flat_map(|t| self.procs_in(t)).collect();
         self.warn(format!("Close {} tab{}?", l.len(), if l.len() > 1 { "s" } else { "" }), format!("{} {} still running, locked or showing a page.", busy.join(", "), if busy.len() > 1 { "are" } else { "is" }), "Close tabs", Act::CloseMany(l)); if let Some(d) = &mut self.dialog { d.procs = procs; }
     }
-    fn ask_quit(&mut self) {
+    pub fn ask_quit(&mut self) {
+        if self.keeps_terms() {
+            let n = self.keepable().len(); let at: Vec<String> = self.model.ws.iter().flat_map(|w| w.tabs()).filter(|t| self.is_chat(&t.id) && self.working.contains_key(&t.id)).map(|t| bold(t.label())).collect(); let mut l = vec![];
+            if !at.is_empty() { l.push(format!("{} still at work in {} and will be stopped.", if at.len() == 1 { "An agent is" } else { "Agents are" }, at.join(", "))); } if n > 0 { l.push(format!("{} in the background, and {} here again when you open TerminalVibe.", if n == 1 { "Your terminal goes on".into() } else { format!("Your {n} terminals go on") }, if n == 1 { "is" } else { "are" })); }
+            return self.warn("Quit TerminalVibe?", if l.is_empty() { "Nothing is running.".into() } else { l.join(" ") }, "Quit", Act::Quit);
+        }
         let l = self.running_text("Quitting will terminate them."); self.warn("Quit TerminalVibe?", l.unwrap_or("All terminals are idle.".into()), "Quit", Act::Quit);
     }
     /// What still runs in the terminals, and what `end` says about it; None when they are idle.
@@ -899,6 +955,7 @@ impl App {
     }
     fn drop_ws(&mut self, id: &str) {
         let tabs: Vec<String> = self.model.ws.iter().filter(|w| w.id == id).flat_map(|w| w.tabs().into_iter().map(|t| t.id.clone())).collect();
+        for t in &tabs { self.keep_gone(t); }
         let near = { let l = self.model.shown(); let i = l.iter().position(|w| w.id == id).unwrap_or(0); l.get(i + 1).or(if i > 0 { l.get(i - 1) } else { None }).map(|w| w.id.clone()) };
         self.model.ws.retain(|w| w.id != id); self.model.order.retain(|o| o.0 || o.1 != id);
         if self.model.active == id { self.model.active = near.unwrap_or_default(); }
@@ -910,7 +967,7 @@ impl App {
         if self.model.of_tab(id).is_some() && self.tab(id).is_some_and(|t| t.is("agentManaged") && t.is("keepOnExit")) { self.ended.insert(id.into()); self.running.remove(id); return term::data(id, format!("\r\n[Agent process exited: {code}]\r\n").into(), crate::news); }
         // The last terminal starts anew, unless its shell ends each time as soon as it starts.
         if !self.is_chat(id) && self.stays(id) { let n = self.reborn.filter(|a| a.0.elapsed() < Duration::from_secs(2)).map_or(0, |a| a.1 + 1); self.reborn = Some((Instant::now(), n)); if n > 3 { self.ended.insert(id.into()); self.running.remove(id); return term::data(id, format!("\r\n[The shell ended: {code}]\r\n").into(), crate::news); } }
-        if self.is_chat(id) { term::forget(id); self.running.remove(id); self.to_chat(id); } else if self.extras.contains_key(id) { self.shut_inside(id); } else if self.model.of_tab(id).is_some() { self.drop_tab(id); self.changed(); } }
+        if self.is_chat(id) { term::forget(id); self.running.remove(id); self.to_chat(id); } else if self.extras.contains_key(id) { self.shut_inside(id); } else if self.model.of_tab(id).is_some() { self.keep_gone(id); self.drop_tab(id); self.changed(); } }
     /// A program's title for its window names its tab, unless the user has.
     pub fn titles(&mut self) {
         for w in &mut self.model.ws { let ids: Vec<String> = w.tabs().iter().map(|t| t.id.clone()).collect(); for id in ids {
@@ -952,7 +1009,7 @@ impl App {
         }
     }
     pub fn programs_soon(&mut self, ms: u64) { let t = Instant::now() + Duration::from_millis(ms); if self.programs_at.is_none_or(|p| p > t) { self.programs_at = Some(t); } }
-    pub fn prompt(&mut self, label: &str, text: &str, act: Act) { self.ask_line(Dialog { need: matches!(act, Act::SnippetName | Act::Snippet(_)), ..Dialog::line(label, text, act) }); }
+    pub fn prompt(&mut self, label: &str, text: &str, act: Act) { self.ask_line(Dialog { need: matches!(act, Act::SaveTheme | Act::SnippetName | Act::Snippet(_)), ..Dialog::line(label, text, act) }); }
 
     /// Do what a menu, button, key or answered dialog says. `sure`: nothing more to ask.
     pub fn act(&mut self, a: Act, sure: bool) {
@@ -973,7 +1030,7 @@ impl App {
             Act::Pin(folder, id) => self.pin(folder, &id),
             Act::Into(w, Some(f)) => { if self.model.put(false, &w, true, &f, 0) { self.touch(); } }
             Act::Into(w, None) => if let Some(o) = self.model.order.last().cloned() { if self.model.put(false, &w, o.0, &o.1, 1) { self.touch(); } },
-            Act::Lock(t) => self.lock(&t),
+            Act::Lock(t) => self.lock(&t), Act::More(t, w) => self.more(&t, w), Act::Work(v) => self.work_back(&v),
             Act::Join(t, to) => self.join(&t, to), Act::Part(t) => self.part(&t), Act::Float(t) => self.float(&t), Act::DockTab(t) => self.dock_tab(&t),
             Act::Lane(b, id, what) => self.lane(&b, &id, what, sure), Act::LaneName(..) => {}
             Act::Profile(id) if config::read_meta()["active"] == id.as_str() => {}
@@ -989,9 +1046,9 @@ impl App {
             Act::CloseTab(id) if self.extras.contains_key(&id) => { self.shut_inside(&id); }
             Act::CloseTab(id) if self.stays(&id) => self.say(KEEPS),
             Act::CloseTab(id) if !sure => self.ask_tab(id), Act::Unlocked(id) => if let Some(l) = self.tab(&id).map(|t| bold(t.label())) { self.ask_tab_open(id.clone(), l, Act::CloseTab(id)); },
-            Act::CloseTab(id) => { self.drop_tab(&id); self.changed(); }
+            Act::CloseTab(id) => { self.keep_gone(&id); self.drop_tab(&id); self.changed(); }
             Act::CloseMany(l) if !sure => { let l = self.spare(l); if l.is_empty() { self.say(KEEPS); } else { self.ask_tabs(l); } }
-            Act::CloseMany(l) => { for t in self.spare(l) { self.drop_tab(&t); } self.changed(); }
+            Act::CloseMany(l) => { for t in self.spare(l) { self.keep_gone(&t); self.drop_tab(&t); } self.changed(); }
             Act::CloseWs(_) if self.model.ws.len() <= 1 => self.say("Cannot remove the last workspace"),
             Act::CloseWs(id) if !sure => { let Some(w) = self.model.ws.iter().find(|w| w.id == id) else { return }; let n = w.tabs().len(); let l = format!("Close \u{201c}{}\u{201d}{}?", w.label(), match n { 0 => String::new(), 1 => " and its 1 terminal".into(), n => format!(" and its {n} terminals") }).replace(['\u{201c}', '\u{201d}'], "\""); self.confirm(l, "Close workspace", Act::CloseWs(id)); }
             Act::CloseWs(id) => { self.drop_ws(&id); self.changed(); }
@@ -1016,17 +1073,20 @@ impl App {
             Act::NewWeb(g, u) => self.new_web(Some(&g).filter(|g| !g.is_empty()).map(|x| x.as_str()), &u, None),
             Act::Web(t, what) => { self.web_at = t.clone(); self.web_clip(&t, what); }
             Act::CopyImage(t, src) => self.web.say(&t, "image", json!({ "src": src })),
-            Act::Allowed => self.allowed(true),
+            Act::Allowed => self.allowed(true), Act::PageSaid => {}
             Act::PagePick(t, i) => self.web.say(&t, "picked", json!({ "i": i })),
             Act::Word(t, w) => self.web.say(&t, "word", json!({ "text": w })),
             Act::CopyText(t) => set_clip(t, false), Act::Outside(u) => open_link(&u),
             Act::Inspect(t, x, y) => { let d = self.dock; self.dock_tools(&t, d, Some((x, y))); } Act::Dock(t, d) => self.dock_tools(&t, d, None), Act::Untool(t) => self.untool(&t),
             Act::History(t) => self.history(&t),
             Act::Forget if !sure => self.warn("Clear browsing history?", "All saved browser history will be removed.".into(), "Clear history", Act::Forget),
-            Act::SnippetName | Act::Snippet(_) | Act::NewProject(_) => {}
+            Act::DropTheme(n) => { if !n.contains(['/', '\\']) { let _ = std::fs::remove_file(tv_core::util::config_dir().join("themes").join(format!("{n}.json"))); } let now = self.set["theme"] == n.as_str(); self.choose("theme", if now { json!("graphite") } else { self.set["theme"].clone() }); if let Some(s) = &mut self.sheet { s.anew(); } }
+            Act::Tint(k) if sure => { let c = self.said.color.clone().unwrap_or_default(); self.set_tint(k, &c); }
+            Act::Tint(k) => { let label = match k { "bg" => "Background", "fg" => "Text", _ => "Accent" }; let color = Some(self.tint(k).unwrap_or_default()); self.dialog = Some(Dialog { label: format!("{label} color"), ok: "Apply", ready: true, color, act: Act::Tint(k), ..Default::default() }); self.all = true; }
+            Act::SaveTheme | Act::SnippetName | Act::Snippet(_) | Act::NewProject(_) => {}
             Act::Forget => { web::save_history(vec![]); if let Some(d) = &mut self.past { d.all = vec![]; } self.search_past(); }, 
-            Act::Complete => self.complete(), Act::Sheet(s) => { self.sheet(|x, a| x.did(a, &s)); }
-            Act::Quit if !sure => self.ask_quit(),
+            Act::Complete => self.complete(), Act::Key(k) => { self.shortcut(k); } Act::Sheet(s) => { self.sheet(|x, a| x.did(a, &s)); }
+            Act::Quit if !sure => { self.end_all = false; self.ask_quit() }
             Act::Quit => { #[cfg(not(test))] crate::over_soon(); self.save_now(); if let Some(w) = &self.window { w.set_visible(false); } self.quit = true; }
         }
     }
@@ -1034,6 +1094,7 @@ impl App {
         let Some(mut d) = self.dialog.take() else { return };
         self.all = true;
         self.said = d.said(); let said = self.said.clone();
+        if matches!(d.act, Act::PageSaid) { let text = d.field.take().map_or(String::new(), |f| f.text); return self.page_answer(true, &text, matches!(d.again, Some((_, true)))); }
         self.dialog = d.under.take().map(|d| *d);
         if let Some((key, true)) = d.again { let mut v = self.set["dontAsk"].clone(); if !v.is_object() { v = json!({}); } v[key] = json!(true); self.choose("dontAsk", v); }
         if d.field.is_none() || matches!(d.act, Act::Sheet(_)) { return self.act(d.act, true); }
@@ -1054,7 +1115,9 @@ impl App {
             }
             Act::Beside(h, what) => return self.beside_does(&h, &what, Some(&t)),
             Act::LaneName(b, id) => self.lane_named(&b, &id, &t, colour),
-            Act::Shelf(_, id) => self.shelf_renamed(&id, &t), Act::NewProject(d) => if !t.is_empty() { std::thread::spawn(move || { let r = crate::chat::api("project:create", &[json!(d), json!(t)]).unwrap_or_default(); crate::tell(Ev::Chat(String::new(), "project", r)); }); },
+            Act::Shelf(w, id) if w == "goal" => self.goal_set(&id, &t, vec![]), Act::Shelf(w, id) if w == "treesetup" => self.setup_set(&id, &t),
+            Act::Shelf(w, id) if w == "snooze-for" => self.snoozed_for(&id, &t), Act::Shelf(_, id) => self.shelf_renamed(&id, &t), Act::NewProject(d) => if !t.is_empty() { std::thread::spawn(move || { let r = crate::chat::api("project:create", &[json!(d), json!(t)]).unwrap_or_default(); crate::tell(Ev::Chat(String::new(), "project", r)); }); },
+            Act::SaveTheme => return if !t.is_empty() { self.save_theme(&t) },
             Act::SnippetName => return if !t.is_empty() { self.prompt("Command to insert", "", Act::Snippet(t)) },
             Act::Snippet(n) => { if !t.is_empty() { crate::palette::add_snippet(&n, &t); self.palette(crate::palette::Mode::Snippets); } return; }
             _ => {}
@@ -1137,7 +1200,7 @@ impl App {
             Hit::Folder(id) | Hit::FolderAdd(id) | Hit::FolderMore(id) => { let pinned = self.model.folder(id).is_some_and(|f| f["pinned"] == true); vec![i(PLUS, "New workspace here", String::new(), Act::NewWs(Some(id.clone()))), sep(i(icon(if pinned { "push-pin-slash" } else { "push-pin" }), if pinned { "Unpin from top" } else { "Pin to top" }, String::new(), Act::Pin(true, id.clone()))), i(PENCIL, "Edit folder", String::new(), Act::RenameFolder(id.clone())), bad(CLOSE, "Delete folder", String::new(), Act::DropFolder(id.clone()))] }
             Hit::Lane(b, l) => self.lane_menu(b, l),
             Hit::Bar(g) | Hit::Plus(g) => vec![i(PLUS, "New terminal", k("newTerminal"), Act::NewTab(g.clone())), i(GLOBE, "New browser tab", k("browserTab"), Act::NewWeb(g.clone(), String::new())), Item { sub: self.agent_items(g), ..Item::new(icon("chats-circle"), "Chat", Act::Agents(g.clone())) }].into_iter().chain(self.shell_items(|s| Act::NewTab(format!("{g}|{s}")))).collect(),
-            Hit::More(g) => vec![i(GLOBE, "New browser tab", k("browserTab"), Act::NewWeb(g.clone(), String::new())), i(icon("chats-circle"), "New chat", String::new(), Act::NewChat(g.clone())), i(SPLIT_H, "Split horizontal", k("splitH"), Act::SplitRight(g.clone())), i(SPLIT_V, "Split vertical", k("splitV"), Act::SplitDown(g.clone())), i(FULL, "Maximize", k("maximizeTab"), Act::Full(g.clone()))],
+            Hit::More(g) => vec![i(GLOBE, "New browser tab", k("browserTab"), Act::NewWeb(g.clone(), String::new())), i(icon("chats-circle"), "New chat", k("newChat"), Act::NewChat(g.clone())), i(SPLIT_H, "Split horizontal", k("splitH"), Act::SplitRight(g.clone())), i(SPLIT_V, "Split vertical", k("splitV"), Act::SplitDown(g.clone())), i(FULL, "Maximize", k("maximizeTab"), Act::Full(g.clone()))],
             Hit::Tab(t) | Hit::TabClose(t) | Hit::Sound(t) | Hit::Term(t) | Hit::Grip(t, _) | Hit::Float(t) | Hit::Dock(t) => {
                 let Some(g) = self.model.now().and_then(|w| w.groups().into_iter().find(|g| g.tabs.iter().any(|x| x.id == *t))) else { return };
                 let ids: Vec<String> = g.tabs.iter().map(|t| t.id.clone()).collect();
@@ -1157,6 +1220,7 @@ impl App {
                     l.push(i(COPY, "Copy", k("copy"), Act::Copy(t.clone()))); l.push(i(PASTE, "Paste", k("paste"), Act::Paste(t.clone())));
                     { l.push(i(TERMINAL, "Select all", String::new(), Act::All(t.clone()))); l.push(i(SEARCH, "Search", k("search"), Act::Find(t.clone()))); l.push(i(TRASH, "Clear", String::new(), Act::Clear(t.clone()))); }
                 }
+                if term::get(t).is_some() && tab.plain() { let mut x = self.alert_items(t); x[0].sep = true; l.extend(x); }
                 let first = l.len();
                 if ids.len() > 1 && !body {
                     let rest: Vec<String> = ids.iter().filter(|x| *x != t).cloned().collect(); if !self.spare(rest.clone()).is_empty() { l.push(i(0xe175, "Close other tabs", String::new(), Act::CloseMany(rest))); }
@@ -1336,7 +1400,7 @@ impl App {
     /// Open an address of a terminal: here or in the browser of the system, as the settings say; Shift takes the other.
     pub fn open_term_link(&mut self, t: &str, l: &str) { let page = l.starts_with("http://") || l.starts_with("https://"); let g = self.model.of_tab(t).and_then(|w| w.holder(t)).map(|g| g.id.clone()); if page && (self.set["terminalLinkTarget"] != "external") != self.mods.shift_key() { self.new_web(g.as_deref(), l, None); } else { open_link(l); } }
     /// Sizes in pixels, which agents may ask for, hold until the user takes a border: from there on all is shared again, starting as it looks now.
-    fn free_sizes(&mut self, i: usize) {
+    pub fn free_sizes(&mut self, i: usize) {
         let Some(id) = self.sashes.get(i).map(|s| s.id.clone()) else { return }; let has = |n: &Node| n.write().to_string().contains("\"size\":"); if !self.model.now().and_then(|w| w.layout.as_ref()).is_some_and(has) { return; }
         let at: HashMap<String, Rect> = self.panes.iter().filter(|p| !p.sub && !p.float).map(|p| (p.group.clone(), p.rect)).collect();
         fn span(n: &Node, at: &HashMap<String, Rect>, row: bool) -> i32 { let mut l = vec![]; n.groups(&mut l); let r: Vec<&Rect> = l.iter().filter_map(|g| at.get(&g.id)).collect(); let (a, b) = if row { (r.iter().map(|r| r.x).min(), r.iter().map(|r| r.x + r.w).max()) } else { (r.iter().map(|r| r.y).min(), r.iter().map(|r| r.y + r.h).max()) }; b.unwrap_or(1) - a.unwrap_or(0) }
@@ -1345,8 +1409,10 @@ impl App {
     }
     fn pull(&mut self, i: usize) {
         let Some(s) = self.sashes.get(i) else { return };
-        let (id, i, row, len, min) = (s.id.clone(), s.i, s.row, s.len, self.z(200.0) as f64);
-        let at = if row { self.mouse.0 - s.rect.x - s.rect.w / 2 } else { self.mouse.1 - s.rect.y - s.rect.h / 2 } as f64;
+        self.pull_by(i, if s.row { self.mouse.0 - s.rect.x - s.rect.w / 2 } else { self.mouse.1 - s.rect.y - s.rect.h / 2 } as f64);
+    }
+    pub fn pull_by(&mut self, i: usize, at: f64) {
+        let Some(s) = self.sashes.get(i) else { return }; let (id, i, len, min) = (s.id.clone(), s.i, s.len, self.z(200.0) as f64);
         let Some(sp) = self.model.now_mut().and_then(|w| w.layout.as_mut()?.split(&id)) else { return };
         let sum: f64 = sp.sizes.iter().sum();
         let (a, both) = (sp.sizes[i] / sum * len, (sp.sizes[i] + sp.sizes[i + 1]) / sum * len);
@@ -1363,6 +1429,7 @@ impl App {
         (self.clicks.2, self.mouse)
     }
     pub fn press(&mut self, b: MouseButton, st: ElementState) {
+        if st == ElementState::Pressed { self.unnumber(); }
         if st == ElementState::Released { let had = self.menu.is_some(); self.release(b); if !had && self.menu.is_some() { self.menu_by = if b == MouseButton::Left { self.at(self.mouse.0, self.mouse.1) } else { Hit::None }; } return; }
         let text = self.pointed() == CursorIcon::Text; let h = self.at(self.mouse.0, self.mouse.1); let had = self.wrote(&h); let new = |a: &App| (a.menu.is_some(), a.dialog.is_some(), a.sheet.is_some()); let was = new(self);
         if self.menu.is_none() && self.dialog.is_none() && self.sheet.is_none() { let on = self.spot.is_some_and(|s| s.r.has(self.mouse.0, self.mouse.1)); if let Some(f) = &self.find { let off = match &h { Hit::Inside => !on, Hit::FindPrev | Hit::FindNext | Hit::FindClose => f.field.off.get(), _ => true }; if f.field.off.replace(off) != off { self.all = true; } } }
@@ -1640,6 +1707,7 @@ impl App {
     pub fn key(&mut self, e: &KeyEvent) {
         if e.state != ElementState::Pressed { if self.sheet.is_some() { return; } if let Some(id) = self.web_active() { let m = self.mods; self.web.key(&id, e, m); } return; }
         let m = self.mods; if self.spot.is_some_and(|s| !s.off) { self.caret(); }
+        if self.numbers.is_some() && self.number_key(e) { return; }
         if self.menu.is_some() { return self.menu_key(e); }
         // The quit shortcut twice: yes.
         if self.dialog.as_ref().is_some_and(|d| d.act == Act::Quit) && self.is_key(e, "quitApp") { return self.answer(); }
@@ -1672,7 +1740,7 @@ impl App {
             return;
         }
         if self.finding() {
-            match &e.logical_key { Key::Named(NamedKey::Escape) => { self.chat_unfind(); if let Some(f) = self.find.take() { self.web.say(&f.tab, "find", json!({})); } self.all = true; } Key::Named(NamedKey::Enter) => self.seek(!m.shift_key()), _ => { let f = &mut self.find.as_mut().unwrap().field; let was = f.text.clone(); f.key(e, m); if f.text != was { self.refind(); } self.all = true; } }
+            match &e.logical_key { Key::Named(NamedKey::Escape) => { self.chat_unfind(); if let Some(f) = self.find.take() { self.web.say(&f.tab, "find", json!({})); self.sought_is(&f.tab, &f.field.text); } self.all = true; } Key::Named(NamedKey::Enter) => if self.active_tv().is_some_and(|(_, v)| v.screen.lock().reads()) { if let Some(f) = self.find.take() { self.sought_is(&f.tab, &f.field.text); } self.all = true; } else { self.seek(!m.shift_key()) }, _ => { let f = &mut self.find.as_mut().unwrap().field; let was = f.text.clone(); f.key(e, m); if f.text != was { self.refind(); } self.all = true; } }
             return;
         }
         if let Some(k) = self.asking() { return self.pilot_keys(&k, e); }
@@ -1682,6 +1750,7 @@ impl App {
             return self.web.key(&id, e, m);
         }
         if e.logical_key == Key::Named(NamedKey::Escape) && self.unpick() { return; }
+        if self.read_key(e) { return; }
         if let Some(h) = self.panel_active() { return self.panel_key(&h, e, m); }
         if let Some(id) = self.chat_active() { return self.chat_key(&id, e); }
         let Some((id, v)) = self.active_tv() else { return };
@@ -1719,7 +1788,7 @@ impl App {
             _ if k.starts_with("switchWs") => { let n: usize = k[8..].parse().unwrap_or(1); if let Some(id) = self.model.shown().get(n - 1).map(|w| w.id.clone()) { self.go(&id); } }
             "threads" => self.toggle_shelf(), "usageLimits" => self.open_usage(),
             "pullRequests" | "issues" => { let p = crate::pulls::Pulls::new(self, k == "issues"); self.open_sheet(Box::new(p)); }
-            _ => self.missing("This"),
+            _ => if !self.pane_key(k) { self.missing("This") },
         }
         true
     }
@@ -1744,6 +1813,7 @@ impl App {
     pub fn resized(&mut self, s: PhysicalSize<u32>) { let s = (s.width as i32, s.height as i32); if s != self.size { self.size = s; self.grown = true; #[cfg(test)] self.reshape(); } }
     /// Take note of what changed in the visible terminals. True when there is something to paint.
     pub fn gather(&mut self) -> bool {
+        self.try_colour(); self.say_next();
         let tick = std::mem::take(&mut self.tick); let moves = self.motion.moves && tick; let spin = tick && !moves && (!self.spins.is_empty() || self.sweep.is_some());
         let on = if self.focused { self.web_active().filter(|i| !self.web.page(i).is_some_and(|p| p.direct && p.failed.is_some())) } else { None }; if let Some(id) = on.as_ref().filter(|i| self.web.typed(i)) { let l = self.page_keys(id); self.web.keys(id, l); } self.web.focus(on.as_deref());
         let asked = self.motion.roll || self.beams || self.all || self.near || self.top || self.again; let mut any = spin || asked || self.web_news() || self.chat_news();
@@ -1790,7 +1860,7 @@ impl App {
     pub fn dragged_in(&mut self, d: crate::droptarget::Drag) {
         use crate::droptarget::{Drag as In, TAKES}; use std::sync::atomic::Ordering::SeqCst;
         match d {
-            In::Over(text, x, y) => { self.mouse = (x, y); self.files_over = !text; self.text_over = text; self.drop_light(); TAKES.store(!text || self.text_place().is_some(), SeqCst); }
+            In::Over(text, x, y) => { self.mouse = (x, y); let row = if text { Hit::None } else { Some(self.at(x, y)).filter(|h| matches!(h, Hit::Shelf(crate::shelf::On::Card(_)))).unwrap_or(Hit::None) }; if row != self.hover { self.hover = row; self.all = true; } self.files_over = !text; self.text_over = text; self.drop_light(); TAKES.store(!text || self.text_place().is_some(), SeqCst); }
             In::Gone => { (self.files_over, self.text_over) = (false, false); self.drop_light(); }
             In::Files(l, x, y) => { self.mouse = (x, y); (self.files_over, self.text_over) = (false, false); self.drop_light(); self.drops = l; self.drop_by = Some(Instant::now()); self.drops(Instant::now()); }
             In::Text(t, x, y) => { self.mouse = (x, y); (self.files_over, self.text_over) = (false, false); let to = self.text_place(); self.drop_light(); if let Some(to) = to { self.text_dropped(&to, &t); } }
@@ -1808,7 +1878,7 @@ impl App {
     }
     pub fn drop_light(&mut self) {
         self.attach_light();
-        let to = if self.text_over { self.text_place().filter(|t| self.is_chat(t)) } else if self.files_over || matches!(self.drag, Some(Drag::Thread(_, true))) { match self.at(self.mouse.0, self.mouse.1) { Hit::Chat(id, _) => Some(id), _ if self.files_over => self.active().filter(|a| self.is_chat(a)), _ => None } } else { None };
+        let to = if self.text_over { self.text_place().filter(|t| self.is_chat(t)) } else if self.files_over || matches!(self.drag, Some(Drag::Thread(_, true))) { match self.at(self.mouse.0, self.mouse.1) { Hit::Chat(id, _) => Some(id), _ if self.files_over && self.aside().is_none() => self.active().filter(|a| self.is_chat(a)), _ => None } } else { None };
         if to != self.drop_on { let was = std::mem::replace(&mut self.drop_on, to.clone()); for id in [was, to].into_iter().flatten() { if let Some(c) = self.chats.get_mut(&id) { c.news = true; } } }
     }
     pub fn dropped(&mut self, p: std::path::PathBuf) { self.files_over = false; self.drop_light(); self.drops.push(p); self.drop_by = Some(Instant::now() + Duration::from_millis(80)); }
@@ -1825,13 +1895,15 @@ pub fn clip<R: Send + 'static>(f: impl FnOnce(&mut arboard::Clipboard) -> R + Se
 #[cfg(target_os = "linux")]
 fn kind(primary: bool) -> arboard::LinuxClipboardKind { if primary { arboard::LinuxClipboardKind::Primary } else { arboard::LinuxClipboardKind::Clipboard } }
 #[cfg(target_os = "linux")]
-pub fn set_clip(t: String, primary: bool) { use arboard::SetExtLinux; let t = crate::veil::clean(&t, false); clip(move |c| c.set().clipboard(kind(primary)).text(t)); }
+pub fn set_clip(t: String, primary: bool) { use arboard::SetExtLinux; let t = crate::veil::clean(&t, false); if !primary { crate::marks::copied(&t); } clip(move |c| c.set().clipboard(kind(primary)).text(t)); }
+/// The file itself, as a file manager copies it.
+pub fn clip_file(p: String) { clip(move |c| c.set().file_list(&[p])); }
 pub fn clip_pic(p: crate::pics::Pic) { clip(move |c| c.set_image(arboard::ImageData { width: p.w as usize, height: p.h as usize, bytes: p.px.into() })); }
 #[cfg(target_os = "linux")]
 pub fn paste(to: String, primary: bool) { if let Some(id) = to.strip_prefix("chat:").filter(|_| !primary) { return crate::chatmenu::paste_chat(id.into()); } if !primary && term::get(&to).is_some() { return crate::chatmenu::paste_term(to); } use arboard::GetExtLinux; clip(move |c| if let Ok(t) = c.get().clipboard(kind(primary)).text() { PROXY.get().map(|p| p.send_event(Ev::Pasted(to, t))); }); }
 // Only Linux has a second clipboard, for what is selected.
 #[cfg(not(target_os = "linux"))]
-pub fn set_clip(t: String, primary: bool) { let t = crate::veil::clean(&t, false); if !primary { clip(move |c| c.set_text(t)); } }
+pub fn set_clip(t: String, primary: bool) { let t = crate::veil::clean(&t, false); if !primary { crate::marks::copied(&t); } if !primary { clip(move |c| c.set_text(t)); } }
 #[cfg(not(target_os = "linux"))]
 pub fn paste(to: String, primary: bool) { if let Some(id) = to.strip_prefix("chat:").filter(|_| !primary) { return crate::chatmenu::paste_chat(id.into()); } if !primary && term::get(&to).is_some() { return crate::chatmenu::paste_term(to); } if !primary { clip(move |c| if let Ok(t) = c.get_text() { PROXY.get().map(|p| p.send_event(Ev::Pasted(to, t))); }); } }
 /// A path the way a terminal's shell takes it.
@@ -1848,6 +1920,8 @@ fn open_link(l: &str) {
 }
 /// Programs agents start in terminals of their own: they are started by them, not when the terminal is first seen.
 pub static RUNS: Mutex<BTreeMap<String, String>> = Mutex::new(BTreeMap::new());
+/// What a terminal that comes back had said: told to it before its shell starts.
+pub static AGAIN: Mutex<BTreeMap<String, String>> = Mutex::new(BTreeMap::new());
 pub const PLUS: u32 = 0xe13d; pub const GLOBE: u32 = 0xe0e8; pub const SPLIT_H: u32 = 0xe098; pub const SPLIT_V: u32 = 0xe439; pub const FULL: u32 = 0xe112; pub const SMALL: u32 = 0xe11a; pub const DOTS: u32 = 0xe0b7; pub const CLOSE: u32 = 0xe1b2; pub const PENCIL: u32 = 0xe1f9; pub const COPY: u32 = 0xe09e; pub const PASTE: u32 = 0xe086; pub const WARN: u32 = 0xe077; pub const CHAT: u32 = 0xe116;
 pub const OUT: u32 = 0xe0b9; pub const LINK: u32 = 0xe102; pub const IMAGE: u32 = 0xe0f6; pub const RELOAD: u32 = 0xe149; pub const CODE: u32 = 0xe093; pub const HISTORY: u32 = 0xe1f5; pub const CHECK: u32 = 0xe06c;
 pub const TERMINAL: u32 = 0xe20a; pub const SEARCH: u32 = 0xe151; pub const TRASH: u32 = 0xe18e;

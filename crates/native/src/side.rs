@@ -80,6 +80,7 @@ pub fn side(a: &App, cv: &mut Canvas, hits: &mut Vec<(Rect, Hit)>, logos: &mut c
         let left = if mark(a, pics, cv, ws, r.x + z(10.0), r.y + z(12.0) - up, z(16.0), c) { z(34.0) } else { z(10.0) };
         cv.fit(r.x + left, r.y + z(24.0) - up, r.w - left - z(if pinned { 56.0 } else { 38.0 }), ws.label(), MEDIUM, 13.0 * k, c);
         if pinned { cv.icon((r.x + r.w) as f32 - 42.0 * k, r.y as f32 + 20.0 * k - up as f32, icon("push-pin-simple"), 10.0 * k, mix(if on || hot { t.hover } else { t.sidebar }, t.accent, 0.7), false); }
+        if ws.tabs().iter().any(|t| a.alerts.contains(&t.id)) { cv.round(Rect::new(r.x + r.w - z(9.0), r.y + z(8.0), z(6.0), z(6.0)), 3.0 * k, crate::flow::warning(t), 1.0, 2.0); }
         let n = ws.tabs().len().to_string(); let nw = cv.width(&n, SEMIBOLD, 11.0 * k); cv.text(r.x + r.w - z(20.0) - nw / 2, r.y + z(24.0) - up, &n, SEMIBOLD, 11.0 * k, t.muted);
         for (i, (p, n)) in runs.iter().enumerate().take(4) {
             let (x, y) = (r.x + left, r.y + z(32.0 + 18.0 * i as f32));

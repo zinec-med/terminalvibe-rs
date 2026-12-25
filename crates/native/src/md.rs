@@ -160,7 +160,7 @@ fn cells(l: &str) -> Vec<String> {
     for c in t.chars() { match c { '|' if !esc => out.push(String::new()), '|' => { let l = out.last_mut().unwrap(); l.pop(); l.push('|'); } c => out.last_mut().unwrap().push(c) } esc = c == '\\'; }
     out.into_iter().map(|c| c.trim().to_owned()).collect()
 }
-fn ruler(l: &str) -> bool { let c = cells(l); l.contains("--") && c.iter().all(|c| { let d = c.trim_start_matches(':').trim_end_matches(':'); d.len() >= 2 && d.bytes().all(|b| b == b'-') }) }
+fn ruler(l: &str) -> bool { let c = cells(l); l.contains('-') && c.iter().all(|c| { let d = c.trim_start_matches(':').trim_end_matches(':'); !d.is_empty() && d.bytes().all(|b| b == b'-') }) }
 fn rule(l: &str) -> bool { let t: Vec<char> = l.chars().filter(|c| !c.is_whitespace()).collect(); t.len() >= 3 && matches!(t[0], '-' | '*' | '_') && t.iter().all(|c| *c == t[0]) }
 
 /// HTML that lays text out, as the markdown that does.

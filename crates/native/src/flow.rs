@@ -321,15 +321,19 @@ impl<'a> Lay<'a> {
         let b = Rect::new(r.x + r.w - self.z(30.0), r.y + self.z(6.0), self.z(24.0), self.z(24.0)); self.tool(r, b, "copy", 13.0, "Copy code", Do::Copy(text.into()));
         if matches!(label, "sh" | "bash" | "zsh" | "shell" | "console" | "shellsession" | "fish" | "powershell" | "ps1" | "pwsh" | "cmd" | "bat") && !text.trim().is_empty() { self.tool(r, Rect { x: b.x - self.z(28.0), ..b }, "play", 13.0, "Run in terminal", Do::Run(text.into())); }
     }
-    fn table(&mut self, align: &[u8], rows: &[Vec<Line>], source: &str, x: f32, w: f32, l: Look, key: &str) {
-        let k = self.k; let n = align.len().max(rows[0].len()); let size = l.size - 0.5; let y0 = self.y;
-        let (mut most, mut least) = (vec![0f32; n], vec![0f32; n]);
+    /// How wide each column of a table would like to be, and has to be.
+    fn columns(&mut self, n: usize, rows: &[Vec<Line>], size: f32) -> (Vec<f32>, Vec<f32>) {
+        let k = self.k; let (mut most, mut least) = (vec![0f32; n], vec![0f32; n]);
         for (i, r) in rows.iter().enumerate() { for (c, s) in r.iter().enumerate() {
             let (mut all, mut one) = (0f32, 0f32);
             for p in s { let wt = if i == 0 || p.style.bold { SEMIBOLD } else { REGULAR }; let mut wide = |t: &str| if p.style.code { t.chars().map(cells).sum::<usize>() as f32 * 0.6 * (size - 1.0) * k } else { self.f.line(t, wt, size * k).1 };
                 let extra = if p.style.code { 10.0 * k } else if p.style.link.is_some() { 17.0 * k } else { 0.0 }; all += wide(&p.text) + extra; for word in p.text.split(' ') { one = one.max(wide(word) + extra); } }
             most[c] = most[c].max(all + 16.0 * k + 1.0); least[c] = least[c].max(one.min(260.0 * k) + 16.0 * k + 1.0);
         } }
+        (most, least)
+    }
+    fn table(&mut self, align: &[u8], rows: &[Vec<Line>], source: &str, x: f32, w: f32, l: Look, key: &str) {
+        let k = self.k; let n = align.len().max(rows[0].len()); let size = l.size - 0.5; let y0 = self.y; let (most, least) = self.columns(n, rows, size);
         let (sm, sl): (f32, f32) = (most.iter().sum(), least.iter().sum());
         let cols: Vec<f32> = if sm <= w { most.iter().map(|m| m * w / sm.max(1.0)).collect() } else if sl >= w { least.clone() } else { (0..n).map(|i| least[i] + (w - sl) * (most[i] - least[i]) / (sm - sl)).collect() };
         let total: f32 = cols.iter().sum(); let line = self.t.line;
@@ -352,7 +356,7 @@ impl<'a> Lay<'a> {
             if total <= w + 1.0 { 0.0 } else { total }
         });
         self.y += 4.0 * k; let b = Rect::new((x + w) as i32 - self.z(24.0), self.y as i32, self.z(24.0), self.z(24.0)); self.y += 24.0 * k;
-        self.tool(Rect::new(x as i32, y0 as i32, w as i32, (self.y - y0) as i32), b, "copy", 13.0, "Copy table as markdown", Do::Copy(source.into()));
+        let zone = Rect::new(x as i32, y0 as i32, w as i32, (self.y - y0) as i32); self.tool(zone, b, "copy", 13.0, "Copy table as markdown", Do::Copy(source.into())); self.tool(zone, Rect { x: b.x - self.z(26.0), ..b }, "image", 13.0, "Copy table as a picture", Do::Act("shot", source.into()));
     }
     /// A picture, as large as it is up to a height.
     pub fn image(&mut self, src: &Rc<str>, x: f32, w: f32, most: f32) {
@@ -361,6 +365,14 @@ impl<'a> Lay<'a> {
         let s = (w / pw).min(most * k / ph).min(1.0); let r = Rect::new(x as i32, self.y as i32, (pw * s) as i32, (ph * s) as i32);
         self.p.ops.push(Op::Pic(r, 13.0 * k, false, src.clone())); self.p.hits.push((r, Do::Pic(src.clone()))); self.y += r.h as f32;
     }
+}
+/// A table as a picture of its own, sharp and as wide as it likes to be.
+pub fn table_pic(f: &mut Fonts, t: &Theme, k: f32, source: &str) -> Option<Pic> {
+    let k = k.max(2.0); let b = md::parse(source); let Some(Block::Table { align, rows, source }) = b.iter().find(|b| matches!(b, Block::Table { .. })) else { return None }; let look = Look { size: 13.0, lh: 20.8, weight: REGULAR, c: t.fg, sent: false };
+    let mut pics = Shown::default(); let mut l = Lay::new(f, t, k, &mut pics); let n = align.len().max(rows[0].len()); let (most, least) = l.columns(n, rows, look.size - 0.5); let w = most.iter().sum::<f32>().min(1100.0 * k).max(least.iter().sum()).ceil();
+    l.table(align, rows, source, 0.0, w, look, "shot"); l.y -= 28.0 * k; let mut p = l.done(); p.hits.clear(); let pad = (16.0 * k) as i32; let (w, h) = (w as i32 + pad * 2, p.h + pad * 2); if w > 16000 || h > 16000 || w as i64 * h as i64 > 60_000_000 { return None; }
+    let mut px = vec![t.bg; (w * h) as usize]; let deck = f.deck.take(); { let mut cv = Canvas::new(&mut px, w, Rect::new(0, 0, w, h), f); let mut logos = Default::default(); paint(&p, &mut cv, pad, pad, &mut Now { mouse: None, sel: None, slid: &HashMap::new(), time: 0.0, sel_c: t.accent, marks: &[], pics: &pics, logos: &mut logos, t, k, seen: vec![] }); } f.deck = deck;
+    Some(Pic { w, h, px: px.iter().flat_map(|c| [(c >> 16) as u8, (c >> 8) as u8, *c as u8, 255]).collect() })
 }
 fn is_svg(t: &str) -> bool { let t = t.trim(); let t = if t.starts_with("<?xml") { t.split_once("?>").map_or(t, |x| x.1.trim_start()) } else { t }; let b = t.as_bytes(); b.len() > 11 && b[..4].eq_ignore_ascii_case(b"<svg") && matches!(b[4], b' ' | b'>' | b'\n' | b'\t') && b[b.len() - 6..].eq_ignore_ascii_case(b"</svg>") }
 pub fn cells(c: char) -> usize { let c = c as u32; if c < 0x300 { 1 } else if matches!(c, 0x300..=0x36f | 0x200b..=0x200f | 0xfe00..=0xfe0f | 0x20d0..=0x20ff) { 0 } else if matches!(c, 0x1100..=0x115f | 0x2e80..=0x303e | 0x3041..=0xa4cf | 0xac00..=0xd7a3 | 0xf900..=0xfaff | 0xfe30..=0xfe6f | 0xff00..=0xff60 | 0xffe0..=0xffe6 | 0x1f300..=0x1f64f | 0x1f680..=0x1f6ff | 0x1f900..=0x1f9ff | 0x20000..=0x3fffd) { 2 } else { 1 } }

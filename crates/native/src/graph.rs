@@ -3,10 +3,10 @@
 use std::sync::{Arc, Mutex};
 
 /// In a cell of a picture: which one, and the row and column in it. They stand where a letter's accents would.
-const PIC: u32 = 0x100000; const ROW: u32 = 0x101000; const COL: u32 = 0x102000; const END: u32 = 0x103000;
+const PIC: u32 = 0x100000; const ROW: u32 = 0x101000; const COL: u32 = 0x102000; const END: u32 = 0x103000; const LAST: u32 = 0x103fff;
 pub fn mark(id: u32, r: u32, c: u32) -> [char; 3] { [PIC + id % 0x1000, ROW + r.min(0xfff), COL + c.min(0xfff)].map(|n| char::from_u32(n).unwrap()) }
 pub fn marked(z: Option<&[char]>) -> Option<(u32, i32, i32)> { let z = z?; let [i, r, c, ..] = z else { return None }; let (i, r, c) = (*i as u32, *r as u32, *c as u32); (i >= PIC && i < ROW && r >= ROW && r < COL && c >= COL && c < END).then(|| (i - PIC, (r - ROW) as i32, (c - COL) as i32)) }
-pub fn is_mark(c: char) -> bool { (PIC..END).contains(&(c as u32)) }
+pub fn is_mark(c: char) -> bool { (PIC..=LAST).contains(&(c as u32)) }
 
 const MOST: usize = 25_000_000; const PIXELS: usize = 1 << 24;
 type Fitted = Option<(i32, i32, Arc<Vec<u8>>)>;

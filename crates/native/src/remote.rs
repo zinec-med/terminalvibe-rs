@@ -107,7 +107,7 @@ impl App {
     /// What the script wants done with a page.
     pub fn hands(&mut self, key: &str, what: &str, v: Value) {
         match what {
-            "cdp" => { if !self.web.extent(key).2 || self.web.page(key).is_some_and(|p| matches!(p.failed, Some(crate::web::Fault::Crash | crate::web::Fault::Engine(_)))) { if let Some(n) = hands::number(key) { hands::unanswered(Some(n)); } } else { self.web.say(key, "cdp", v); } }
+            "cdp" => { self.page_over(key); if !self.web.extent(key).2 || self.web.page(key).is_some_and(|p| matches!(p.failed, Some(crate::web::Fault::Crash | crate::web::Fault::Engine(_) | crate::web::Fault::Absent))) { if let Some(n) = hands::number(key) { hands::unanswered(Some(n)); } } else { self.web.say(key, "cdp", v); } }
             "zoom" => self.web.zoom_to(key, v["level"].as_f64().unwrap_or(0.0)),
             "back" | "forward" | "reload" | "stop" => { if what == "reload" { if let Some(u) = self.web.page(key).filter(|p| p.failed.is_some()).map(|p| p.url.clone()) { self.web.go(key, &u); self.hold_page(key); return; } } self.web.say(key, what, json!({})); self.all = true; }
             "go" => { let u = st(&v, "url").to_owned(); if self.web.page(key).is_none() { if let Some(t) = self.tab_mut(key) { t.set("url", json!(u)); } } else { self.web.go(key, &u); } self.set_url(key, &u); self.hold_page(key); self.layout(); }
@@ -149,6 +149,8 @@ impl App {
         }
         let mut new = vec![]; let mut add = build(&p["layout"], &mut new); let gid = match (&by, &to) { (Some(b), _) => self.model.of_tab(b).and_then(|w| w.holder(b)).map(|g| g.id.clone()), (None, Some(w)) if as_tab => self.model.ws.iter().find(|x| x.id == *w).and_then(|w| w.focused()).map(|g| g.id.clone()), _ => None };
         if as_tab && gid.is_none() { return no("No target tab group; specify anchorPaneId"); }
+        // A page that a program in a terminal opened: like one that the user opens.
+        if as_tab && q["own"] == true { let u = st(&p["layout"], "url").to_owned(); if let Some(w) = &to { let w = w.clone(); self.go(&w); } self.new_web(gid.as_deref(), &u, None); self.all = true; std::thread::spawn(move || control::result(&json!({ "id": ask, "result": { "ok": true } }))); return Ok(()); }
         // Their screens are there before the window lays them out, so that no shell of its own starts in them.
         for (t, _) in new.iter().filter(|x| !x.0.web()) { term::open(&t.id, term::Size { cols: 80, rows: 24 }, &self.look); }
         let row = q["split"] != "column"; if old && !as_tab && q["compact"].as_bool().unwrap_or(q["sizes"].is_null()) { add.raw_mut().insert("size".into(), json!({ if row { "width" } else { "height" }: "min" })); }

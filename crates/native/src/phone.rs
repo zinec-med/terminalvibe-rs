@@ -88,7 +88,7 @@ fn drawn(id: &str, most: usize) -> Res<Value> {
             let c = &g[Line(y)][Column(x)]; if c.flags.intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER) { continue; }
             let mut l: Vec<String> = [(Flags::BOLD, 1), (Flags::DIM, 2), (Flags::ITALIC, 3), (Flags::ALL_UNDERLINES, 4), (Flags::INVERSE, 7), (Flags::HIDDEN, 8), (Flags::STRIKEOUT, 9)].into_iter().filter(|f| c.flags.intersects(f.0)).map(|f| f.1.to_string()).collect(); l.extend(ink(c.fg, 30)); l.extend(ink(c.bg, 40)); let key = l.join(";");
             if key != cur { if !cur.is_empty() { row.push_str("\x1b[0m"); } if !key.is_empty() { row.push_str("\x1b["); row.push_str(&key); row.push('m'); } cur = key; }
-            row.push(if c.c.is_control() { ' ' } else { c.c }); if crate::graph::marked(c.zerowidth()).is_none() { row.extend(c.zerowidth().into_iter().flatten()); } if c.c != ' ' || !cur.is_empty() { kept = row.len(); inked = !cur.is_empty(); }
+            row.push(if c.c.is_control() { ' ' } else { c.c }); if crate::graph::marked(c.zerowidth()).is_none() { row.extend(c.zerowidth().into_iter().flatten().filter(|c| !crate::graph::is_mark(**c))); } if c.c != ' ' || !cur.is_empty() { kept = row.len(); inked = !cur.is_empty(); }
         }
         row.truncate(kept); out.push_str(&row); if inked { out.push_str("\x1b[0m"); }
     }
@@ -146,6 +146,7 @@ impl App {
     }
     fn phone_send(&mut self, key: &str, a: &Value) -> Res<Then> {
         let id = self.phone_chat(key)?; let typed = a[1].as_str().unwrap_or("").trim().to_owned(); let files = a[2].as_array().cloned().unwrap_or_default(); let text = crate::chat::message(&typed, &files); if text.is_empty() { return Err("Empty message".into()); }
+        if let Some(g) = crate::goals::asked(&typed).filter(|g| !g.is_empty()).map(str::to_owned) { self.goal_typed(&id, &g, files); return Ok(Then::Now(json!(true))); }
         let low = typed.to_lowercase(); if let Some(ask) = ["/side", "/btw"].iter().find_map(|w| low.strip_prefix(w).filter(|r| r.is_empty() || r.starts_with(char::is_whitespace)).map(|_| typed[w.len()..].trim().to_owned())) { let s = self.side_chat(&id, &ask, files); return Ok(Then::Now(json!({ "side": self.thread_key(&s) }))); }
         let c = self.chats.get_mut(&id).ok_or(GONE)?; if c.edge.away != 0 { return Err("This thread is working in another app".into()); } let after = c.turn.as_ref().map_or(now(), |t| if t.sent > 0 { t.sent } else { now() }); let working = c.work().is_some(); let hold = c.starting.is_some() || c.sending;
         let mut m = json!({ "id": uuid(), "text": text, "typed": typed, "files": files, "at": now(), "after": after }); let mode = a[3].as_str().unwrap_or("send"); let timed = mode == "schedule";

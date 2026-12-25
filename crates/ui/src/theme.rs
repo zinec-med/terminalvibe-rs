@@ -55,6 +55,26 @@ impl Theme {
             line: mix(bg, border, 0.65), line_side: mix(sidebar, border, 0.65),
         }
     }
+    /// The same with colours of the user's own: what is made from them goes along.
+    pub fn tinted(mut self, bg: Option<Rgb>, fg: Option<Rgb>, accent: Option<Rgb>) -> Theme {
+        if bg.is_none() && fg.is_none() && accent.is_none() { return self; }
+        if let Some(c) = accent { (self.cursor, self.accent) = (c, c); }
+        if let Some(c) = fg { if self.cursor == self.fg { self.cursor = c; } self.fg = c; }
+        if bg.is_some() || fg.is_some() {
+            self.bg = bg.unwrap_or(self.bg); let (b, f) = (self.bg, self.fg);
+            // Quieter words stay readable on whatever ground was chosen.
+            let quiet = |ratio: f32| (0..=20).rev().map(|i| mix(f, b, i as f32 / 20.0)).find(|c| contrast(*c, b) >= ratio).unwrap_or(f);
+            (self.muted, self.dim) = (quiet(6.0), quiet(4.0)); self.border = mix(b, f, 0.14); self.sidebar = mix(b, f, 0.03); self.surface = mix(b, f, 0.06); self.hover = mix(b, f, 0.10);
+            self.line = mix(b, self.border, 0.65); self.line_side = mix(self.sidebar, self.border, 0.65); self.error = if dark(b) { 0xf07882 } else { 0xb52c42 };
+        }
+        self.active = mix(self.bg, self.accent, 0.14); self.selection = mix(self.bg, self.accent, 0.28); self
+    }
+    /// As a file of its own, the way the others are written down.
+    pub fn to_json(&self, label: &str) -> Value {
+        let h = |c: Rgb| format!("#{c:06x}");
+        serde_json::json!({ "label": label, "bg": h(self.bg), "fg": h(self.fg), "cursor": h(self.cursor), "selection": h(self.selection), "palette": self.palette.map(h), "swatches": [h(self.bg), h(self.fg), h(self.accent)], "_custom": true,
+            "ui": { "accent": h(self.accent), "border": h(self.border), "dimText": h(self.dim), "mutedText": h(self.muted), "sidebarBg": h(self.sidebar), "surfaceBg": h(self.surface), "hoverBg": h(self.hover), "activeBg": h(self.active) } })
+    }
     /// One of the terminal's 256 colours.
     pub fn index(&self, i: u8) -> Rgb {
         match i {
