@@ -55,7 +55,7 @@ pub fn look(a: &Value) -> Res<Value> {
     let old = { let mut l = VIEWS.lock().unwrap(); l.retain(|_, v| v.at.elapsed() < Duration::from_secs(60)); l.remove(&who).filter(|v| v.n == since && since > 0) };
     let mut last = if fresh { SHOT.0.lock().unwrap().as_ref().map_or(0, |s| s.n) } else { old.as_ref().map_or(0, |v| v.shot.n) }; let end = Instant::now() + Duration::from_secs(if old.is_some() { 12 } else { 5 }); tell(Ev::Glass(fresh || old.is_none()));
     loop {
-        let s = { let l = SHOT.0.lock().unwrap(); let l = if l.as_ref().is_some_and(|s| s.n != last) { l } else { SHOT.1.wait_timeout(l, Duration::from_millis(100)).unwrap().0 }; l.clone().filter(|s| s.n != last) };
+        let s = { let l = SHOT.0.lock().unwrap(); let l = if l.as_ref().is_some_and(|s| s.n != last) { l } else { SHOT.1.wait_timeout(l, Duration::from_millis(60)).unwrap().0 }; l.clone().filter(|s| s.n != last) };
         watch(); let over = Instant::now() > end;
         if let Some(s) = s {
             last = s.n; let by = if wide > 0 { (s.w as f32 / wide as f32 / 1.25).ceil().max(1.0) as i32 } else { 1 }; let base = old.as_ref().filter(|v| v.by == by && (v.shot.w, v.shot.h) == (s.w, s.h)).map(|v| &v.shot);
@@ -96,7 +96,9 @@ fn picture(s: &Shot, r: Rect, by: i32) -> Value {
 }
 
 // ── In the window ──
-#[derive(Default)] pub struct Glass { base: Vec<u32>, size: (i32, i32), n: u64, at: Option<Instant>, stale: bool, pages: HashMap<String, Instant>, /** The phone's hand is in it now. */ pub hand: bool }
+/// Whether what a click has chosen in a page can be typed into. A frame of another site keeps that to itself: it may.
+const FOCUS: &str = "new Promise(r => setTimeout(() => { let e = document.activeElement; while (e?.shadowRoot?.activeElement) e = e.shadowRoot.activeElement; r(!!e && (e.isContentEditable || e.matches('iframe, textarea, input:not([type=button], [type=submit], [type=reset], [type=checkbox], [type=radio], [type=range], [type=color], [type=file], [type=image])'))) }, 90))";
+#[derive(Default)] pub struct Glass { base: Vec<u32>, size: (i32, i32), n: u64, at: Option<Instant>, stale: bool, pages: HashMap<String, Instant>, /** The phone's hand is in it now. */ pub hand: bool, /** The page takes what is typed. */ pub types: bool, /** Somebody has no picture yet. */ first: bool }
 fn key(name: &str, m: ModifiersState, up: bool) -> Option<KeyEvent> {
     use NamedKey::*; let mut c = name.chars(); let one = c.next().filter(|_| c.next().is_none());
     let (code, key, bare, text) = if let Some(c) = one.filter(|c| *c != ' ') {
@@ -114,6 +116,8 @@ fn key(name: &str, m: ModifiersState, up: bool) -> Option<KeyEvent> {
 }
 fn held(e: &Value) -> ModifiersState { [("ctrl", ModifiersState::CONTROL), ("shift", ModifiersState::SHIFT), ("alt", ModifiersState::ALT), ("meta", ModifiersState::SUPER)].iter().filter(|k| e[k.0] == true).fold(ModifiersState::empty(), |m, k| m | k.1) }
 impl App {
+    /// The phone is told what has changed besides the picture.
+    pub fn glass_news(&mut self) { tell(Ev::Glass(false)); }
     /// What the phone's fingers and keys do, one after the other, as if they were here.
     pub fn hand(&mut self, l: &Value) {
         touch(); self.glass.hand = true; let was = self.mods; let n = |e: &Value, k: &str| e[k].as_f64().filter(|n| n.is_finite()).unwrap_or(0.0);
@@ -122,7 +126,7 @@ impl App {
             if e["x"].is_number() && e["y"].is_number() { self.moved(PhysicalPosition::new(n(e, "x").clamp(0.0, (self.size.0 - 1).max(0) as f64), n(e, "y").clamp(0.0, (self.size.1 - 1).max(0) as f64))); self.reshape(); }
             match e["t"].as_str().unwrap_or("") {
                 "down" => { self.keyed = false; self.web.unmenu(); self.press(button, ElementState::Pressed); } "up" => self.press(button, ElementState::Released),
-                "tap" => { self.keyed = false; self.web.unmenu(); for _ in 0..e["n"].as_u64().unwrap_or(1).clamp(1, 3) { self.press(button, ElementState::Pressed); self.press(button, ElementState::Released); } }
+                "tap" => { self.keyed = false; self.web.unmenu(); for _ in 0..e["n"].as_u64().unwrap_or(1).clamp(1, 3) { self.press(button, ElementState::Pressed); self.press(button, ElementState::Released); } if let Some(p) = self.web_active() { self.glass.types = false; self.web.run(&p, crate::app::TYPES, FOCUS); } }
                 "wheel" => self.scrolled(MouseScrollDelta::PixelDelta(PhysicalPosition::new(n(e, "dx"), n(e, "dy"))), e["end"] == true),
                 "text" => if let Some(t) = e["s"].as_str().filter(|t| !t.is_empty()) { self.keyed = true; self.ime(Ime::Commit(t.chars().take(65536).collect())); },
                 "paste" => if let Some(t) = e["s"].as_str().filter(|t| !t.is_empty()) { let to = self.pastes(); self.pasted(&to, t); },
@@ -139,8 +143,8 @@ impl App {
     /// What the picture is of: where the panes are, whether there is something to type in, and what the window asks for.
     fn about(&mut self) -> Value {
         let r = |r: &Rect| json!([r.x, r.y, r.w, r.h]); let now = self.active();
-        let panes: Vec<Value> = self.panes.iter().filter(|p| p.tab.is_some()).map(|p| { let t = p.tab.clone().unwrap_or_default(); let kind = if self.is_chat(&t) { "chat" } else if self.tab(&t).is_some_and(|t| t.web()) { "web" } else { "term" }; json!({ "id": t, "kind": kind, "label": self.tab(&t).map_or(String::new(), |t| t.label().into()), "at": r(&p.rect), "on": now.as_ref() == Some(&t) }) }).collect();
-        let cursor = format!("{:?}", self.pointed()); let web = self.web_active().is_some(); let types = self.typing().is_some_and(|f| !f.off.get()) || self.in_term() || self.chat_active().is_some_and(|c| !self.chats[&c].off) || self.panel_types() || web && cursor == "Text"; let (wish, copied) = asks();
+        let panes: Vec<Value> = self.panes.iter().filter(|p| p.tab.is_some()).map(|p| { let t = p.tab.clone().unwrap_or_default(); let kind = if self.is_chat(&t) { "chat" } else if self.tab(&t).is_some_and(|t| t.web()) { "web" } else { "term" }; json!({ "id": t, "kind": kind, "label": self.tab(&t).map_or(String::new(), |t| t.label().into()), "at": r(&p.rect), "page": if kind == "web" { self.page_rect(&t).map(|p| r(&p)) } else { None }, "on": now.as_ref() == Some(&t) }) }).collect();
+        let cursor = format!("{:?}", self.pointed()); let web = self.web_active().is_some(); let types = self.typing().is_some_and(|f| !f.off.get()) || self.in_term() || self.chat_active().is_some_and(|c| !self.chats[&c].off) || self.panel_types() || web && self.glass.types; let (wish, copied) = asks();
         json!({ "scale": self.scale, "cursor": cursor, "types": types, "panes": panes, "over": self.menu.is_some() || self.dialog.is_some() || self.sheet.is_some(), "workspace": self.model.now().map_or("", |w| w.label()), "wish": wish, "copied": copied })
     }
     /// The window was painted, and this is all of it.
@@ -152,7 +156,7 @@ impl App {
     fn glass_done(&mut self) { self.glass.size = self.size; self.glass.at = Some(Instant::now()); self.glass.stale = false; self.glass_shows(); }
     /// A phone wants to know what is new. `whole`: it has nothing yet.
     pub fn glass_asked(&mut self, whole: bool) {
-        let (w, h) = self.size; if !on() || w <= 0 || h <= 0 { return; } let old = self.glass.at.is_none_or(|t| t.elapsed() > Duration::from_millis(180)); let pages = self.web.pages.iter().any(|p| p.1.direct && self.web.seen(p.0));
+        let (w, h) = self.size; if !on() || w <= 0 || h <= 0 { return; } self.glass.first |= whole; let old = self.glass.at.is_none_or(|t| t.elapsed() > Duration::from_millis(180)); let pages = self.web.pages.iter().any(|p| p.1.direct && self.web.seen(p.0));
         if whole || self.glass.base.is_empty() || self.glass.size != self.size || (self.glass.stale || self.hidden || self.fonts.deck.is_some() || self.due() || self.pending()) && old { self.glass_paints(); } else if pages { self.glass_shows(); }
     }
     /// Painted aside, as nothing on the screen is touched by it: the window may be minimized, or the graphics card may have the picture.
@@ -170,7 +174,9 @@ impl App {
             let Some((gw, gh, g)) = g else { continue }; let holes = self.web.slots.holes(&id);
             for y in r.y..(r.y + r.h).min(r.y + gh) { for x in r.x..(r.x + r.w).min(r.x + gw) { if !holes.iter().any(|h| h.has(x, y)) { px[(y * w + x) as usize] = g[((y - r.y) * gw + x - r.x) as usize] & 0xffffff; } } }
         }
-        let about = self.about(); self.glass.n += 1; *SHOT.0.lock().unwrap() = Some(Arc::new(Shot { n: self.glass.n, w, h: self.size.1, px, about })); SHOT.1.notify_all();
+        let about = self.about(); let mut shot = SHOT.0.lock().unwrap();
+        // The same again is no news: who waits would only ask again at once, and keep this thread from its work.
+        if !std::mem::take(&mut self.glass.first) && shot.as_ref().is_some_and(|s| (s.w, s.h) == (w, self.size.1) && s.about == about && s.px == px) { return; } self.glass.n += 1; *shot = Some(Arc::new(Shot { n: self.glass.n, w, h: self.size.1, px, about })); drop(shot); SHOT.1.notify_all();
     }
     /// What the phone does must not take hold of the real window: its title and its edges belong to the mouse on the desk.
     pub fn far(&self, h: &Hit) -> bool { self.glass.hand && matches!(h, Hit::Title) }

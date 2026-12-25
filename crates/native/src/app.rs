@@ -23,7 +23,7 @@ use winit::event::{ElementState, Ime, KeyEvent, MouseButton, MouseScrollDelta};
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::window::{CursorIcon, ResizeDirection, Window};
 
-pub const TITLE: f32 = 32.0; pub const PICK: u32 = 1_000_000_001; /** The engine's own picture of a page, where the screen's can't be had. */ pub const LOOK: u32 = 1_000_000_009;
+pub const TITLE: f32 = 32.0; pub const PICK: u32 = 1_000_000_001; /** The engine's own picture of a page, where the screen's can't be had. */ pub const LOOK: u32 = 1_000_000_009; /** Whether the page has something to type in. */ pub const TYPES: u32 = 1_000_000_010;
 pub const HEAD: f32 = 32.0; pub const BAR: f32 = 40.0; pub const SASH: f32 = 4.0; pub const STRIP: f32 = 43.0;
 #[derive(Clone, PartialEq, Debug)]
 pub enum Hit {
@@ -415,6 +415,7 @@ impl App {
             "cdp" if v["got"]["id"] == crate::drawn::SHOWS => if let Some(c) = v["got"]["result"]["data"].as_str().map(str::to_owned) { std::thread::spawn(move || if let Some(c) = tv_core::util::unb64(&c).and_then(|b| image::load_from_memory(&b).ok()) { let c = c.to_rgb8(); let l: Vec<u32> = c.pixels().map(|p| u32::from_be_bytes([0, p[0], p[1], p[2]])).collect(); crate::tell(crate::Ev::Shows(id, crate::drawn::flat(crate::drawn::upper(&l, c.width() as i32, c.height() as i32), 6).is_some())); }); },
             "cdp" if v["got"]["id"] == crate::glass::SEEN => if let Some(c) = v["got"]["result"]["data"].as_str() { crate::glass::seen(id, c.to_owned()); },
             "cdp" if v["got"]["id"] == LOOK => { if let Some(o) = self.over.get_mut(&id) { o.looked = Some(Instant::now()); o.looking = None; self.tick = true; } if let Some(c) = v["got"]["result"]["data"].as_str().filter(|_| p.direct && p.taken != 0).map(str::to_owned) { std::thread::spawn(move || if let Some(c) = tv_core::util::unb64(&c).and_then(|b| image::load_from_memory(&b).ok()) { let c = c.to_rgb8(); crate::tell(crate::Ev::Look(id, c.width() as i32, c.height() as i32, c.pixels().map(|p| u32::from_be_bytes([0, p[0], p[1], p[2]])).collect())); }); } }
+            "cdp" if v["got"]["id"] == TYPES => { self.glass.types = v["got"]["result"]["result"]["value"] == true; self.glass_news(); }
             "cdp" if v["got"]["id"] == PICK => { p.picking = false; self.all = true; let x = v["got"]["result"]["result"]["value"].clone(); if x.is_object() {
                 // The frame around it goes away first: the page's own picture is taken when the window over it opens.
                 if p.direct && v["late"].is_null() { let mut v = v.clone(); v["late"] = json!(true); p.picking = true; std::thread::spawn(move || { std::thread::sleep(Duration::from_millis(90)); crate::tell(crate::Ev::Web(v)); }); return; }
