@@ -1,7 +1,7 @@
 //! Under a chat's composer: the folder it works in, the branch it is on or gets, and that project's open pull requests.
 use crate::app::{Act, App, Hit};
 use crate::chat::{api, now, On};
-use crate::font::REGULAR;
+use crate::font::{MEDIUM, REGULAR};
 use crate::icons::icon;
 use crate::menu::{Item, Menu};
 use crate::paint::{Canvas, Rect};
@@ -17,7 +17,7 @@ impl App {
     fn aloud(&self, id: &str, what: &'static str, f: impl FnOnce() -> Value + Send + 'static) { let id = id.to_owned(); std::thread::spawn(move || tell(Ev::Chat(id, what, f()))); }
     /// Its folder's branch and pull requests are asked for now and then, while it shows.
     pub fn foot_tick(&mut self, id: &str) {
-        let cwd = self.chat_cwd(id); if cwd.is_empty() || self.chat_of(id)["scratch"] == true { return; } self.branch_of(&cwd, 4);
+        let cwd = self.chat_cwd(id); if cwd.is_empty() || self.chat_of(id)["scratch"] == true { return; } self.branch_of(&cwd, 4); if self.focused && self.branch_known(&cwd).is_some() && self.host_of(id).is_none() { self.sum_of(&cwd, 20); }
         if self.branch_known(&cwd).is_some() && self.pulls.get(&cwd).is_none_or(|p| !p.busy && p.at.elapsed() > Duration::from_secs(120)) { self.ask_pulls(id, &cwd); }
     }
     fn ask_pulls(&mut self, id: &str, cwd: &str) { let v = self.pulls.remove(cwd).map_or(Value::Null, |p| p.v); self.pulls.insert(cwd.into(), Known { v, at: Instant::now(), busy: true }); let d = cwd.to_owned(); self.aloud(id, "pulls", move || { let v = api("git:pull-requests", &[json!(d)]).unwrap_or_else(|_| json!({ "error": "Could not load pull requests." })); json!({ "cwd": d, "v": v }) }); }
@@ -95,4 +95,25 @@ pub fn paint(a: &mut App, cv: &mut Canvas, id: &str, r: Rect, fresh: bool, chat:
     }
     let l = if none { "No project".into() } else { crate::model::short(&cwd) }; let w = (z(31.0) + cv.width(&l, REGULAR, 12.0 * k)).min(right - r.x - z(8.0)); if w > z(40.0) { let b = chip(cv, r.x, w, if none { "selection" } else { "folder" }, &l, false, fresh && is("cwd"), None); hits.push((b, if fresh { On::Btn("cwd") } else { On::Btn("where") })); }
     if let Some(s) = turns { a.spins.push(s); }
+}
+/// The top of a chat: its project and name, how much isn't committed, and a menu about its folder.
+pub fn head(a: &mut App, cv: &mut Canvas, id: &str, r: Rect, chat: &Value, hits: &mut Vec<(Rect, On)>) {
+    let (t, k) = (a.theme.clone(), a.scale); let z = |v: f32| (v * k).round() as i32; let was = cv.clip; cv.clip = r; let cwd = a.chat_cwd(id); let none = cwd.is_empty() || chat["scratch"] == true; let is = |a: &App, b: &'static str| a.hover == Hit::Chat(id.into(), On::Btn(b)); let mut right = r.x + r.w - z(80.0);
+    if !none { let b = Rect::new(right - z(28.0), r.y + z(6.0), z(28.0), z(28.0)); let hot = is(a, "about"); if hot { cv.round(b, 10.0 * k, t.hover, 1.0, 4.0); } cv.icon(b.x as f32 + 14.0 * k, b.y as f32 + 14.0 * k, icon("info"), 15.0 * k, if hot { t.fg } else { t.muted }, false); hits.push((b, On::Btn("about"))); right = b.x - z(2.0);
+        if let Some((x, y)) = a.sum_known(&cwd).filter(|_| r.w > z(420.0)) { let (x, y) = (format!("+{x}"), format!("\u{2212}{y}")); let one = 0.6 * 11.5 * k; let (wx, wy) = ((x.len() as f32 * one).ceil() as i32, (y.chars().count() as f32 * one).ceil() as i32); let b = Rect::new(right - wx - wy - z(24.0), r.y + z(6.0), wx + wy + z(24.0), z(28.0)); let hot = is(a, "sum"); if hot { cv.round(b, 10.0 * k, t.hover, 1.0, 4.0); } let y0 = b.y + z(18.0); cv.mono(b.x + z(9.0), y0, wx + 2, &x, 11.5 * k, crate::flow::success(&t)); cv.mono(b.x + z(15.0) + wx, y0, wy + 2, &y, 11.5 * k, t.error); hits.push((b, On::Btn("sum"))); right = b.x - z(2.0); } }
+    let mut x = r.x + z(14.0); let base = r.y + z(24.6); let cy = r.y as f32 + 20.0 * k; let title = chat["title"].as_str().filter(|s| !s.is_empty()).unwrap_or("New thread"); let room = right - z(10.0) - x;
+    if room > z(60.0) { if !none { let name = crate::panel::base(&crate::veil::work(&cwd)).to_owned(); let n = cv.width(&name, REGULAR, 13.0 * k).min(room / 2 - z(30.0)); if room > z(200.0) { crate::shelf::project_mark(a, cv, &cwd, false, x as f32 + 8.0 * k, cy, 14.0, 15.0, 1.0, t.bg); x += z(23.0); cv.fit(x, base, n + 1, &name, REGULAR, 13.0 * k, t.muted); x += n + z(8.0); x += cv.text(x, base, "/", REGULAR, 13.0 * k, t.dim) + z(8.0); } } cv.fit(x, base, right - z(10.0) - x, &crate::veil::work(title), MEDIUM, 13.0 * k, t.fg); }
+    cv.clip = was;
+}
+impl App {
+    /// What can be done with the folder of a chat.
+    pub fn about_menu(&mut self, id: &str) {
+        let cwd = self.chat_cwd(id); if cwd.is_empty() { return; } let h = self.panel_host(id); let act = |s: String| Act::Beside(h.clone(), s); let chat = |s: &str| Act::Chat(id.into(), s.into()); let git = self.in_git(id); let (branch, sum) = (self.branch_known(&cwd).unwrap_or_default(), self.sum_known(&cwd));
+        let mut l = vec![Item::new(icon("folder-open"), "Open in file manager", act(format!("reveal|{cwd}"))), Item::new(icon("copy"), "Copy path", act(format!("copy|{cwd}"))), Item { sep: true, ..Item::new(icon("folder"), "Files", act("start|1".into())) }, Item { keys: "Ctrl+J".into(), ..Item::new(icon("terminal"), "Terminal", act("start|5".into())) }];
+        // The editors that are here: the one used last first.
+        let last = tv_core::store::get("terminalvibe.editor").unwrap_or_default(); let mut e = tv_core::files::editors(); e.sort_by_key(|e| e.0 != last); let mut e: Vec<Item> = e.into_iter().map(|(c, n)| Item { logo: (c == "code").then(|| ("@vscode".into(), 0x0078d4)), ..Item::new(icon("code"), format!("Open in {n}"), act(format!("edit|{c}|{cwd}"))) }).collect();
+        if e.len() > 2 { let first = e.remove(0); l.insert(1, first); l.insert(2, Item { sub: e, ..Item::new(icon("code"), "Open in another editor", Act::default()) }); } else { for (i, x) in e.into_iter().enumerate() { l.insert(1 + i, x); } }
+        if git { l.push(Item { sep: true, keys: crate::flow::cells_cut(&branch, 22).into(), ..Item::new(icon("git-branch"), "Switch branch", chat("btn:branch")) }); l.push(Item { keys: sum.map_or(String::new(), |s| format!("+{} \u{2212}{}", s.0, s.1)).into(), ..Item::new(icon("file-diff"), "Uncommitted changes", act("start|4".into())) }); l.push(Item::new(icon("git-diff"), "All of this branch", act("start|6".into()))); }
+        let at = self.foot_at(id, "about").map_or(self.pointer(), |r| (r.x + r.w - self.z(220.0), r.y + r.h + self.z(4.0))); self.open_items(Menu::new(at, l));
+    }
 }

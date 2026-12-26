@@ -83,6 +83,11 @@ fn trash_into(p: &Path, trash: &Path) -> std::io::Result<()> {
     write!(info, "[Trash Info]\nPath={path}\nDeletionDate={:04}-{:02}-{:02}T{:02}:{:02}:{:02}\n", t.tm_year + 1900, t.tm_mon + 1, t.tm_mday, t.tm_hour, t.tm_min, t.tm_sec)?;
     fs::rename(p, trash.join("files").join(n)).inspect_err(|_| { let _ = fs::remove_file(info_path); })
 }
+/// Editors that open a folder or a file: their command and name.
+const EDITORS: [(&str, &str); 9] = [("code", "VS Code"), ("cursor", "Cursor"), ("windsurf", "Windsurf"), ("zed", "Zed"), ("codium", "VSCodium"), ("subl", "Sublime Text"), ("idea", "IntelliJ IDEA"), ("webstorm", "WebStorm"), ("fleet", "Fleet")];
+/// Those that are installed here.
+pub fn editors() -> Vec<(&'static str, &'static str)> { let e = env(); EDITORS.into_iter().filter(|x| which(x.0, &e).is_some()).collect() }
+pub fn open_in(editor: &str, path: &str) -> bool { EDITORS.iter().any(|e| e.0 == editor) && detach(editor, &[path]) }
 pub fn open_in_vscode(v: &Value) -> bool { abs(v).is_some() && detach("code", &["-g", v.as_str().unwrap()]) }
 /// Only documents open in their own app, never scripts or executables.
 pub fn open_document(v: &Value) -> bool {

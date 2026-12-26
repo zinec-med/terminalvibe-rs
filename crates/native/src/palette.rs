@@ -17,7 +17,7 @@ const MODES: [(Mode, &str, &str); 5] = [(Tabs, "Tabs", "Search tabs…"), (Threa
 const BACK: u32 = 2; const MODE: u32 = 10; const FIND: u32 = 1; const ROW: u32 = 100; // a row has two: itself, and its bin
 
 #[derive(Clone)]
-enum Run { Key(&'static str), Settings, NewWs, Mode(Mode), Tab(String, String), Ws(String), Snippet(usize), NewSnippet, Page(String), Forget, Thread(String), In(Option<String>), Folder, NewProject(String), Clip(usize), /** The thread that shows goes to another project. */ Move, Goal, End }
+enum Run { Key(&'static str), Settings, NewWs, Mode(Mode), Tab(String, String), Ws(String), Snippet(usize), NewSnippet, Page(String), Forget, Thread(String), In(Option<String>), /** Something in the panel beside the chat. */ Beside(&'static str), Folder, NewProject(String), Clip(usize), /** The thread that shows goes to another project. */ Move, Goal, End }
 struct Row { sub: String, was: (String, String), cwd: Option<String>, label: String, meta: String, code: bool, icon: &'static str, search: String, run: Run, del: Option<usize>, last: bool }
 impl Row {
     fn new(label: impl Into<String>, icon: &'static str, run: Run) -> Row { let label = label.into(); Row { sub: String::new(), was: Default::default(), cwd: None, search: label.clone(), label, meta: String::new(), code: false, icon, run, del: None, last: false } }
@@ -58,12 +58,13 @@ impl Palette {
                 let k = |l: &str, key: &'static str, i| Row::new(l, i, Run::Key(key)).meta(a.key_label(key), true);
                 let streamer = format!("Streamer mode: {}", if a.set["streamer"]["enabled"] == true { "Turn off" } else { "Turn on" });
                 let mut l = vec![k("New terminal", "newTerminal", "plus"), k("Close terminal", "closeTerminal", "x"), k("Split horizontal", "splitH", "columns"), k("Split vertical", "splitV", "rows"), k("New browser tab", "browserTab", "globe-hemisphere-west"), k("New chat", "newChat", "chats-circle"), k("Search in terminal", "search", "magnifying-glass"),
-                    k("Go to tab…", "tabSearch", "browsers"), Row::new("Search all threads…", "chats-circle", Run::Mode(Threads)), k("Snippets…", "snippets", "lightning"), Row::new("Browser history…", "clock-counter-clockwise", Run::Mode(History)), k("Next tab", "nextTab", "arrow-right"), k("Move tab right", "moveTabRight", "arrow-line-right"),
+                    k("Go to tab…", "tabSearch", "browsers"), Row::new("Search all threads…", "chats-circle", Run::Mode(Threads)), Row::new("New chat in a project…", "folder-plus", Run::Mode(Projects)), k("Snippets…", "snippets", "lightning"), Row::new("Browser history…", "clock-counter-clockwise", Run::Mode(History)), k("Next tab", "nextTab", "arrow-right"), k("Move tab right", "moveTabRight", "arrow-line-right"),
                     k("Move tab left", "moveTabLeft", "arrow-left"), k("Previous tab", "prevTab", "arrow-left"), k("Next workspace", "nextWorkspace", "caret-double-down"), k("Previous workspace", "prevWorkspace", "caret-double-up"), k("Maximize / restore tab", "maximizeTab", "arrows-out"), k("Toggle sidebar", "toggleSidebar", "sidebar-simple"),
                     k("Switch profile…", "profiles", "user-switch"), Row::new("New workspace", "folder-plus", Run::NewWs), k(&streamer, "streamerMode", "eye-slash"), Row::new("Open settings", "gear", Run::Settings)];
                 for (key, icon) in [("reopenTab", "arrow-counter-clockwise"), ("typeAll", "keyboard"), ("chatDetail", "list-checks"), ("paneNumbers", "list-ordered"), ("nextLayout", "layout-grid"), ("spreadPanes", "equal"), ("layoutColumns", "columns"), ("layoutRows", "rows"), ("layoutMainLeft", "sidebar-simple"), ("layoutMainTop", "square-split-vertical"), ("layoutTiled", "squares-four"), ("swapNext", "arrow-left-right"), ("swapPrev", "arrow-left-right"), ("rotatePanes", "arrows-clockwise"), ("prevPrompt", "arrow-up"), ("nextPrompt", "arrow-down-to-line"), ("copyOutput", "copy"), ("copyMode", "text-aa"), ("pasteHistory", "clipboard-text"), ("restartTerminal", "arrow-clockwise"), ("saveOutput", "download-simple"), ("logOutput", "file-text"), ("watchTalk", "bell"), ("watchHush", "bell"), ("nextAlert", "bell"), ("openWork", "git-diff"), ("reviewWork", "list-checks"), ("pickModel", "robot"), ("effortUp", "arrow-up-to-line"), ("effortDown", "arrow-down-to-line"), ("nextAccess", "shield"), ("shortcutList", "keyboard"), ("lastPane", "arrow-u-up-left"), ("lastTab", "arrow-u-up-left"), ("growLeft", "arrow-left-to-line"), ("growRight", "arrow-right-to-line"), ("growUp", "arrow-up-to-line"), ("growDown", "arrow-down-to-line")] { if let Some(s) = crate::SHORTCUTS.iter().find(|s| s.0 == key) { l.push(k(s.2, key, icon)); } }
                 if a.active().is_some_and(|t| a.is_chat(&t) && a.can_move(&t)) { l.push(Row::new("Move thread to project…", "folder-open", Run::Move)); }
-                if a.active().is_some_and(|t| a.is_chat(&t)) { l.push(Row::new("Set a goal for this chat…", "target", Run::Goal)); }
+                if a.active().is_some_and(|t| a.is_chat(&t) && a.in_git(&t)) { l.push(Row::new("All changes of this branch", "git-branch", Run::Beside("start|6"))); }
+                if a.active().is_some_and(|t| a.is_chat(&t)) { l.push(Row::new("What this chat changed", "git-diff", Run::Beside("start|3"))); l.push(Row::new("Files beside the chat", "folder", Run::Beside("start|1"))); l.push(Row::new("Browser beside the chat", "globe", Run::Beside("start|2"))); l.push(Row::new("Side chat", "chat-circle-dots", Run::Beside("start|0"))); l.push(Row::new("Open the chat's folder in…", "code", Run::Beside("about"))); l.push(Row::new("Set a goal for this chat…", "target", Run::Goal)); }
                 if a.keeps_terms() { l.push(Row::new("Quit and end all terminals", "power", Run::End)); }
                 l.extend(a.model.ws.iter().map(|w| Row::new(format!("Workspace: {}", w.label()), "squares-four", Run::Ws(w.id.clone()))));
                 l
@@ -102,7 +103,7 @@ impl Palette {
     fn pick(&mut self, a: &mut App, i: usize, ctrl: bool) -> bool {
         let Some(run) = self.list.get(i).map(|i| self.all[*i].run.clone()) else { return true };
         match run {
-            Run::Key(k) => { a.shortcut(k); } Run::Settings => a.click(crate::app::Hit::Settings, 1), Run::NewWs => a.act(Act::NewWs(None), false),
+            Run::Key(k) => { a.shortcut(k); } Run::Beside(k) => if let Some(t) = a.active() { let h = a.panel_host(&t); if k == "about" { a.about_menu(&t); } else { a.beside_does(&h, k, None); } }, Run::Settings => a.click(crate::app::Hit::Settings, 1), Run::NewWs => a.act(Act::NewWs(None), false),
             Run::Mode(m) => { self.field = Field::default(); self.to(a, m); return true; }
             Run::Tab(w, t) => { a.go(&w); a.focus(&t); } Run::Ws(w) => a.go(&w),
             Run::Snippet(i) => if let (Some(c), Some((t, _))) = (snippets().get(i).and_then(|s| s["cmd"].as_str().map(str::to_owned)), a.active_tv()) { a.pasted(&t, &c); if ctrl { a.send(&t, b"\r"); } },
@@ -131,32 +132,31 @@ impl Sheet for Palette {
         a.hits.push((Rect::new(0, 0, sw, sh), crate::app::Hit::Outside));
         let one = p.one();
         let pro = self.mode == Projects; let lead = if pro { z(24.0) } else { 0 };
-        let h = |r: &Row| if !r.sub.is_empty() { z(48.0) } else if pro { z(36.0) } else if r.del.is_some() { z(38.0) } else { z(36.0) };
+        let h = |r: &Row| if !r.sub.is_empty() { z(48.0) } else if pro { z(36.0) } else if r.del.is_some() { z(36.0) } else { z(34.0) };
         let rows: i32 = self.list.iter().map(|i| h(&self.all[*i])).sum::<i32>() + lead;
         let room = if self.list.is_empty() { z(96.0) } else { (rows + z(12.0)).min(sh * 48 / 100) };
         let w = z(if pro { 576.0 } else { 640.0 }).min(sw - z(24.0)).max(1);
-        let r = Rect::new((sw - w) / 2, sh * 14 / 100, w, z(if pro { 52.0 } else { 101.0 }) + 2 * one + room + z(36.0));
+        let r = Rect::new((sw - w) / 2, sh * 14 / 100, w, z(if pro { 52.0 } else { 86.0 }) + 2 * one + room + z(36.0));
          cv.round(r, 19.0 * k, t.bg, 1.0, 4.0);
         let was = cv.clip; cv.clip = r.cut(&was);
         a.hits.push((r, crate::app::Hit::Sheet(0)));
-        let picked = mix(t.bg, t.accent, 0.14);
+        let picked = mix(t.bg, t.fg, 0.085);
         // Where to look.
-        let m = Rect::new(r.x + z(13.0), r.y + z(13.0), r.w - z(26.0), z(36.0)); if !pro { cv.frame(m, 16.0 * k, k, t.border); }
-        let bw = (m.w - 2 * z(4.0) - 4 * z(2.0)) / 5;
+        let mut mx = r.x + z(12.0); let my = r.y + z(56.0);
         for (i, (mode, l, _)) in MODES.iter().enumerate().filter(|_| !pro) {
-            let b = Rect::new(m.x + z(4.0) + i as i32 * (bw + z(2.0)), m.y + z(4.0), bw, z(28.0)); let part = MODE + i as u32; let on = *mode == self.mode;
-            if on { cv.round(b, 11.0 * k, picked, 1.0, 4.0); } else if p.on(part) { cv.round(b, 11.0 * k, t.hover, 1.0, 4.0); }
-            let lw = cv.width(l, MEDIUM, 13.0 * k); cv.text(b.x + (b.w - lw) / 2, b.y + z(18.6), l, MEDIUM, 13.0 * k, if on || p.on(part) { t.fg } else { t.muted });
+            let lw = cv.width(l, MEDIUM, 12.5 * k); let b = Rect::new(mx, my, lw + z(20.0), z(26.0)); mx += b.w + z(4.0); let part = MODE + i as u32; let on = *mode == self.mode;
+            if on { cv.round(b, 9.5 * k, mix(t.bg, t.fg, 0.11), 1.0, 4.0); } else if p.on(part) { cv.round(b, 9.5 * k, t.hover, 1.0, 4.0); }
+            cv.text(b.x + z(10.0), b.y + z(17.4), l, MEDIUM, 12.5 * k, if on || p.on(part) { t.fg } else { t.muted });
             a.hits.push((b, crate::app::Hit::Sheet(part)));
         }
-        let y = r.y + if pro { one } else { z(49.0) };
-        cv.icon(r.x as f32 + if pro { 29.0 } else { 25.0 } * k, y as f32 + if pro { 26.0 } else { 25.5 } * k, if pro { icon("arrow-left") } else { SEARCH }, 16.0 * k, if pro && p.on(BACK) { t.fg } else { t.dim }, false);
+        let y = r.y + one;
+        cv.icon(r.x as f32 + if pro { 29.0 } else { 25.0 } * k, y as f32 + if pro { 26.0 } else { 27.0 } * k, if pro { icon("arrow-left") } else { SEARCH }, 16.0 * k, if pro && p.on(BACK) { t.fg } else { t.dim }, false);
         let (x, fw) = (r.x + z(if pro { 51.0 } else { 43.0 }), r.w - z(if pro { 68.0 } else { 60.0 }));
         if self.field.text.is_empty() { cv.text(x, y + z(31.0), MODES.iter().find(|m| m.0 == self.mode).map_or(if self.goes.is_some() { "Move the thread to…" } else if self.mode == Clips { "Paste something copied before…" } else { "Search projects…" }, |m| m.2), REGULAR, 14.0 * k, t.dim); }
         field(cv, &self.field, x, y + z(31.0), fw, 14.0 * k, &t, k);
         a.hits.push((Rect::new(r.x, y, r.w, z(52.0)), crate::app::Hit::Sheet(FIND)));
-        if pro { a.hits.push((Rect::new(r.x + z(17.0), y + z(14.0), z(24.0), z(24.0)), crate::app::Hit::Sheet(BACK))); } else { cv.fill(Rect::new(r.x, y + z(52.0) - one, r.w, one), t.line); }
-        let list = Rect::new(r.x + one, y + z(52.0), r.w - 2 * one, room);
+        if pro { a.hits.push((Rect::new(r.x + z(17.0), y + z(14.0), z(24.0), z(24.0)), crate::app::Hit::Sheet(BACK))); } else { cv.fill(Rect::new(r.x, r.y + z(52.0) - one, r.w, one), t.line); }
+        let list = Rect::new(r.x + one, r.y + one + z(if pro { 52.0 } else { 86.0 }), r.w - 2 * one, room);
         self.tall = (rows + z(12.0) - room).max(0);
         if std::mem::take(&mut self.follow) { let at: i32 = self.list[..self.sel.min(self.list.len())].iter().map(|i| h(&self.all[*i])).sum::<i32>() + lead; let n = self.list.get(self.sel).map_or(0, |i| h(&self.all[*i])); if self.sel == 0 { self.top = 0; } else if at + z(6.0) < self.top { self.top = at + z(6.0); } else if at + n + z(6.0) > self.top + room { self.top = at + n + z(6.0) - room; } }
         self.top = self.top.clamp(0, self.tall);
@@ -182,7 +182,10 @@ impl Sheet for Palette {
                 right -= z(36.0);
             }
             let most = b.w * if row.code { 36 } else { 45 } / 100; let sz = 12.0 * k;
-            if row.code {
+            if row.code && !row.meta.is_empty() && row.meta.chars().count() < 24 && (row.meta.contains('+') || row.meta.chars().count() < 4) && self.mode == Commands {
+                // Each key has its cap.
+                for l in row.meta.split('+').rev() { let l = if l.is_empty() { "+" } else { l }; let kw = cv.width(l, MEDIUM, 10.5 * k); let q = Rect::new(right - (kw + z(10.0)).max(z(20.0)), mid - z(10.0), (kw + z(10.0)).max(z(20.0)), z(20.0)); cv.round(q, 6.0 * k, mix(t.bg, t.fg, if on { 0.15 } else { 0.08 }), 1.0, 4.0); cv.text(q.x + (q.w - kw) / 2, mid + z(3.8), l, MEDIUM, 10.5 * k, t.muted); right = q.x - z(3.0); }
+            } else if row.code {
                 let one = 7.2 * k; let n = row.meta.chars().count() as f32 * one;
                 let l = if n as i32 > most { crate::view::cut_to(&row.meta, (most as f32 / one) as usize) } else { row.meta.clone() };
                 let mw = (l.chars().count() as f32 * one).ceil() as i32; mono(cv, right - mw, mid + z(4.2), mw + 1, &l, sz, t.dim); right -= mw;

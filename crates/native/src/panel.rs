@@ -381,6 +381,7 @@ impl App {
     pub fn beside_does(&mut self, h: &str, what: &str, said: Option<&str>) {
         let (k, v) = what.split_once('|').unwrap_or((what, "")); let i: usize = v.parse().unwrap_or(usize::MAX);
         match k {
+            "edit" => { if let Some((e, p)) = v.split_once('|') { if tv_core::files::open_in(e, p) { tv_core::store::set("terminalvibe.editor", Some(e)); } else { self.say("Could not open the editor"); } } }
             "start" => { if let Ok(i) = v.parse() { self.start_on(h, i); } }
             "show" => self.show_page(h, i), "shut" => self.shut_page(h, i), "others" => { let n = self.beside.get(h).map_or(0, |b| b.pages.len()); for j in (0..n).rev() { if j != i { self.shut_page(h, j); } } } "rights" => { let n = self.beside.get(h).map_or(0, |b| b.pages.len()); for j in (i + 1..n).rev() { self.shut_page(h, j); } }
             "all" => { let n = self.beside.get(h).map_or(0, |b| b.pages.len()); for j in (0..n).rev() { if !matches!(self.beside[h].pages[j].kind, Kind::Side(_)) { self.shut_page(h, j); } } }
@@ -453,7 +454,7 @@ pub fn paint(a: &mut App, cv: &mut Canvas, h: &str, all: bool, news: bool, age: 
     }
     if all || news {
         // Two buttons over the chat's corner, and a third one for a side chat that has a tab.
-        let back = a.side_home(h).is_some(); if a.host_of(h).is_some() { return; } let n = 2 + back as i32; let w = z(28.0) * n + z(2.0) * (n - 1) + z(4.0); let r = Rect::new(c.chat.x + c.chat.w - z(12.0) - w, c.chat.y + z(if a.parent_bar(h).is_some() { 2.0 } else { 8.0 }), w, z(32.0)); cv.clip = c.chat.cut(&was); cv.round(r, 13.0 * k, t.bg, 1.0, 4.0); let mut x = r.x + z(2.0); let kept = a.hits.len();
+        let back = a.side_home(h).is_some(); if a.host_of(h).is_some() { return; } let n = 2 + back as i32; let w = z(28.0) * n + z(2.0) * (n - 1) + z(4.0); let r = Rect::new(c.chat.x + c.chat.w - z(12.0) - w, c.chat.y + z(if a.parent_bar(h).is_some() { 2.0 } else { 4.0 }), w, z(32.0)); cv.clip = c.chat.cut(&was); cv.round(r, 13.0 * k, t.bg, 1.0, 4.0); let mut x = r.x + z(2.0); let kept = a.hits.len();
         for (ic, p, on) in [("arrow-square-in", Part::Back, false), ("panel-bottom", Part::Low, low), (if open { "panel-right-close" } else { "panel-right-open" }, Part::Open, false)].into_iter().skip(!back as usize) { let b = Rect::new(x, r.y + z(2.0), z(28.0), z(28.0)); u.button(a, cv, b, ic, p, on); x += z(30.0); } if !all { a.hits.truncate(kept); done.push(r); } cv.clip = was;
     }
 }

@@ -48,6 +48,14 @@ fn base(root: &Path) -> Option<(String, String)> {
     let of = once(root, &["rev-parse", "--abbrev-ref", "origin/HEAD"], None); let first = Some(of.out.trim().to_owned()).filter(|b| of.ok && !b.is_empty() && b != "origin/HEAD");
     first.into_iter().chain(["origin/main", "origin/master", "main", "master"].map(String::from)).find_map(|b| { let r = once(root, &["merge-base", "HEAD", &b], None); r.ok.then(|| (b, r.out.trim().to_owned())) })
 }
+/// How many lines were added and removed since the last commit.
+pub fn sum(cwd: &Path) -> Value {
+    let r = once(cwd, &["diff", "HEAD", "--shortstat"], None); let n = |w: &str| r.out.split(',').find(|p| p.contains(w)).and_then(|p| p.split_whitespace().next()?.parse::<u64>().ok()).unwrap_or(0); let mut add = n("insertion");
+    // New files count as well, as long as there aren't many.
+    let new = once(cwd, &["ls-files", "-z", "--others", "--exclude-standard", ":/"], None);
+    for f in new.out.split('\0').filter(|f| !f.is_empty()).take(100) { let p = cwd.join(f); if std::fs::metadata(&p).is_ok_and(|m| m.is_file() && m.len() < 1 << 20) { if let Ok(b) = std::fs::read(&p) { if !b[..b.len().min(8000)].contains(&0) { add += b.iter().filter(|c| **c == b'\n').count() as u64 + b.last().is_some_and(|c| *c != b'\n') as u64; } } } }
+    json!([add, n("deletion")])
+}
 /// The latest commits here, the newest first.
 pub fn commits(cwd: &Path) -> Value {
     let r = once(cwd, &["log", "-n", "60", "--no-merges", "--format=%h%x1f%s%x1f%cr"], None); json!(r.out.lines().filter_map(|l| { let mut p = l.split('\u{1f}'); Some(json!({ "id": p.next()?, "text": p.next()?, "when": p.next()? })) }).collect::<Vec<_>>())
