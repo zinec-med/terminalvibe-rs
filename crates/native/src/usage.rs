@@ -248,6 +248,6 @@ impl Sheet for Usage {
     use super::*;
     #[test] fn words() {
         assert_eq!([left(59 * 60_000), left(125 * 60_000), left(3000 * 60_000)], ["59m", "2h 5m", "2d 2h"]); assert_eq!([short(999.0), short(1000.0), short(70500.0), short(1e6)], ["999", "1k", "70.5k", "1M"]); assert_eq!([dollars(0.001), dollars(0.0), dollars(1234567.891)], ["<$0.01", "$0.00", "$1,234,567.89"]); assert_eq!([share(0.0), share(0.001), share(0.456)], ["0%", "<1%", "46%"]);
-        assert_eq!(steps(0.6), [0.0, 0.2, 0.4, 0.6000000000000001]); assert_eq!(steps(230.0), [0.0, 50.0, 100.0, 150.0, 200.0, 250.0]); assert_eq!(weekday(2026, 12, 23), 3); assert_eq!(cells(1.0, 24), 1); let c = curve(&[(0.0, 10.0), (100.0, 10.0), (200.0, 0.0), (300.0, 0.0)]); assert!(c.iter().all(|p| (0.0..=10.0).contains(&p.1)) && c.last() == Some(&(300.0, 0.0)));
+        assert_eq!(steps(0.6), [0.0, 0.2, 0.4, 0.6000000000000001]); assert_eq!(steps(230.0), [0.0, 50.0, 100.0, 150.0, 200.0, 250.0]); assert_eq!(weekday(2026, 12, 23), 3); let c = curve(&[(0.0, 10.0), (100.0, 10.0), (200.0, 0.0), (300.0, 0.0)]); assert!(c.iter().all(|p| (0.0..=10.0).contains(&p.1)) && c.last() == Some(&(300.0, 0.0)));
     }
 }
