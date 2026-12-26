@@ -91,8 +91,14 @@ impl App {
         l
     }
     pub fn offer_cite(&mut self, id: &str) {
-        if self.cites(id).is_empty() { return; } let App { fonts, chats, .. } = self; let Some(c) = chats.get_mut(id) else { return }; let Some((a, b)) = c.sel else { return }; let e = a.max(b); let Some(k) = c.laid.chunks.get(e.0) else { return };
-        c.cite = k.1.spot(fonts, e.1).map(|p| (p.0 as i32, k.2 + p.1)); c.news = true;
+        if self.cites(id).is_empty() { return; } let App { fonts, chats, .. } = self; let Some(c) = chats.get_mut(id) else { return }; let Some((a, b)) = c.sel else { return }; let (a, b) = (a.min(b), a.max(b)); let mut all: Option<(i32, i32, i32, i32)> = None;
+        for (i, k) in c.laid.chunks.iter().enumerate().take(b.0 + 1).skip(a.0) { if let Some(r) = k.1.extent(fonts, if i == a.0 { a.1 } else { 0 }, if i == b.0 { b.1 } else { usize::MAX }) { let r = (r.0, r.1, r.2 + k.2, r.3 + k.2); all = Some(all.map_or(r, |a| (a.0.min(r.0), a.1.max(r.1), a.2.min(r.2), a.3.max(r.3)))); } }
+        c.cite = all.map(|r| ((r.0 + r.1) / 2, r.2, r.3)); c.news = true;
+    }
+    /// What is marked, to ask about it beside the thread.
+    pub fn aside_sel(&mut self, id: &str) {
+        let l = self.cites(id); if l.is_empty() { return; } let from = self.thread_key(id); if let Some(c) = self.chats.get_mut(id) { (c.sel, c.cite, c.news) = (None, None, true); } self.redraw_chat(id);
+        let new = self.side_chat(id, "", vec![]); let Some(c) = self.chats.get_mut(&new) else { return }; for t in l { c.attach(json!({ "cite": t, "source": { "chatId": from, "text": t } })); } c.news = true; self.keep_draft(&new); self.redraw_chat(&new); self.caret();
     }
     pub fn cite_sel(&mut self, id: &str) {
         let l = self.cites(id); let chat = self.thread_key(id); let Some(c) = self.chats.get_mut(id) else { return };
@@ -137,7 +143,7 @@ impl App {
             Some(Do::Link(l)) if !l.starts_with("mailto:") => return self.link_menu(id, &l),
             _ => {}
         }
-        if self.chat_selected(id).is_some() { let mut l = vec![Item { keys: "Ctrl+C".into(), ..i("copy", "Copy", "copysel".into()) }]; if !self.cites(id).is_empty() { l.push(i("quotes", "Cite selection", "cite".into())); } return l; }
+        if self.chat_selected(id).is_some() { let mut l = vec![Item { keys: "Ctrl+C".into(), ..i("copy", "Copy", "copysel".into()) }]; if !self.cites(id).is_empty() { l.push(i("quotes", "Quote", "cite".into())); l.push(i("chats-circle", "Ask in side chat", "aside".into())); } return l; }
         // The message is the one whose buttons come next below the mouse.
         let (_, my) = self.pointer(); let c = &self.chats[id]; let py = my - c.body.y + c.top - c.column.1 - y; let row = part.tips.iter().filter(|t| t.1 == "Copy message" && t.0.y + t.0.h >= py).min_by_key(|t| t.0.y).map(|t| t.0); let Some(row) = row else { return vec![] }; let mut l = vec![];
         for (r, d) in part.hits.iter().filter(|h| h.0.y == row.y) { match d { Do::Copy(t) if r.x == row.x => l.push(i("text-aa", "Copy message", format!("copy:{t}"))), Do::Fork(s, n) => l.push(i("git-fork", "Fork from here", format!("fork:{s},{n}"))), Do::Act("again", v) => l.push(i("pencil-simple", "Edit from here", format!("again:{v}"))), _ => {} } }
@@ -169,7 +175,7 @@ impl App {
     pub fn menu_act(&mut self, id: &str, k: &str, v: &str) -> bool {
         match k {
             "pic" => { let own: Vec<String> = self.chats.get(id).map_or(vec![], |c| c.files.iter().map(|f| st(f, "path").to_owned()).filter(|p| picture(p)).collect()); match own.iter().position(|p| p == v) { Some(at) => self.view_pics(id, own, at, true), None => self.chat_picture(id, v) } } "copypic" => copy_picture(v.into()), "copy" => set_clip(v.into(), false), "copyfile" => crate::app::clip_file(v.into()), "micuse" => self.mic_use(id, v), "micget" => self.mic_models(None), "reveal" => reveal(v), "link" => self.chat_link(id, v), "outside" => self.act(Act::Outside(v.into()), true), "beside" => self.web_beside(id, v), "file" => self.open_file(id, v),
-            "vscode" => if !tv_core::files::open_in_vscode(&json!(v)) { self.say("Could not open VS Code"); }, "copysel" => if let Some(t) = self.chat_selected(id) { set_clip(t, false); }, "cite" => self.cite_sel(id), "jump" => self.chat_link(id, &format!("cite:{v}")), "thread" => self.open_thread(v), "remove" => self.chip_remove(id, v),
+            "vscode" => if !tv_core::files::open_in_vscode(&json!(v)) { self.say("Could not open VS Code"); }, "copysel" => if let Some(t) = self.chat_selected(id) { set_clip(t, false); }, "cite" => self.cite_sel(id), "aside" => self.aside_sel(id), "jump" => self.chat_link(id, &format!("cite:{v}")), "thread" => self.open_thread(v), "remove" => self.chip_remove(id, v),
             "again" => self.rewind_chat(id, v), "hush" => self.hush(),
             "fork" => if let Some((s, i)) = v.split_once(',').and_then(|(s, i)| Some((s.parse().ok()?, i.parse().ok()?))) { let _ = self.fork_chat(id, s, i); },
             "cut" | "copyin" => { if let Some(c) = self.chats.get_mut(id) { let s = c.edit.sel(); if !s.is_empty() { set_clip(c.edit.text[s].to_owned(), false); if k == "cut" { c.edit.put(""); c.tidy(); c.news = true; } } } self.keep_draft(id); } "paste" => crate::app::paste(format!("chat:{id}"), false), "all" => if let Some(c) = self.chats.get_mut(id) { c.edit.from = 0; c.edit.cur = c.edit.text.len(); c.news = true; },
@@ -221,9 +227,15 @@ fn copy_picture(src: String) { std::thread::spawn(move || { let b = if src.start
 /// "Cite", over what is selected.
 #[allow(clippy::too_many_arguments)]
 pub fn cite_button(a: &App, cv: &mut Canvas, c: &Chat, id: &str, area: Rect, top: i32, t: &Theme, hits: &mut Vec<(Rect, On)>) {
-    let Some((x, y)) = c.cite else { return }; let k = a.scale; let z = |v: f32| (v * k).round() as i32; let w = cv.width("Cite", MEDIUM, 12.0 * k) + z(41.0); let y = area.y + top + y - c.top - z(14.0) - z(34.0); if y < area.y - z(4.0) || y > c.input.y { return; }
-    let r = Rect::new((c.column.0 + x - w / 2).clamp(area.x + z(8.0), (area.x + area.w - w - z(8.0)).max(area.x + z(8.0))), y.max(area.y + z(8.0)), w, z(28.0)); let hot = a.hover == Hit::Chat(id.into(), On::Btn("cite"));
-    cv.shadow(r, 14.0 * k, 20.0 * k, z(6.0), 0.3); cv.round(r, 14.0 * k, if hot { t.hover } else { t.bg }, 1.0, 4.0); cv.frame(r, 14.0 * k, k, t.border); cv.icon(r.x as f32 + 17.0 * k, r.y as f32 + 14.0 * k, icon("quotes"), 13.0 * k, t.muted, false); cv.text(r.x + z(30.0), r.y + z(18.2), "Cite", MEDIUM, 12.0 * k, t.fg); hits.push((r, On::Btn("cite")));
+    let Some((x, from, to)) = c.cite else { return }; let k = a.scale; let z = |v: f32| (v * k).round() as i32; let at = |y: i32| area.y + top + y - c.top; if at(to) < area.y + z(8.0) || at(from) > c.input.y { return; }
+    let l = [("aside", "Ask in side chat"), ("cite", "Quote")].map(|(b, l)| (b, l, cv.width(l, MEDIUM, 12.5 * k) + z(24.0))); let (pad, h) = (z(3.0), z(34.0)); let w = l.iter().map(|l| l.2).sum::<i32>() + pad * 2 + z(1.0).max(1);
+    // Over the middle of what is marked, and in sight while any of that is.
+    let r = Rect::new((c.column.0 + x - w / 2).clamp(area.x + z(8.0), (area.x + area.w - w - z(8.0)).max(area.x + z(8.0))), (at(from) - z(8.0) - h).max(area.y + z(8.0)), w, h);
+    cv.shadow(r, 14.0 * k, 20.0 * k, z(6.0), 0.3); cv.round(r, 14.0 * k, t.bg, 1.0, 4.0); cv.frame(r, 14.0 * k, k, t.border); hits.push((r, On::Btn("cites"))); let mut x = r.x + pad;
+    for (i, (b, l, w)) in l.into_iter().enumerate() {
+        if i > 0 { cv.fill(Rect::new(x, r.y + z(10.0), z(1.0).max(1), h - z(20.0)), t.border); x += z(1.0).max(1); }
+        let q = Rect::new(x, r.y + pad, w, h - pad * 2); if a.hover == Hit::Chat(id.into(), On::Btn(b)) { cv.round(q, 11.0 * k, t.hover, 1.0, 4.0); } cv.text(x + z(12.0), r.y + z(21.4), l, MEDIUM, 12.5 * k, t.fg); hits.push((q, On::Btn(b))); x += w;
+    }
 }
 #[cfg(test)] mod tests {
     #[test] fn words() { assert_eq!(super::finds("One one É é", "ONE"), [(0, 3), (4, 7)]); assert_eq!(super::finds("É é", "é").len(), 2); assert_eq!(super::finds("aaa", "aa"), [(0, 2)]); assert!(super::finds("a", "").is_empty()); let (s, at) = super::folded("a b\n c"); assert_eq!((s.as_str(), at), ("abc", vec![0, 2, 5])); assert!(super::names_file("see \"/tmp/a.png\"") && !super::names_file("and/or 1.5")); }

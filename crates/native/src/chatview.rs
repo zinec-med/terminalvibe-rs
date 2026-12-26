@@ -189,7 +189,7 @@ pub fn paint(a: &mut App, cv: &mut Canvas, area: Rect, id: &str, all: bool, age:
         else if b.text.is_empty() { cv.icon(r.x as f32 + r.w as f32 / 2.0, cx, b.icon, 16.0 * k, if hot && b.c != t.error { t.fg } else { b.c }, false); } else { cv.icon(x as f32 + 7.0 * k, cx, b.icon, 14.0 * k, b.c, false); cv.text(x + z(20.0), r.y + z(18.4), &b.text, MEDIUM, 12.5 * k, if hot && b.c != t.error { t.fg } else { b.c }); } hits.push((r, On::Btn(b.on))); right = r.x - z(4.0); }
     if !hid("attach") { let r = Rect::new(bx.x + z(7.0), y, z(28.0), z(28.0)); let hot = named("attach"); if hot { cv.round(r, 13.0 * k, t.hover, 1.0, 4.0); } cv.icon(r.x as f32 + 14.0 * k, r.y as f32 + 14.0 * k, icon("paperclip"), 16.0 * k, if hot { t.fg } else { t.muted }, false); hits.push((r, On::Btn("attach"))); }
     if mic == 3 { cv.shade(Rect::new(bx.x + z(6.0), bx.y + z(6.0), bx.w - z(12.0), bx.h - z(12.0)), t.surface, 0.4); hits.retain(|h| !matches!(h.1, On::Btn(b) if b != "send")); }
-    if tops { crate::foot::head(a, cv, id, Rect { h: area.y - whole.y, ..whole }.cut(&was), &chat, &mut hits); }
+    if tops { crate::foot::head(a, cv, id, Rect { h: area.y - whole.y, ..whole }.cut(&was), &chat, c.top, &mut hits); }
     // Where it works.
     crate::foot::paint(a, cv, id, Rect::new(bx.x + z(6.0), bx.y + ch + z(4.0), w - z(12.0), z(24.0)), fresh, &chat, &mut hits);
     if let Some((i, y)) = card { prompt_card(cv, &c, i, y, area, &t, k, &mut hits); }

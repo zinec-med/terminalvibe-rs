@@ -1441,7 +1441,7 @@ impl App {
     fn leave(&mut self, h: &Hit, had: Option<(usize, String)>, text: bool) {
         use crate::chat::On::*; use crate::shelf::On as S;
         if self.menu.is_none() && self.dialog.is_none() && self.sheet.is_none() { if let Some(id) = self.chat_active() {
-            let off = match h { Hit::Chat(t, Input | Btn(_) | Hint(_)) if *t == id => false, Hit::Chat(t, Bar) if *t == id => return, Hit::Chat(..) | Hit::None | Hit::Title | Hit::Pins | Hit::Folder(_) | Hit::Shelf(S::Body | S::Sec(_) | S::More(_) | S::Settle(_) | S::Unpin(_) | S::Kids(_)) => true, _ => false };
+            let off = match h { Hit::Chat(_, Btn(_) | Hint(_)) => false, /* (It may have opened another chat, to write in.) */ Hit::Chat(t, Input) if *t == id => false, Hit::Chat(t, Bar) if *t == id => return, Hit::Chat(..) | Hit::None | Hit::Title | Hit::Pins | Hit::Folder(_) | Hit::Shelf(S::Body | S::Sec(_) | S::More(_) | S::Settle(_) | S::Unpin(_) | S::Kids(_)) => true, _ => false };
             if let Some(c) = self.chats.get_mut(&id) { if c.off != off { c.off = off; c.news = true; self.caret_at = Instant::now(); self.blink_on = true; } } return;
         } }
         if self.menu.is_some() { return; } let looks = self.dialog.is_none() && self.sheet.as_ref().is_some_and(|s| s.searching()); let now = self.wrote(h); let same = matches!((&had, &now), (Some(a), Some(b)) if a == b); let Some(f) = self.typing() else { return };

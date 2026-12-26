@@ -110,7 +110,12 @@ fn words(t: &str) -> Vec<&str> {
 impl<'a> Lay<'a> {
     pub fn new(f: &'a mut Fonts, t: &'a Theme, k: f32, pics: &'a mut Shown) -> Lay<'a> { Lay { f, t, k, p: Part::default(), y: 0.0, pics, spots: vec![] } }
     pub fn z(&self, v: f32) -> i32 { (v * self.k).round() as i32 }
-    pub fn done(mut self) -> Part { self.p.h = self.y.ceil() as i32; self.p }
+    pub fn done(mut self) -> Part {
+        #[cfg(debug_assertions)] if std::env::var_os("TV_CENTRE").is_some() { for o in &self.p.ops { if let Op::Icon(x, y, code, size, _) = o { if let Some((r, d)) = self.p.hits.iter().filter(|h| h.0.has(*x as i32, *y as i32)).min_by_key(|h| h.0.w * h.0.h) {
+            let (dx, dy) = (x - r.x as f32 - r.w as f32 / 2.0, y - r.y as f32 - r.h as f32 / 2.0); let square = (r.w as f32) < 1.5 * r.h as f32; if (r.h as f32) < 64.0 * self.k && (dy.abs() > 0.51 || square && dx.abs() > 0.51) { eprintln!("[centre] flow U+{code:x} {size:.1} in {}x{} off {} {dy:+.2} {:.60}", r.w, r.h, if square { format!("{dx:+.2}") } else { "-".into() }, format!("{d:?}")); }
+        } } } }
+        self.p.h = self.y.ceil() as i32; self.p
+    }
     pub fn width(&mut self, t: &str, weight: usize, size: f32) -> f32 { self.f.line(t, weight, size).1 }
     /// Where the letters stand in a line of a height.
     pub fn base(&self, y: f32, lh: f32, size: f32, mono: bool) -> i32 { let s = size * self.k; let (a, d) = if mono { ((0.955 * s).round(), (0.245 * s).round()) } else { ((0.92 * s).round(), (0.22 * s).round()) }; (y + (lh * self.k - a - d) / 2.0 + a).round() as i32 }
@@ -420,6 +425,22 @@ impl Part {
     pub fn as_shown(&self) -> Option<&str> { let s = self.said.last().filter(|s| !s.mine)?; Some(self.text.get(s.text.0..s.text.1)?.trim()).filter(|t| !t.is_empty()) }
     /// Before the operations of another part come after these.
     fn keep(&mut self, l: &[Said]) { let (o, t) = (self.ops.len(), self.text.len()); self.said.extend(l.iter().map(|s| Said { ops: (s.ops.0 + o, s.ops.1 + o), text: (s.text.0 + t, s.text.1 + t), mine: s.mine })); }
+    /// What the text from one place to another takes up: from where to where across, and its top and end.
+    pub fn extent(&self, f: &mut Fonts, from: usize, to: usize) -> Option<(i32, i32, i32, i32)> {
+        let mut all: Option<(i32, i32, i32, i32)> = None;
+        for o in &self.ops {
+            let r = match o {
+                Op::Box(b) if b.text.0 < b.text.1 && from < b.text.1 && to > b.text.0 => (b.r.x, b.r.x + b.r.w, b.r.y, b.r.y + b.r.h),
+                Op::Text { x, t, size, at, base, .. } | Op::Mono { x, t, size, at, base, .. } if *at != NONE && from < *at as usize + t.len() && to > *at as usize => {
+                    let (at, weight) = (*at as usize, if let Op::Text { weight, .. } = o { Some(*weight) } else { None }); let mut w = |i: usize| { let t = &t[..edge(t, i.saturating_sub(at))]; match weight { Some(w) => f.line(t, w, *size).1, None => t.chars().map(cells).sum::<usize>() as f32 * 0.6 * size } };
+                    ((x + w(from)) as i32, (x + w(to)) as i32, base - size.round() as i32, base + (size * 0.3) as i32)
+                }
+                _ => continue,
+            };
+            all = Some(all.map_or(r, |a| (a.0.min(r.0), a.1.max(r.1), a.2.min(r.2), a.3.max(r.3))));
+        }
+        all
+    }
     /// Where a place in the text is: from the left, and the line it stands on.
     pub fn spot(&self, f: &mut Fonts, i: usize) -> Option<(f32, i32)> {
         let mut last = None;

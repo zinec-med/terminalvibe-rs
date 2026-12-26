@@ -66,8 +66,19 @@ fn paint_(a: &mut App, px: &mut [u32], age: u8) -> (bool, Vec<Rect>) {
         cv.typed.clear(); overlay(a, &mut cv, false); a.writes = std::mem::take(&mut cv.typed); let new = std::mem::take(&mut cv.areas); a.popped.append(&mut cv.pops); a.areas.extend(new); a.reels = std::mem::take(&mut cv.reels); a.motion.behind.px = cv.kept.take().unwrap_or_default();
     } else if a.motion.behind.on { a.motion.behind = Default::default(); }
     a.covers = std::mem::take(&mut cv.under); if cv.spot.is_some() { a.spot = cv.spot; a.beam = cv.beam.take(); } a.fonts = fonts;
+    #[cfg(debug_assertions)] middles(a);
     a.all = std::mem::take(&mut a.again);
     if all { (true, vec![]) } else { (false, done) }
+}
+
+/// With TV_CENTRE set: tells which icons are not in the middle of the button they are in, and where they are drawn.
+#[cfg(debug_assertions)] fn middles(a: &App) {
+    static TOLD: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(vec![]); let l = std::mem::take(&mut *crate::paint::ICONS_AT.lock().unwrap()); if std::env::var_os("TV_CENTRE").is_none() { return; }
+    for (x, y, size, code, at) in l {
+        let Some((r, h)) = a.hits.iter().filter(|h| h.0.has(x as i32, y as i32)).min_by_key(|h| h.0.w as i64 * h.0.h as i64) else { continue }; if r.h as f32 > 64.0 * a.scale { continue; }
+        let (dx, dy) = (x - r.x as f32 - r.w as f32 / 2.0, y - r.y as f32 - r.h as f32 / 2.0); let square = (r.w as f32) < 1.5 * r.h as f32; if dy.abs() <= 0.51 && (!square || dx.abs() <= 0.51) { continue; }
+        let s = format!("[centre] {}:{} U+{code:x} {size:.1} in {}x{} off {} {dy:+.2} {:.60}", at.file(), at.line(), r.w, r.h, if square { format!("{dx:+.2}") } else { "-".into() }, format!("{h:?}")); let mut t = TOLD.lock().unwrap(); if !t.contains(&s) { eprintln!("{s}"); t.push(s); }
+    }
 }
 
 /// The band of light that crosses the open tab while its agent works.
@@ -330,7 +341,7 @@ fn chrome(a: &mut App, cv: &mut Canvas) {
         cv.fill(head, hb); cv.fill(Rect { y: head.y + head.h - one, h: one, ..head }, soft(t.line_side, t.bg));
         hits.push((head, Hit::Bar(g.id.clone())));
         let small = p.rect.w < z(300.0);
-        let flip = flips.get(&g.id).copied().unwrap_or(0); let aw = if small { z(73.0) } else { z(169.0) } + if flip > 0 { z(32.0) } else { 0 };
+        let flip = flips.get(&g.id).copied().unwrap_or(0); let split = now.as_ref().is_some_and(|w| w.max.is_some() || w.groups().len() > 1); let aw = if small { z(73.0) } else if split { z(169.0) } else { z(137.0) } + if flip > 0 { z(32.0) } else { 0 };
         let tabs = Rect { w: (head.w - aw).max(0), ..head };
         let was = cv.clip; cv.clip = tabs;
         let widths: Vec<i32> = g.tabs.iter().map(|x| if !g.on_bar(x) { 0 } else { (cv.width(&crate::veil::tab(x), MEDIUM, sz) + z(12.0) + z(34.0) + if agent(&x.id).is_some() || !x.plain() { z(20.0) } else { 0 } + if x.is("locked") { z(21.0) } else { 0 } + if a.progress.contains_key(&x.id) { z(20.0) } else { 0 }).clamp(z(100.0), z(220.0)) }).collect();
@@ -427,7 +438,7 @@ fn chrome(a: &mut App, cv: &mut Canvas) {
         let g = g.id.clone();
         let max = now.as_ref().is_some_and(|w| w.max.is_some());
         let l = if small { vec![(PLUS, Hit::Plus(g.clone())), (DOTS, Hit::More(g))] } else { vec![(PLUS, Hit::Plus(g.clone())), (GLOBE, Hit::Globe(g.clone())), (SPLIT_H, Hit::Right(g.clone())), (SPLIT_V, Hit::Down(g.clone())), (if max { SMALL } else { FULL }, Hit::Full(g))] };
-        let l = if flip > 0 { let mut l = l; let Hit::Plus(g) = l[0].1.clone() else { unreachable!() }; l.push((crate::icons::icon(if flip == 1 { "terminal-window" } else { "chats-circle" }), Hit::Flip(g))); l } else { l };
+        let mut l = l; /* One pane alone fills the place already. */ if !split { l.retain(|b| !matches!(b.1, Hit::Full(_))); } let l = if flip > 0 { let mut l = l; let Hit::Plus(g) = l[0].1.clone() else { unreachable!() }; l.push((crate::icons::icon(if flip == 1 { "terminal-window" } else { "chats-circle" }), Hit::Flip(g))); l } else { l };
         for (i, (icon, hit)) in l.into_iter().enumerate() { button(cv, &mut hits, Rect::new(ax + z(7.0) + z(32.0 * i as f32), head.y + z(1.5), z(28.0), z(28.0)), icon, 15.0, false, false, hit, soft(t.muted, hb)); }
     }
     a.logos = logos;

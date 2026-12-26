@@ -32,6 +32,8 @@ fn over(d: &mut u32, c: Rgb, a: u32) { // a: 0..=255
     let g = ((c & 0xff00) * a + (*d & 0xff00) * i) >> 8 & 0xff00;
     *d = rb | g;
 }
+/// (For the check that every icon is in the middle of its button.)
+#[cfg(debug_assertions)] pub static ICONS_AT: std::sync::Mutex<Vec<(f32, f32, f32, u32, &'static std::panic::Location<'static>)>> = std::sync::Mutex::new(vec![]);
 impl<'a> Canvas<'a> { pub fn new(px: &'a mut [u32], w: i32, clip: Rect, fonts: &'a mut Fonts) -> Canvas<'a> { Canvas { px, w, clip, fonts, reach: None, skip: false, kept: None, frosted: false, typed: vec![], spot: None, dark: false, beam: None, areas: vec![], reels: vec![], limit: None, pops: vec![], held: None, under: vec![] } } }
 impl Canvas<'_> {
     /// The list for the graphics card, where that draws: there are no pixels then.
@@ -243,7 +245,9 @@ impl Canvas<'_> {
         match self.fonts.cut(t, w, weight, size) { None => { self.text(x, base, t, weight, size, c); } Some(s) => { self.text(x, base, &s, weight, size, c); } }
     }
     /// An icon with its middle at a point.
+    #[track_caller]
     pub fn icon(&mut self, cx: f32, cy: f32, code: u32, size: f32, c: Rgb, mirror: bool) {
+        #[cfg(debug_assertions)] ICONS_AT.lock().unwrap().push((cx, cy, size, code, std::panic::Location::caller()));
         // To stop: a filled square, not the font's ring.
         if code == crate::icons::STOP { let n = (size * 0.62).round().max(2.0); let r = Rect::new((cx - n / 2.0).round() as i32, (cy - n / 2.0).round() as i32, n as i32, n as i32); return self.round(r, size / 7.0, c, 1.0, 2.0); }
         // The icon font fills its square: 24 units, up from the baseline.

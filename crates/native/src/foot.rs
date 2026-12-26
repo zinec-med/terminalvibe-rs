@@ -5,6 +5,7 @@ use crate::font::{MEDIUM, REGULAR};
 use crate::icons::icon;
 use crate::menu::{Item, Menu};
 use crate::paint::{Canvas, Rect};
+use crate::theme::mix;
 use crate::view::{cut_to, mono};
 use crate::{tell, Ev};
 use serde_json::{json, Value};
@@ -97,14 +98,17 @@ pub fn paint(a: &mut App, cv: &mut Canvas, id: &str, r: Rect, fresh: bool, chat:
     if let Some(s) = turns { a.spins.push(s); }
 }
 /// The top of a chat: its project and name, how much isn't committed, and a menu about its folder.
-pub fn head(a: &mut App, cv: &mut Canvas, id: &str, r: Rect, chat: &Value, hits: &mut Vec<(Rect, On)>) {
+pub fn head(a: &mut App, cv: &mut Canvas, id: &str, r: Rect, chat: &Value, top: i32, hits: &mut Vec<(Rect, On)>) {
     let (t, k) = (a.theme.clone(), a.scale); let z = |v: f32| (v * k).round() as i32; let was = cv.clip; cv.clip = r; let cwd = a.chat_cwd(id); let none = cwd.is_empty() || chat["scratch"] == true; let is = |a: &App, b: &'static str| a.hover == Hit::Chat(id.into(), On::Btn(b)); let mut right = r.x + r.w - z(80.0);
     if !none { let b = Rect::new(right - z(28.0), r.y + z(6.0), z(28.0), z(28.0)); let hot = is(a, "about"); if hot { cv.round(b, 10.0 * k, t.hover, 1.0, 4.0); } cv.icon(b.x as f32 + 14.0 * k, b.y as f32 + 14.0 * k, icon("info"), 15.0 * k, if hot { t.fg } else { t.muted }, false); hits.push((b, On::Btn("about"))); right = b.x - z(2.0);
         if let Some((x, y)) = a.sum_known(&cwd).filter(|_| r.w > z(420.0)) { let (x, y) = (format!("+{x}"), format!("\u{2212}{y}")); let one = 0.6 * 11.5 * k; let (wx, wy) = ((x.len() as f32 * one).ceil() as i32, (y.chars().count() as f32 * one).ceil() as i32); let b = Rect::new(right - wx - wy - z(24.0), r.y + z(6.0), wx + wy + z(24.0), z(28.0)); let hot = is(a, "sum"); if hot { cv.round(b, 10.0 * k, t.hover, 1.0, 4.0); } let y0 = b.y + z(18.0); cv.mono(b.x + z(9.0), y0, wx + 2, &x, 11.5 * k, crate::flow::success(&t)); cv.mono(b.x + z(15.0) + wx, y0, wy + 2, &y, 11.5 * k, t.error); hits.push((b, On::Btn("sum"))); right = b.x - z(2.0); } }
     let mut x = r.x + z(14.0); let base = r.y + z(24.6); let cy = r.y as f32 + 20.0 * k; let title = chat["title"].as_str().filter(|s| !s.is_empty()).unwrap_or("New thread"); let room = right - z(10.0) - x;
     if room > z(60.0) { if !none { let name = crate::panel::base(&crate::veil::work(&cwd)).to_owned(); let n = cv.width(&name, REGULAR, 13.0 * k).min(room / 2 - z(30.0)); if room > z(200.0) { crate::shelf::project_mark(a, cv, &cwd, false, x as f32 + 8.0 * k, cy, 14.0, 15.0, 1.0, t.bg); x += z(23.0); cv.fit(x, base, n + 1, &name, REGULAR, 13.0 * k, t.muted); x += n + z(8.0); x += cv.text(x, base, "/", REGULAR, 13.0 * k, t.dim) + z(8.0); } } cv.fit(x, base, right - z(10.0) - x, &crate::veil::work(title), MEDIUM, 13.0 * k, t.fg); }
+    under(cv, r, top, &t, k);
     cv.clip = was;
 }
+/// The line under a chat's head: there once something has scrolled beneath it, and it comes with the first points of the way.
+pub fn under(cv: &mut Canvas, r: Rect, top: i32, t: &crate::theme::Theme, k: f32) { let gone = (top as f32 / (14.0 * k)).clamp(0.0, 1.0); if gone > 0.0 { let one = (k.round() as i32).max(1); cv.fill(Rect::new(r.x, r.y + r.h - one, r.w, one), mix(t.bg, t.line, gone)); } }
 impl App {
     /// What can be done with the folder of a chat.
     pub fn about_menu(&mut self, id: &str) {

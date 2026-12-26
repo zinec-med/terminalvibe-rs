@@ -121,6 +121,11 @@ fn ready(dir: &Path) {
         for p in l.iter().filter(|p| tv_core::procs::alive(**p)) { #[cfg(unix)] unsafe { libc::kill(*p, libc::SIGKILL); } #[cfg(windows)] tv_core::sys::kill_tree(*p); } std::thread::sleep(Duration::from_millis(30));
     }
     for n in ["Sessions", "Sessions_Encrypted"] { let _ = std::fs::remove_dir_all(dir.join("Default").join(n)); }
+    // Brave asks an archive about each page that isn't found, for a button nobody sees here. (There is an option against it, but some versions, 1.90 for one, stop at their first window with it.)
+    if dir.file_name().is_some_and(|n| n.to_string_lossy().contains("brave")) {
+        let f = dir.join("Default").join("Preferences"); let t = std::fs::read_to_string(&f); let v = match &t { Ok(t) => serde_json::from_str::<Value>(t).ok(), Err(_) => Some(json!({})) };
+        if let Some(mut v) = v.filter(|v| v.is_object() && v["brave"]["wayback_machine_enabled"] != false) { if v["brave"].is_null() { v["brave"] = json!({}); } if v["brave"].is_object() { v["brave"]["wayback_machine_enabled"] = false.into(); let _ = std::fs::create_dir_all(dir.join("Default")); let _ = std::fs::write(&f, v.to_string()); } }
+    }
 }
 /// What it takes to have this browser draw in its window (see `drawn`), as found out before: for this version of it.
 pub fn draws(exe: &Path) -> u32 { let t = std::fs::read_to_string(profile(exe).with_extension("drawn")).unwrap_or_default(); t.split_once(' ').filter(|t| t.0 == build(exe)).and_then(|t| t.1.trim().parse().ok()).unwrap_or(0) }
@@ -138,6 +143,15 @@ fn settle_in(dir: &Path, brave: bool) {
     if strip { if !v["brave"].is_object() { v["brave"] = json!({}); } if !v["brave"]["sidebar"].is_object() { v["brave"]["sidebar"] = json!({}); } v["brave"]["sidebar"]["sidebar_show_option"] = 3.into(); } if had.is_err() { let _ = std::fs::create_dir_all(dir.join("Default")); } let _ = std::fs::write(&f, v.to_string());
 }
 /// Start it. `k`: the window's scale.
+/// What was asked for of a page's window: `clip` in the page's own pixels from the corner of what is seen, as big as the engine would have made it.
+fn part(png: &str, with: &Value, k: f64, z: f64) -> Option<String> {
+    let all = image::load_from_memory(&tv_core::util::unb64(png)?).ok()?.to_rgb8(); let (w, h) = (all.width() as f64, all.height() as f64); let c = &with["clip"]; let f = |n: &str| c[n].as_f64(); let to = k * z;
+    let (x, y) = ((f("x").unwrap_or(0.0) * to).round().clamp(0.0, w - 1.0), (f("y").unwrap_or(0.0) * to).round().clamp(0.0, h - 1.0)); let (cw, ch) = (f("width").map_or(w, |v| (v * to).round()).clamp(1.0, w - x), f("height").map_or(h, |v| (v * to).round()).clamp(1.0, h - y));
+    let by = f("scale").unwrap_or(1.0) / z; let n = |v: f64| (v * by).round().max(1.0) as u32; let mut p = image::imageops::crop_imm(&all, x as u32, y as u32, cw as u32, ch as u32).to_image();
+    if (by - 1.0).abs() > 0.001 { p = image::imageops::resize(&p, n(cw), n(ch), if by < 1.0 { image::imageops::FilterType::Triangle } else { image::imageops::FilterType::CatmullRom }); }
+    let mut o = std::io::Cursor::new(vec![]); if with["format"] == "jpeg" { image::codecs::jpeg::JpegEncoder::new_with_quality(&mut o, with["quality"].as_f64().unwrap_or(80.0).clamp(1.0, 100.0) as u8).encode_image(&p).ok()?; } else { p.write_to(&mut o, if with["format"] == "webp" { image::ImageFormat::WebP } else { image::ImageFormat::Png }).ok()?; }
+    Some(tv_core::util::b64(&o.into_inner()))
+}
 /// `own`: its windows are to be in ours. `stage`: how often it has stopped before it said anything. The second time it gets only what it can't do without, from the third on an empty profile too.
 pub fn start(exe: &Path, k: f32, turn: u32, own_windows: bool, stage: u32, way: u32) -> std::io::Result<(Child, Box<dyn Write + Send>)> {
     let (theirs, to) = std::io::pipe()?; let (mut from, out) = std::io::pipe()?;
@@ -157,12 +171,14 @@ pub fn start(exe: &Path, k: f32, turn: u32, own_windows: bool, stage: u32, way: 
     // On Windows some start themselves once more, and lose the line to us: as somebody else when this program is run by an administrator, or (Edge) to be rid of a compatibility mode.
     if cfg!(windows) { c.args(["--do-not-de-elevate", "--edge-skip-compat-layer-relaunch"]); }
     if way == crate::drawn::PLAIN { c.arg("--disable-direct-composition"); }
+    // A browser that hasn't been updated for a while says so in a bubble over the page. It is updated as ever, just not from here.
+    c.arg("--simulate-outdated-no-au=Tue, 31 Dec 2099 23:59:59 GMT");
     if stage > 0 { c.arg("--disable-features=BackForwardCache,CalculateNativeWinOcclusion,Translate,BraveWorkaroundNewWindowFlash"); }
     else {
         c.args(["--disable-component-update", "--disable-background-networking", "--disable-sync", "--disable-domain-reliability", "--no-pings", "--disable-extensions", "--disable-features=BackForwardCache,SpareRendererForSitePerProcess,AutofillServerCommunication,AimServerEligibilityEnabled,AimServerRequestOnStartupEnabled,AimEnabled,NetworkTimeServiceQuerying,PreconnectToSearch,OptimizationHints,MediaRouter,Translate,CalculateNativeWinOcclusion,PreloadTopChromeWebUI,BraveWorkaroundNewWindowFlash,InitialWebUI,WebUIReloadButton,WebUIOmniboxPopup",
             // Parts of it nobody sees here, each a process of its own.
             "--disable-component-extensions-with-background-pages", "--disable-default-apps"]);
-        if exe.file_stem().is_some_and(|n| n.to_string_lossy().to_lowercase().contains("brave")) { c.args(["--disable-brave-rewards-extension", "--disable-brave-wayback-machine-extension", "--disable-webtorrent-extension", "--disable-brave-update"]); }
+        if exe.file_stem().is_some_and(|n| n.to_string_lossy().to_lowercase().contains("brave")) { c.args(["--disable-brave-rewards-extension", "--disable-webtorrent-extension", "--disable-brave-update"]); }
     }
     c.arg(format!("--user-data-dir={}", dir.display())).arg(format!("--force-device-scale-factor={k}"));
     // It is the user who browses: without this, a browser with another program at its controls tells each page that a robot is there, and sites answer
@@ -526,6 +542,17 @@ impl Driver {
                 let mut with = s["params"].clone();
                 // Agents point at the page's own pixels: a browser's zoom is reckoned with by itself, this one isn't.
                 let z = self.full(&id); if matches!(st(s, "method"), "Input.dispatchMouseEvent" | "Input.dispatchDragEvent") && s["sessionId"].is_null() { for k in ["x", "y"] { if let Some(n) = with[k].as_f64() { with[k] = json!(n * z); } } } for k in ["deltaX", "deltaY"] { if let Some(n) = with[k].as_f64() { with[k] = json!(n / z); } }
+                // A picture of a part of a page, or of one that is zoomed, makes the engine lay the page out anew for a moment: in a window that is seen, it flashes at another size.
+                // So the window's own picture is asked for, and the rest is done here.
+                if self.own && st(s, "method") == "Page.captureScreenshot" && s["sessionId"].is_null() && with["captureBeyondViewport"] != true && (with["clip"].is_object() || (z - 1.0).abs() > 0.001) {
+                    if n.as_u64().is_none_or(|n| n < crate::hands::OURS) && with["clip"].is_null() { with["fromSurface"] = false.into(); } else {
+                        let (k, turn, first, line) = (self.k as f64, self.turn, with.clone(), l.clone());
+                        return self.ask(&l, "Page.captureScreenshot", json!({ "format": "png", "optimizeForSpeed": true, "fromSurface": false }), move |d, r| {
+                            let Some(c) = r["result"]["data"].as_str().map(str::to_owned) else { return d.ask(&line, "Page.captureScreenshot", first, move |d, mut r| { r["id"] = n; d.say(&i, json!({ "is": "cdp", "got": r })); }) };
+                            std::thread::spawn(move || { let got = match part(&c, &first, k, z) { Some(c) => json!({ "id": n, "result": { "data": c } }), None => json!({ "id": n, "error": { "message": "The page's picture couldn't be read" } }) }; if TURN.load(SeqCst) == turn { tell(Ev::Web(json!({ "page": i, "is": "cdp", "got": got }))); } });
+                        });
+                    }
+                }
                 self.ask(&l, st(s, "method"), with, move |d, mut r| { r["id"] = n; d.say(&i, json!({ "is": "cdp", "got": r })); }); }
             _ => {}
         }
