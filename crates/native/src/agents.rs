@@ -142,8 +142,7 @@ impl Settings {
         let ground = mix(p.t.bg, p.t.fg, 0.03); match a.logos.get(bin, n) { Some(l @ Logo::Shape(_)) => cv.logo(x, y, n, l, mix(c.unwrap_or(p.t.fg), ground, dim)), Some(Logo::Picture(m)) if plain => { let m = Logo::Shape(m.chunks(4).map(|p| p[3]).collect()); cv.logo(x, y, n, &m, p.t.fg) } Some(l) => cv.logo(x, y, n, l, p.t.fg), None => cv.icon((x * 2 + n) as f32 / 2.0, (y * 2 + n) as f32 / 2.0, icon("robot"), n as f32, p.t.muted, false) }
     }
     fn toggle(&mut self, a: &mut App, cv: &mut Canvas, p: &Pen, x: i32, y: i32, g: &Agent) {
-        let r = Rect::new(x, y, p.z(32.0), p.z(18.0)); let on = self.is_on(g); cv.round(r, 9.0 * p.k, if on { p.t.accent } else { mix(mix(p.t.bg, p.t.fg, 0.03), p.t.fg, 0.14) }, 1.0, 4.0);
-        cv.round(Rect::new(x + p.z(if on { 16.0 } else { 2.0 }), y + p.z(2.0), p.z(14.0), p.z(14.0)), 6.5 * p.k, 0xffffff, 1.0, 4.0); self.hot(a, cv, p, r.inset(-p.z(6.0)), Hot::Do("prov-on", g.id.clone()));
+        let r = Rect::new(x, y, p.z(30.0), p.z(18.0)); p.look().switch(cv, x, y, self.is_on(g) as u8 as f32, 1.0, p.look().well()); self.hot(a, cv, p, r.inset(-p.z(6.0)), Hot::Do("prov-on", g.id.clone()));
     }
     fn little(&mut self, a: &mut App, cv: &mut Canvas, p: &Pen, x: i32, y: i32, l: &str, glyph: &str, on: bool, h: Hot) -> i32 {
         let w = Self::little_width(cv, p, l, glyph); let r = Rect::new(x, y, w, p.z(30.0)); let hot = self.hot(a, cv, p, r, h); if hot || on { cv.round(r, 16.0 * p.k, p.t.hover, 1.0, 4.0); } cv.frame(r, 16.0 * p.k, p.k, p.t.border);

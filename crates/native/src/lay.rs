@@ -29,7 +29,7 @@ fn around(l: &[Rect]) -> Rect { l.iter().copied().reduce(|a, b| { let (x, y) = (
 /// What is solid of a box with round corners: strips that follow them, so that a button in a corner can be clicked as well.
 pub fn solid(r: Rect, rad: f32) -> Vec<Rect> {
     let n = (rad.ceil() as i32).min(r.w / 2).min(r.h / 2).max(0); let mut l = vec![Rect { y: r.y + n, h: r.h - 2 * n, ..r }]; let step = (n / 8).max(1); let mut y = 0;
-    while y < n { let h = step.min(n - y); let up = rad - y as f32; let x = (rad - (rad * rad - up * up).max(0.0).sqrt()).ceil() as i32; let s = Rect { x: r.x + x, w: r.w - 2 * x, y: r.y + y, h }; if s.w > 0 { l.push(s); l.push(Rect { y: r.y + r.h - y - h, ..s }); } y += h; }
+    while y < n { let h = step.min(n - y); let up = rad - y as f32; let x = (rad - (rad.powi(4) - up.powi(4)).max(0.0).sqrt().sqrt()).ceil() as i32; let s = Rect { x: r.x + x, w: r.w - 2 * x, y: r.y + y, h }; if s.w > 0 { l.push(s); l.push(Rect { y: r.y + r.h - y - h, ..s }); } y += h; }
     l.retain(|r| r.w > 0 && r.h > 0); l
 }
 /// The same painted on black and on white: how much of what is beneath shows through, and the color without that.

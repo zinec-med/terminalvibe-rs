@@ -35,10 +35,10 @@ impl Look {
     pub fn focus_ring(&self, cv: &mut Canvas, r: Rect, rad: f32) { cv.frame(r.inset(-self.z(2.0)), (rad + 2.0) * self.k, 2.0 * self.k, mix(self.t.bg, self.t.accent, 0.45)); }
     pub fn button_width(&self, cv: &mut Canvas, label: &str, glyph: &str) -> i32 {
         let text = if label.is_empty() { 0 } else { cv.width(label, MEDIUM, 13.0 * self.k) };
-        if label.is_empty() { self.z(32.0) } else { text + self.z(22.0) + if glyph.is_empty() { 0 } else { self.z(19.0) } }
+        if label.is_empty() { self.z(28.0) } else { text + self.z(22.0) + if glyph.is_empty() { 0 } else { self.z(19.0) } }
     }
     pub fn button(&self, cv: &mut Canvas, r: Rect, label: &str, glyph: &str, tone: Tone, s: State) {
-        let (t, k) = (&self.t, self.k); let rad = 16.0 * k; let bare = tone == Tone::Ghost;
+        let (t, k) = (&self.t, self.k); let rad = 10.0 * k; let bare = tone == Tone::Ghost;
         let solid = match tone { Tone::Primary => Some(t.accent), _ => None };
         let ink = match tone { Tone::Primary => self.on_accent(), Tone::Danger | Tone::Good | Tone::Warn => self.colour(tone), _ => t.fg };
         let ink = if s.off { mix(ink, solid.unwrap_or(t.bg), 0.55) } else { ink };
@@ -46,19 +46,19 @@ impl Look {
         else {
             let over = if matches!(tone, Tone::Danger | Tone::Good | Tone::Warn) { mix(t.bg, ink, 0.14) } else { t.hover };
             if s.hot > 0.0 && !s.off { cv.round(r, rad, if s.held { t.active } else { over }, s.hot, 4.0); }
-            if !bare { cv.frame(r, rad, k, mix(t.border, mix(t.bg, t.fg, 0.24), s.hot)); }
+            if !bare { if s.hot <= 0.0 && tone == Tone::Plain { cv.round(r, rad, self.well(), 1.0, 4.0); } cv.frame(r, rad, k, mix(mix(t.bg, t.fg, 0.11), mix(t.bg, t.fg, 0.18), s.hot)); }
         }
-        if s.focus { self.focus_ring(cv, r, 16.0); }
+        if s.focus { self.focus_ring(cv, r, 10.0); }
         let text = if label.is_empty() { 0 } else { cv.width(label, MEDIUM, 13.0 * k) }; let mark = if glyph.is_empty() { 0 } else { self.z(13.0) }; let gap = if text > 0 && mark > 0 { self.z(6.0) } else { 0 };
         let mut x = r.x + (r.w - text - mark - gap) / 2; let mid = r.y as f32 + r.h as f32 / 2.0;
         if mark > 0 { cv.icon(x as f32 + 6.5 * k, mid, icon(glyph), if text > 0 { 13.0 } else { 15.0 } * k, ink, false); x += mark + gap; }
         if text > 0 { cv.text(x, r.y + r.h / 2 + self.z(4.6), label, MEDIUM, 13.0 * k, ink); }
     }
-    /// 36 by 20 points. `on` goes from 0 to 1 as it slides over; `dim`: how faded it is, on `ground`.
+    /// 30 by 18 points. `on` goes from 0 to 1 as it slides over; `dim`: how faded it is, on `ground`. Off, the knob is grey: a white one would look switched on.
     pub fn switch(&self, cv: &mut Canvas, x: i32, y: i32, on: f32, dim: f32, ground: Rgb) {
-        let r = Rect::new(x, y, self.z(36.0), self.z(20.0)); let off = mix(ground, self.t.fg, 0.11);
-        cv.round(r, 10.0 * self.k, mix(mix(off, self.t.accent, on), ground, dim), 1.0, 4.0);
-        cv.round(Rect::new(x + self.z(2.0 + 16.0 * on), y + self.z(2.0), self.z(16.0), self.z(16.0)), 7.0 * self.k, mix(0xffffff, ground, dim), 1.0, 4.0);
+        let r = Rect::new(x, y, self.z(30.0), self.z(18.0)); let off = mix(ground, self.t.fg, 0.13); let knob = if crate::theme::dark(self.t.bg) { mix(self.t.muted, self.t.bg, on) } else { self.t.bg };
+        cv.round(r, 9.0 * self.k, mix(mix(off, self.t.accent, on), ground, dim), 1.0, 4.0);
+        cv.round(Rect::new(x + self.z(2.0 + 12.0 * on), y + self.z(2.0), self.z(14.0), self.z(14.0)), 7.0 * self.k, mix(knob, ground, dim), 1.0, 4.0);
     }
     /// A box to tick, 16 points wide; `round`: one of several, of which one is on.
     pub fn check(&self, cv: &mut Canvas, r: Rect, on: f32, round: bool, s: State) {
@@ -74,21 +74,21 @@ impl Look {
     }
     /// `v`: 0 to 1. The knob is 16 points wide.
     pub fn slider(&self, cv: &mut Canvas, r: Rect, v: f32, s: State, ground: Rgb) {
-        let (t, k) = (&self.t, self.k); let mid = r.y + r.h / 2; let line = Rect::new(r.x, mid - self.z(2.0), r.w, self.z(4.0)); cv.round(line, 2.0 * k, mix(ground, t.fg, 0.11), 1.0, 2.0);
+        let (t, k) = (&self.t, self.k); let mid = r.y + r.h / 2; let line = Rect::new(r.x, mid - self.z(3.0), r.w, self.z(6.0)); cv.round(line, 3.0 * k, mix(ground, t.fg, 0.14), 1.0, 2.0);
         let n = self.z(16.0); let c = Rect::new(r.x + ((r.w - n) as f32 * v.clamp(0.0, 1.0)).round() as i32, mid - n / 2, n, n); let ink = if s.off { mix(t.accent, ground, 0.5) } else { t.accent };
-        if s.focus { cv.round(c.inset(-self.z(2.0)), 10.0 * k, t.accent, 0.35, 2.0); }
-        cv.round(c, 8.0 * k, ground, 1.0, 2.0); cv.round(c.inset(self.z(2.0)), 6.0 * k, mix(ink, 0xffffff, 0.15 * s.hot), 1.0, 2.0);
+        cv.round(Rect { w: c.x + n / 2 - r.x, ..line }, 3.0 * k, ink, 1.0, 2.0); if s.focus { cv.round(c.inset(-self.z(3.0)), 11.0 * k, t.accent, 0.35, 2.0); }
+        cv.round(c, 8.0 * k, mix(ink, 0xffffff, 0.15 * s.hot), 1.0, 2.0); cv.round(c.inset(self.z(2.0)), 6.0 * k, t.bg, 1.0, 2.0);
     }
     /// What one types in stands on this. `bad`: what is in it can't be used.
     pub fn field_box(&self, cv: &mut Canvas, r: Rect, s: State, bad: bool) {
-        entry(cv, r, &self.t, self.k, 16.0, s.focus, s.hot, bad);
+        entry(cv, r, &self.t, self.k, 10.0, s.focus, s.hot, bad);
     }
     /// A list that drops down, closed.
     pub fn select(&self, cv: &mut Canvas, r: Rect, label: &str, indent: i32, open: bool, s: State) {
-        let (t, k) = (&self.t, self.k); cv.round(r, 16.0 * k, self.well(), 1.0, 4.0); if s.focus { self.focus_ring(cv, r, 16.0); }
-        let _ = open; cv.frame(r, 16.0 * k, k, mix(t.bg, t.fg, 0.14)); let x = r.x + self.z(13.0) + indent;
+        let (t, k) = (&self.t, self.k); cv.round(r, 10.0 * k, if s.hot > 0.0 || open { t.hover } else { self.well() }, 1.0, 4.0); if s.focus { self.focus_ring(cv, r, 10.0); }
+        cv.frame(r, 10.0 * k, k, mix(t.bg, t.fg, 0.11)); let x = r.x + self.z(11.0) + indent;
         cv.fit(x, r.y + r.h / 2 + self.z(5.0), r.x + r.w - self.z(29.0) - x, label, REGULAR, 14.0 * k, if s.off { t.dim } else { t.fg });
-        cv.icon((r.x + r.w) as f32 - 19.0 * k, r.y as f32 + r.h as f32 / 2.0, icon(if open { "caret-up" } else { "caret-down" }), 12.0 * k, t.muted, false);
+        cv.icon((r.x + r.w) as f32 - 14.0 * k, r.y as f32 + r.h as f32 / 2.0, icon("caret-down"), 13.0 * k, t.muted, false);
     }
     /// What a menu, a list or a dialog stands on, above everything else.
     pub fn sheet(&self, cv: &mut Canvas, r: Rect, rad: f32) { let (t, k) = (&self.t, self.k); cv.shadow(r, rad * k, 24.0 * k, self.z(8.0), 0.33); cv.round(r, rad * k, mix(t.bg, t.fg, 0.05), 1.0, 4.0); cv.frame(r, rad * k, k, t.border); }

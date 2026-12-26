@@ -171,7 +171,7 @@ pub fn rgba(p: &[u8]) -> u32 { (p[3] as u32) << 24 | (p[0] as u32) << 16 | (p[1]
             match q.k {
                 FILL => {}
                 ROUND => { let d = corner(fx, fy, r, p[0], p[1]); let d = if p[2] > 0.0 { d.min(p[2] - d) } else { d }; a *= (d + 0.5).clamp(0.0, 1.0); }
-                SHADE => { let t = ((corner(fx, fy, r, p[0], 2.0) + p[1]) / (2.0 * p[1])).clamp(0.0, 1.0); a *= t * t * (3.0 - 2.0 * t); }
+                SHADE => { let t = ((corner(fx, fy, r, p[0], 4.0) + p[1]) / (2.0 * p[1])).clamp(0.0, 1.0); a *= t * t * (3.0 - 2.0 * t); }
                 INK | DYE => { let u = if p[0] > 0.0 { r[0] - x as f32 } else { x as f32 + r[0] } as i32; let v = (y as f32 + r[1]) as i32; if q.k == INK { a *= self.ink[(v * SHEET + u) as usize] as f32 / 255.0; } else { let t = self.dye[(v * DYES + u) as usize]; c = rgb(t); a *= (t >> 24) as f32 / 255.0; } }
                 PIC => { let t = &self.pics[&pic]; let i = (y - r[1] as i32) * t.0 + x - r[0] as i32; let t = t.2[i as usize]; c = rgb(t); if p[2] == 0.0 { a *= (t >> 24) as f32 / 255.0; } if p[0] > 0.0 { a *= (corner(fx, fy, r, p[0], p[1]) + 0.5).clamp(0.0, 1.0); } }
                 GROW => { let t = &self.pics[&pic]; let (u, v) = (((fx - r[0]) / p[0] + r[0] - 0.5).clamp(0.0, (t.0 - 2) as f32), ((fy - r[1]) / p[0] + r[1] - 0.5).clamp(0.0, (t.1 - 2) as f32)); let (i, j) = (u as i32, v as i32); let (fu, fv) = (u.fract(), v.fract()); let g = |x: i32, y: i32| rgb(t.2[(y * t.0 + x) as usize]); let (l, m, n, o) = (g(i, j), g(i + 1, j), g(i, j + 1), g(i + 1, j + 1)); for k in 0..3 { c[k] = (l[k] * (1.0 - fu) + m[k] * fu) * (1.0 - fv) + (n[k] * (1.0 - fu) + o[k] * fu) * fv; } }

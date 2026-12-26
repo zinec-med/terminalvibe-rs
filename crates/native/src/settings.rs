@@ -61,8 +61,12 @@ const BITS: [&[Bit]; 9] = [
 /// A setting's value: in the state itself, or among those of the chats or of streamer mode.
 pub fn value(a: &App, key: &str) -> Value {
     let v = match key.split_once('.') { Some(("thread", k @ ("place" | "layout"))) => return tv_core::store::get(if k == "place" { "tv-threads-place" } else { "tv-threads-layout" }).map_or(json!(if k == "place" { "right" } else { "status" }), Value::from), Some(("tint", k)) => return json!(a.tint(k).unwrap_or_default()), Some(("thread", k)) => &a.set["threadSettings"][k], Some((_, k)) => &a.set["streamerSettings"][k], None => &a.set[key] };
-    if !v.is_null() { return v.clone(); }
+    if !v.is_null() { return v.clone(); } standard(key)
+}
+/// What it is when nothing was chosen.
+fn standard(key: &str) -> Value {
     match key {
+        "thread.place" => json!("right"), "thread.layout" => json!("status"),
         "thread.detail" => json!("answers"), "thread.branchPrefix" => json!("tv/"), "thread.suggest" => json!(true),
         "streamer.emails" | "streamer.usernames" | "notifyOnCommandFinish" | "notifyOnAsk" | "warnMemory" | "pageDialogs" | "notificationSound" | "animationsEnabled" | "showWsProcs" | "cursorBlink" => json!(true), "notifyWhen" => json!("tab"), "tabSwitch" => json!("order"), "terminalLinkTarget" => json!("tab"), "searchEngine" => json!("google"), "sidebarMode" => json!("normal"), "backgroundMode" => json!("none"),
         "fontFamily" => json!(FONTS[0].1), "fontSize" => json!(14), "lineHeight" => json!(1.2), "scrollback" => json!(10000), "cursorStyle" => json!("block"), "backgroundOpacity" | "chatBackgroundOpacity" => json!(0.85), "theme" => json!("graphite"), "colorScheme" => json!("dark"),
@@ -83,6 +87,10 @@ pub fn put(a: &mut App, key: &str, v: Value) {
         }
         None => { if key == "programPages" { tv_core::opens::set(v == true); } if key == "lowMem" { tv_core::config::set_low_memory(v == true); a.toast(crate::toasts::Toast::new(crate::toasts::Kind::Plain, "Low-memory mode applies after restart")); } a.choose(key, v); if key.starts_with("browser") { a.web_engine(); a.layout(); } }
     }
+}
+/// Those of a section that aren't as they come.
+fn changed(a: &App, cat: usize) -> Vec<&'static str> {
+    BITS[cat].iter().flat_map(|b| match b { Bit::Card(l) => *l, Bit::Streamer => &STREAMER[..], Bit::Type => &TYPE[..], _ => &[] }).filter(|r| matches!(r.ctl, Switch | Pick | Slide(..) | Tint | Back) && value(a, r.key) != standard(r.key)).map(|r| r.key).collect()
 }
 fn norm(t: &str) -> String { t.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ") }
 /// The picture beside a choice.
@@ -187,7 +195,7 @@ impl Settings {
     fn switch(cv: &mut Canvas, p: &Pen, x: i32, y: i32, on: bool, dim: f32) { p.look().switch(cv, x, y, on as u8 as f32, dim, p.look().well()); }
     /// A button with a frame, ending at `right`. Returns its left edge.
     fn button(&mut self, a: &mut App, cv: &mut Canvas, p: &Pen, right: i32, y: i32, label: &str, glyph: &str, h: Hot) -> i32 {
-        let l = p.look(); let w = l.button_width(cv, label, glyph); let r = Rect::new(right - w, y, w, p.z(32.0)); let hot = self.hot(a, cv, p, r, h);
+        let l = p.look(); let w = l.button_width(cv, label, glyph); let r = Rect::new(right - w, y, w, p.z(28.0)); let hot = self.hot(a, cv, p, r, h);
         l.button(cv, r, label, glyph, Tone::Plain, State::hover(hot)); r.x
     }
     pub fn small(&mut self, a: &mut App, cv: &mut Canvas, p: &Pen, r: Rect, glyph: &str, bad: bool, h: Hot) {
@@ -196,19 +204,18 @@ impl Settings {
     }
     fn list_box(&mut self, a: &mut App, cv: &mut Canvas, p: &Pen, right: i32, y: i32, key: &'static str) -> i32 {
         let (l, i) = (self.options(a, key), self.chosen(a, key)); let label = l.get(i).map_or("", |o| o.1.as_str()); let mark = l.get(i).and_then(|o| mark(key, o)); let w = self.box_width(cv, p, label, mark.is_some());
-        let r = Rect::new(right - w, y, w, p.z(32.0));
+        let r = Rect::new(right - w, y, w, p.z(28.0));
         let open = self.pop.as_ref().is_some_and(|o| o.key == key); let hot = self.hot(a, cv, p, r, Hot::Open(key)); self.rects.insert(key, r);
-        p.look().select(cv, r, label, if mark.is_some() { p.z(24.0) } else { 0 }, open, State::hover(hot)); if let Some(m) = mark { Self::mark_at(a, cv, p, &m, r.x + p.z(13.0), r.y + p.z(8.0)); } r.x
+        p.look().select(cv, r, label, if mark.is_some() { p.z(24.0) } else { 0 }, open, State::hover(hot)); if let Some(m) = mark { Self::mark_at(a, cv, p, &m, r.x + p.z(11.0), r.y + p.z(6.0)); } r.x
     }
     fn mark_at(a: &mut App, cv: &mut Canvas, p: &Pen, m: &(String, bool), x: i32, y: i32) { if m.1 { let c = crate::agents::all(&Value::Null).into_iter().find(|g| g.bin == m.0).and_then(|g| g.color); Self::picture_of(cv, a, p, &m.0, c, x, y, p.z(16.0), 0.0); } else if let Some(l) = a.logos.get(&m.0, p.z(16.0)) { cv.logo(x, y, p.z(16.0), l, p.t.fg); } }
     fn box_width(&self, cv: &mut Canvas, p: &Pen, label: &str, mark: bool) -> i32 { (cv.width(label, REGULAR, 14.0 * p.k) + p.z(if mark { 74.0 } else { 50.0 })).clamp(p.z(160.0), p.z(300.0)) }
     fn slider(&mut self, a: &mut App, cv: &mut Canvas, p: &Pen, right: i32, mid: i32, key: &'static str, (lo, hi): (f64, f64), label: &str) -> i32 {
-        let w = (cv.width(label, REGULAR, 11.0 * p.k) + p.z(16.0)).max(p.z(38.0)); let ground = mix(p.t.bg, p.t.fg, 0.045);
-        let b = Rect::new(right - w, mid - p.z(12.0), w, p.z(24.0)); cv.fill(b, p.t.bg);
-        let tw = cv.width(label, REGULAR, 11.0 * p.k); cv.text(b.x + (w - tw) / 2, mid + p.z(4.0), label, REGULAR, 11.0 * p.k, p.t.muted);
-        let r = Rect::new(b.x - p.z(122.0), mid - p.z(2.0), p.z(110.0), p.z(4.0));
+        let ground = mix(p.t.bg, p.t.fg, 0.03); let r = Rect::new(right - p.z(148.0), mid - p.z(2.0), p.z(148.0), p.z(4.0));
+        let n = label.chars().count() as f32 * 0.6 * 11.5 * p.k; let w = (n.ceil() as i32 + p.z(18.0)).max(p.z(48.0)); let b = Rect::new(r.x - p.z(12.0) - w, mid - p.z(12.0), w, p.z(24.0));
+        cv.round(b, 8.0 * p.k, mix(p.t.bg, p.t.fg, 0.07), 1.0, 4.0); mono(cv, b.x + ((w as f32 - n) / 2.0) as i32, mid + p.z(4.0), w, label, 11.5 * p.k, p.t.fg);
         let v = ((value(a, key).as_f64().unwrap_or(lo) - lo) / (hi - lo)).clamp(0.0, 1.0); p.look().slider(cv, r, v as f32, State::default(), ground);
-        self.hot(a, cv, p, Rect::new(r.x - p.z(4.0), mid - p.z(12.0), r.w + p.z(8.0), p.z(24.0)), Hot::Pull(key)); self.rects.insert(key, r); r.x
+        self.hot(a, cv, p, Rect::new(r.x - p.z(4.0), mid - p.z(12.0), r.w + p.z(8.0), p.z(24.0)), Hot::Pull(key)); self.rects.insert(key, r); b.x
     }
     /// The place a picture is chosen in. Returns its left edge.
     fn picture(&mut self, a: &mut App, cv: &mut Canvas, p: &Pen, right: i32, y: i32, key: &'static str) -> i32 {
@@ -225,39 +232,39 @@ impl Settings {
     }
     fn width_of(&self, a: &App, cv: &mut Canvas, p: &Pen, r: &Row) -> (i32, i32) {
         let z = |v| p.z(v); let bx = |s: &Self, cv: &mut Canvas, k: &str| { let (l, i) = (s.options(a, k), s.chosen(a, k)); s.box_width(cv, p, l.get(i).map_or("", |o| o.1.as_str()), l.get(i).is_some_and(|o| mark(k, o).is_some())) };
-        match r.ctl { Switch => (z(36.0), z(20.0)), Pick => (bx(self, cv, r.key), z(32.0)), Tint => (z(160.0), z(32.0)), Slide(..) => (z(180.0), z(24.0)), Folder => (z(305.0), z(34.0)), Line(_) => (z(300.0), z(34.0)), Button(..) if r.key == "speech" => (z(270.0), z(32.0)), Button(..) if r.key == "browserGet" => (z(290.0), z(32.0)), Button(..) => (z(100.0), z(32.0)),
-            Back => { let (m, b) = (value(a, "backgroundMode"), bx(self, cv, r.key)); if m == "none" { (b, z(32.0)) } else if m == "global" { (z(310.0), z(78.0)) } else { (b + z(270.0), z(66.0)) } } ChatBack => (z(310.0), z(36.0)) }
+        match r.ctl { Switch => (z(30.0), z(18.0)), Pick => (bx(self, cv, r.key), z(28.0)), Tint => (z(160.0), z(28.0)), Slide(..) => (z(220.0), z(24.0)), Folder => (z(305.0), z(30.0)), Line(_) => (z(300.0), z(30.0)), Button(..) if r.key == "speech" => (z(270.0), z(28.0)), Button(..) if r.key == "browserGet" => (z(290.0), z(28.0)), Button(..) => (z(100.0), z(28.0)),
+            Back => { let (m, b) = (value(a, "backgroundMode"), bx(self, cv, r.key)); if m == "none" { (b, z(28.0)) } else if m == "global" { (z(310.0), z(78.0)) } else { (b + z(270.0), z(66.0)) } } ChatBack => (z(310.0), z(36.0)) }
     }
     /// One setting: what it is on the left, its control on the right. Returns how tall it is.
     fn row(&mut self, a: &mut App, cv: &mut Canvas, p: &Pen, r: &Row, x: i32, y: i32, w: i32, first: bool, sub: bool, dim: f32) -> i32 {
-        let (z, k, t) = (|v| p.z(v), p.k, &p.t); let ground = mix(t.bg, t.fg, 0.045); let c = |c| mix(c, ground, dim);
-        let (cw, ch) = self.width_of(a, cv, p, r); let tight = sub || r.key == "streamer.enabled"; let room = (w - z(48.0) - cw).min(z(if tight { 2000.0 } else { 560.0 })).max(z(80.0));
+        let (z, k, t) = (|v| p.z(v), p.k, &p.t); let ground = mix(t.bg, t.fg, 0.03); let c = |c| mix(c, ground, dim);
+        let (cw, ch) = self.width_of(a, cv, p, r); let tight = sub || r.key == "streamer.enabled"; let room = (w - z(64.0) - cw).min(z(if tight { 2000.0 } else { 672.0 })).max(z(80.0));
         let note = if r.note.is_empty() { vec![] } else { wrap(cv, r.note, room, 12.0 * k) };
-        let text = z(18.2) + if note.is_empty() { 0 } else { z(if sub { 1.5 } else if tight { 2.0 } else { 4.0 }) + z(18.0) * note.len() as i32 }; let pad = z(if sub { 12.0 } else { 14.0 });
+        let text = z(20.0) + if note.is_empty() { 0 } else { z(if sub { 2.0 } else { 4.0 }) + z(18.0) * note.len() as i32 }; let pad = z(12.0);
         let h = text.max(ch) + 2 * pad + if first { 0 } else { p.one() };
-        if !first { cv.fill(Rect::new(x, y, w, p.one()), t.line); }
+        if !first { cv.fill(Rect::new(x, y, w, p.one()), mix(t.bg, t.fg, 0.065)); }
         self.mark(cv, p, r.key, Rect::new(x, y, w, h));
         let top = y + h - pad - text.max(ch); let mut ty = if r.ctl == Back { top } else { top + (text.max(ch) - text) / 2 };
         let (lx, right) = (if sub { x } else { x + z(16.0) }, if sub { x + w } else { x + w - z(16.0) });
-        cv.fit(lx, ty + z(12.9), room, r.name, MEDIUM, if sub { 12.5 } else { 13.0 } * k, c(t.fg)); ty += z(if sub { 19.5 } else if tight { 20.2 } else { 22.2 });
+        cv.fit(lx, ty + z(14.6), room, r.name, MEDIUM, if sub { 13.0 } else { 14.0 } * k, c(t.fg)); ty += z(if sub { 22.0 } else { 24.0 });
         for l in note { let l: String = l.into_iter().map(|w| w.0).collect(); cv.text(lx, ty + z(13.2), l.trim_end(), REGULAR, 12.0 * k, c(t.muted)); ty += z(18.0); }
         let cy = if r.ctl == Back { top } else { top + (text.max(ch) - ch) / 2 };
         match r.ctl {
-            Switch => { Self::switch(cv, p, right - z(36.0), cy, value(a, r.key) == true, dim); self.hot(a, cv, p, Rect::new(x, y, w, h), Hot::Flip(r.key)); }
+            Switch => { Self::switch(cv, p, right - z(30.0), cy, value(a, r.key) == true, dim); self.hot(a, cv, p, Rect::new(x, y, w, h), Hot::Flip(r.key)); }
             Pick => { self.list_box(a, cv, p, right, cy, r.key); }
             Slide(lo, hi, _) => { let v = value(a, r.key).as_f64().unwrap_or(lo); let l = match r.key { "fontSize" => format!("{v:.0}px"), "scrollback" => thousands(v as i64), _ => { let s = format!("{v:.2}"); s.strip_suffix('0').unwrap_or(&s).to_owned() } }; self.slider(a, cv, p, right, cy + z(12.0), r.key, (lo, hi), &l); }
-            Folder => { let b = self.button(a, cv, p, right, cy + z(1.0), "Browse", "folder", Hot::Do("folder", String::new())); if !self.fields.contains_key(r.key) { let v = value(a, r.key).as_str().unwrap_or("").to_owned(); self.fields.insert(r.key.into(), Field { cur: v.len(), text: v, all: false, ..Default::default() }); } self.input(a, cv, p, Rect::new(b - z(218.0), cy, z(210.0), z(34.0)), r.key, if cfg!(windows) { r"e.g. ~ or C:\projects" } else { "e.g. ~ or /home/projects" }, false); }
-            Line(hint) => { let from = if r.key == "ownFont" { "fontFamily" } else { r.key }; if !self.fields.contains_key(r.key) { let v = value(a, from).as_str().unwrap_or("").to_owned(); self.fields.insert(r.key.into(), Field { cur: v.len(), text: v, all: false, ..Default::default() }); } self.input(a, cv, p, Rect::new(right - z(300.0), cy, z(300.0), z(34.0)), r.key, hint, false); }
+            Folder => { let b = self.button(a, cv, p, right, cy + z(1.0), "Browse", "folder", Hot::Do("folder", String::new())); if !self.fields.contains_key(r.key) { let v = value(a, r.key).as_str().unwrap_or("").to_owned(); self.fields.insert(r.key.into(), Field { cur: v.len(), text: v, all: false, ..Default::default() }); } self.input(a, cv, p, Rect::new(b - z(218.0), cy, z(210.0), z(30.0)), r.key, if cfg!(windows) { r"e.g. ~ or C:\projects" } else { "e.g. ~ or /home/projects" }, false); }
+            Line(hint) => { let from = if r.key == "ownFont" { "fontFamily" } else { r.key }; if !self.fields.contains_key(r.key) { let v = value(a, from).as_str().unwrap_or("").to_owned(); self.fields.insert(r.key.into(), Field { cur: v.len(), text: v, all: false, ..Default::default() }); } self.input(a, cv, p, Rect::new(right - z(300.0), cy, z(300.0), z(30.0)), r.key, hint, false); }
             Tint => {
-                let kind = &r.key[5..]; let own = a.tint(kind); let c = match kind { "bg" => t.bg, "fg" => t.fg, _ => t.accent }; let l = own.clone().unwrap_or_else(|| "From the theme".into()); let b = Rect::new(right - z(160.0), cy, z(160.0), z(32.0));
-                let hot = self.hot(a, cv, p, b, Hot::Do("tint", kind.into())); cv.round(b, 16.0 * k, t.bg, 1.0, 4.0); cv.frame(b, 16.0 * k, k, if hot { t.accent } else { t.border }); let o = Rect::new(b.x + z(9.0), b.y + z(7.0), z(18.0), z(18.0)); cv.round(o, 9.0 * k, c, 1.0, 2.0); cv.ring(o, k, mix(t.bg, t.fg, 0.25));
-                cv.fit(b.x + z(35.0), b.y + z(20.8), b.w - z(62.0), &l, REGULAR, 13.0 * k, if own.is_some() { t.fg } else { t.muted });
-                if own.is_some() { let e = Rect::new(b.x + b.w - z(26.0), b.y + z(6.0), z(20.0), z(20.0)); let hot = self.hot(a, cv, p, e, Hot::Do("untint", kind.into())); cv.icon(e.x as f32 + 10.0 * k, e.y as f32 + 10.0 * k, CLOSE, 11.0 * k, if hot { t.fg } else { t.muted }, false); }
+                let kind = &r.key[5..]; let own = a.tint(kind); let c = match kind { "bg" => t.bg, "fg" => t.fg, _ => t.accent }; let l = own.clone().unwrap_or_else(|| "From the theme".into()); let b = Rect::new(right - z(160.0), cy, z(160.0), z(28.0));
+                let hot = self.hot(a, cv, p, b, Hot::Do("tint", kind.into())); cv.round(b, 10.0 * k, p.look().well(), 1.0, 4.0); cv.frame(b, 10.0 * k, k, mix(t.bg, t.fg, if hot { 0.24 } else { 0.11 })); let o = Rect::new(b.x + z(9.0), b.y + z(6.0), z(16.0), z(16.0)); cv.round(o, 8.0 * k, c, 1.0, 2.0); cv.ring(o, k, mix(t.bg, t.fg, 0.25));
+                cv.fit(b.x + z(35.0), b.y + z(18.6), b.w - z(62.0), &l, REGULAR, 13.0 * k, if own.is_some() { t.fg } else { t.muted });
+                if own.is_some() { let e = Rect::new(b.x + b.w - z(25.0), b.y + z(4.0), z(20.0), z(20.0)); let hot = self.hot(a, cv, p, e, Hot::Do("untint", kind.into())); cv.icon(e.x as f32 + 10.0 * k, e.y as f32 + 10.0 * k, CLOSE, 11.0 * k, if hot { t.fg } else { t.muted }, false); }
             }
-            Button(l, _) if r.key == "speech" => { let bw = cv.width(l, MEDIUM, 13.0 * k) + z(40.0); let n = a.mic_label(); let w = cv.width(&n, REGULAR, 12.5 * k); cv.text(right - bw - w, cy + z(20.4), &n, REGULAR, 12.5 * k, t.muted); self.button(a, cv, p, right, cy, l, "", Hot::Do(r.key, String::new())); }
+            Button(l, _) if r.key == "speech" => { let bw = cv.width(l, MEDIUM, 13.0 * k) + z(40.0); let n = a.mic_label(); let w = cv.width(&n, REGULAR, 12.5 * k); cv.text(right - bw - w, cy + z(18.4), &n, REGULAR, 12.5 * k, t.muted); self.button(a, cv, p, right, cy, l, "", Hot::Do(r.key, String::new())); }
             Button(..) if r.key == "browserGet" => {
                 let have = tv_core::engine::version(); let mut at = right; let line = if let Some(g) = a.engine_get { at = self.button(a, cv, p, at, cy, "Stop", "", Hot::Do("browserGet", "stop".into())); g.words() } else if let Some(v) = have { at = self.button(a, cv, p, at, cy, "Remove", "", Hot::Do("browserGet", "drop".into())); at = self.button(a, cv, p, at - z(8.0), cy, "Update", "", Hot::Do("browserGet", String::new())); v } else { at = self.button(a, cv, p, at, cy, "Download", "download-simple", Hot::Do("browserGet", String::new())); String::new() };
-                if !line.is_empty() { let w = cv.width(&line, REGULAR, 12.5 * k).min(at - z(12.0) - right + z(290.0)); cv.fit(at - z(12.0) - w, cy + z(20.4), w + z(1.0), &line, REGULAR, 12.5 * k, t.muted); }
+                if !line.is_empty() { let w = cv.width(&line, REGULAR, 12.5 * k).min(at - z(12.0) - right + z(290.0)); cv.fit(at - z(12.0) - w, cy + z(18.4), w + z(1.0), &line, REGULAR, 12.5 * k, t.muted); }
             }
             Button(l, g) => { self.button(a, cv, p, right, cy, l, g, Hot::Do(r.key, String::new())); }
             Back => {
@@ -275,7 +282,7 @@ impl Settings {
         if self.lit.as_ref().is_some_and(|l| l.0 == key) { cv.shade(r, p.t.accent, 0.12); }
     }
     /// The ground of rows as tall as `f` finds them, which are painted on it.
-    pub fn card(&mut self, a: &mut App, cv: &mut Canvas, p: &Pen, x: i32, y: i32, w: i32, f: impl Fn(&mut Self, &mut App, &mut Canvas, &Pen, i32) -> i32) -> i32 { let g = (mix(p.t.bg, p.t.fg, 0.03), p.t.line); self.card_on(a, cv, p, Rect::new(x, y, w, 0), g, f) }
+    pub fn card(&mut self, a: &mut App, cv: &mut Canvas, p: &Pen, x: i32, y: i32, w: i32, f: impl Fn(&mut Self, &mut App, &mut Canvas, &Pen, i32) -> i32) -> i32 { let g = (mix(p.t.bg, p.t.fg, 0.025), mix(p.t.bg, p.t.fg, 0.085)); self.card_on(a, cv, p, Rect::new(x, y, w, 0), g, f) }
     /// `f` paints what is in it from the height it is given, one point inside its edge.
     fn card_on(&mut self, a: &mut App, cv: &mut Canvas, p: &Pen, r: Rect, (ground, edge): (u32, u32), f: impl Fn(&mut Self, &mut App, &mut Canvas, &Pen, i32) -> i32) -> i32 {
         let one = p.one(); let was = cv.clip; cv.clip = Rect::new(0, 0, 0, 0); let (n, m, goal) = (self.hot.len(), a.hits.len(), self.goal.take()); let h = f(self, a, cv, p, r.y + one) + 2 * one; self.hot.truncate(n); a.hits.truncate(m); (cv.clip, self.goal) = (was, goal);
@@ -312,11 +319,11 @@ impl Settings {
     fn gallery_paint(&mut self, a: &mut App, cv: &mut Canvas, p: &Pen, x: i32, y: i32, w: i32) -> i32 {
         self.gallery(a); let z = |v| p.z(v); let k = p.k; let from = y;
         self.mark(cv, p, "#Themes", Rect::new(x, y, w, z(24.0)));
-        cv.text(x, y + z(18.4), "Themes", SEMIBOLD, 14.0 * k, p.t.fg);
-        let l = "Import theme"; let bw = cv.width(l, REGULAR, 12.0 * k) + z(36.0); let b = Rect::new(x + w - bw, y, bw, z(28.0)); let hot = self.hot(a, cv, p, b, Hot::Do("theme-file", String::new()));
-        cv.round(b, 14.0 * k, if hot { p.t.hover } else { mix(p.t.bg, p.t.fg, 0.03) }, 1.0, 4.0); cv.frame(b, 14.0 * k, k, p.t.line); cv.icon(b.x as f32 + 15.0 * k, b.y as f32 + 14.0 * k, icon("plus"), 12.0 * k, p.t.muted, false); cv.text(b.x + z(26.0), b.y + z(18.2), l, REGULAR, 12.0 * k, p.t.muted);
-        let mut y = y + z(36.0); cv.text(x, y + z(13.2), "Choose a palette for your workspace and terminals.", REGULAR, 12.0 * k, p.t.muted); y += z(34.0);
-        if !self.theme_no.is_empty() { let l = self.theme_no.clone(); let (l, c) = l.strip_prefix("ok:").map_or((&*l, p.t.error), |l| (l, crate::theme::hex("#5cc98a").unwrap_or(p.t.fg))); cv.fit(x, y - z(2.0), w, l, REGULAR, 12.0 * k, c); y += z(18.0); }
+        cv.text(x + z(16.0), y + z(18.0), "Themes", SEMIBOLD, 16.0 * k, p.t.fg);
+        let l = "Import theme"; let bw = cv.width(l, MEDIUM, 12.0 * k) + z(35.0); let b = Rect::new(x + w - z(16.0) - bw, y, bw, z(24.0)); let hot = self.hot(a, cv, p, b, Hot::Do("theme-file", String::new()));
+        cv.round(b, 9.0 * k, if hot { p.t.hover } else { p.look().well() }, 1.0, 4.0); cv.frame(b, 9.0 * k, k, mix(p.t.bg, p.t.fg, 0.11)); cv.icon(b.x as f32 + 14.0 * k, b.y as f32 + 12.0 * k, icon("plus"), 12.0 * k, p.t.muted, false); cv.text(b.x + z(25.0), b.y + z(16.2), l, MEDIUM, 12.0 * k, p.t.fg);
+        let mut y = y + z(36.0);
+        if !self.theme_no.is_empty() { let l = self.theme_no.clone(); let (l, c) = l.strip_prefix("ok:").map_or((&*l, p.t.error), |l| (l, crate::theme::hex("#5cc98a").unwrap_or(p.t.fg))); cv.fit(x + z(16.0), y + z(10.0), w, l, REGULAR, 12.0 * k, c); y += z(22.0); }
         let cw = (w - 2 * z(10.0)) / 3; let now = value(a, "theme"); let list: Vec<(String, String, Theme)> = self.themes.clone();
         for (i, (id, label, t)) in list.iter().enumerate() {
             let c = Rect::new(x + (i % 3) as i32 * (cw + z(10.0)), y + (i / 3) as i32 * z(158.0), cw, z(148.0)); let on = now == *id; let hot = self.hot(a, cv, p, c, Hot::Do("theme", id.clone()));
@@ -372,7 +379,7 @@ impl Settings {
                 at += r.h;
             }
             let edit = !s.host.is_empty(); let mut right = x + w - z(16.0); let top = at + z(14.0);
-            right = s.button(a, cv, p, right, top, if edit { "Save" } else { "Add host" }, "", Hot::Do("ssh-save", String::new())) - z(8.0); if edit { right = s.button(a, cv, p, right, top, "Cancel", "", Hot::Do("ssh-shut", String::new())) - z(8.0); }
+            right = s.button(a, cv, p, right, top + z(3.0), if edit { "Save" } else { "Add host" }, "", Hot::Do("ssh-save", String::new())) - z(8.0); if edit { right = s.button(a, cv, p, right, top, "Cancel", "", Hot::Do("ssh-shut", String::new())) - z(8.0); }
             let room = right - x - z(16.0) - z(88.0); let n = room * 217 / 521;
             s.fields.entry("sshPort".into()).or_insert_with(|| Field { text: "22".into(), cur: 2, all: false, ..Default::default() });
             s.input(a, cv, p, Rect::new(x + z(16.0), top, n, z(34.0)), "sshName", "Name, e.g. phone", false); s.input(a, cv, p, Rect::new(x + z(24.0) + n, top, room - n, z(34.0)), "sshHost", "user@192.168.1.10", false); s.input(a, cv, p, Rect::new(right - z(72.0), top, z(72.0), z(34.0)), "sshPort", "22", false);
@@ -389,7 +396,7 @@ impl Settings {
             for v in &l {
                 let name = v["name"].as_str().unwrap_or("").to_owned(); let r = Rect::new(x, at, w, z(57.0)); let on = v["enabled"] != false; let web = v["url"].is_string();
                 if s.mcp.2 == name { cv.shade(r, t.accent, 0.08); } cv.fill(Rect { y: r.y + r.h - p.one(), h: p.one(), ..r }, t.line); cv.icon(x as f32 + 24.0 * k, at as f32 + 28.0 * k, icon(if web { "globe" } else { "terminal-window" }), 16.0 * k, t.muted, false);
-                let mut right = x + w - z(16.0); let sw = Rect::new(right - z(36.0), at + z(18.0), z(36.0), z(20.0)); s.hot(a, cv, p, sw, Hot::Do("mcp-flip", name.clone())); Self::switch(cv, p, sw.x, sw.y, on, 0.0); right -= z(48.0);
+                let mut right = x + w - z(16.0); let sw = Rect::new(right - z(30.0), at + z(19.0), z(30.0), z(18.0)); s.hot(a, cv, p, sw, Hot::Do("mcp-flip", name.clone())); Self::switch(cv, p, sw.x, sw.y, on, 0.0); right -= z(48.0);
                 for (n, glyph) in [("mcp-del", "trash"), ("mcp-edit", "pencil-simple"), ("mcp-test", "arrows-clockwise")] { s.small(a, cv, p, Rect::new(right - z(28.0), at + z(14.0), z(28.0), z(28.0)), glyph, n == "mcp-del", Hot::Do(n, name.clone())); right -= z(34.0); }
                 let key = format!("mcp:{name}"); if let Some(v) = s.tests.get(&key).cloned() {
                     let n = v["tools"].as_array().map_or(0, Vec::len); let (g, l, c) = if v["testing"] == true { ("circle-notch", "Starting it…".to_owned(), t.muted) } else if v["ok"] == true { ("check-circle", format!("{n} tool{}", if n == 1 { "" } else { "s" }), 0x4fc6a0) } else { ("warning-circle", v["message"].as_str().unwrap_or("").to_owned(), t.error) };
@@ -400,7 +407,7 @@ impl Settings {
             }
             let edit = !s.mcp.2.is_empty(); let (l, r) = (x + z(16.0), x + w - z(16.0)); at += z(14.0); let n = z(170.0).min((r - l) / 3);
             s.input(a, cv, p, Rect::new(l, at, n, z(34.0)), "mcpName", "Name, e.g. github", false); s.input_as(a, cv, p, Rect::new(l + n + z(8.0), at, r - l - n - z(8.0), z(34.0)), "mcpWhat", "npx -y @some/server, https://example.com/mcp, or JSON", false, 1); at += z(42.0);
-            let web = s.field("mcpWhat").trim_start().starts_with("http"); let mut right = s.button(a, cv, p, r, at, if edit { "Save" } else { "Add server" }, "", Hot::Do("mcp-save", String::new())) - z(8.0); if edit { right = s.button(a, cv, p, right, at, "Cancel", "", Hot::Do("mcp-shut", String::new())) - z(8.0); }
+            let web = s.field("mcpWhat").trim_start().starts_with("http"); let mut right = s.button(a, cv, p, r, at + z(3.0), if edit { "Save" } else { "Add server" }, "", Hot::Do("mcp-save", String::new())) - z(8.0); if edit { right = s.button(a, cv, p, right, at, "Cancel", "", Hot::Do("mcp-shut", String::new())) - z(8.0); }
             let seen = s.on == "mcpVars"; s.input_as(a, cv, p, Rect::new(l, at, right - l, z(34.0)), "mcpVars", if web { "Headers, e.g. Authorization: Bearer …" } else { "Variables, e.g. API_KEY=…" }, false, if seen { 1 } else { 2 }); at += z(34.0);
             if !s.mcp.3.is_empty() { let e = s.mcp.3.clone(); cv.fit(l, at + z(18.0), r - l, &e, REGULAR, 12.0 * k, t.error); at += z(20.0); }
             cv.fit(l, at + z(20.4), r - l, "JSON from a server's page can be pasted whole into the second field. Chats get changes when their agent starts again.", REGULAR, 11.5 * k, t.dim); at + z(36.0) - y
@@ -460,7 +467,7 @@ impl Settings {
                 let on = v["enabled"] == true; let r = Rect::new(x, at, w, z(59.0)); at += r.h; if r.y > cv.clip.y + cv.clip.h || r.y + r.h < cv.clip.y { continue; } let first = r.y == y; let down = if first { 0.0 } else { 0.5 };
                 let over = me.hot(a, cv, p, r, Hot::Do("", String::new())); let sw = Rect::new(r.x + w - z(56.0), r.y, z(56.0), r.h); let flip = me.hot(a, cv, p, sw, Hot::Do("skill", s(v, "id"))); let file = s(v, "skillFile"); let fr = Rect::new(r.x + w - z(82.0), r.y + z(16.5 + down), z(26.0), z(26.0)); let look = !file.is_empty() && me.hot(a, cv, p, fr, Hot::Do("skill-file", file.clone())); let over = over || flip || look;
                 let ground = if over { mix(t.bg, t.hover, 0.55) } else { t.bg }; if over { cv.fill(Rect { y: r.y + if first { z(12.0) } else { 0 }, h: r.h - if first { z(12.0) } else { 0 }, ..r }, ground); if first { cv.round(Rect { h: z(30.0), ..r }, 15.0 * k, ground, 1.0, 4.0); } } if !first { cv.fill(Rect { h: p.one(), ..r }, t.line); }
-                let dim = if v["conflict"] == true { 0.55 } else { 0.0 }; let q = Rect::new(r.x + w - z(46.0), r.y + z(20.5 + down), z(32.0), z(18.0)); cv.round(q, 9.0 * k, mix(if on { t.accent } else { mix(ground, t.fg, 0.14) }, ground, dim), 1.0, 4.0); cv.round(Rect::new(q.x + z(if on { 16.0 } else { 2.0 }), q.y + z(2.0), z(14.0), z(14.0)), 7.0 * k, mix(0xffffff, ground, dim), 1.0, 4.0);
+                let dim = if v["conflict"] == true { 0.55 } else { 0.0 }; let q = Rect::new(r.x + w - z(46.0), r.y + z(20.5 + down), z(30.0), z(18.0)); Self::switch(cv, p, q.x, q.y, on, dim);
                 let mut right = q.x - z(10.0); if !file.is_empty() { if look { cv.round(fr, 10.0 * k, t.hover, 1.0, 4.0); } cv.icon(fr.x as f32 + 13.0 * k, fr.y as f32 + 13.0 * k, icon("file-text"), 14.0 * k, if look { t.fg } else if over { t.muted } else { mix(ground, t.muted, 0.5) }, false); right = fr.x - z(10.0); }
                 let chip = |cv: &mut Canvas, x: i32, y: i32, l: &str, c: u32| { let w = cv.width(l, REGULAR, 10.5 * k) + z(12.0); cv.round(Rect::new(x, y, w, z(20.0)), 6.0 * k, t.hover, 1.0, 4.0); cv.text(x + z(6.0), y + z(13.6), l, REGULAR, 10.5 * k, c); w };
                 let l = from(v); if !l.is_empty() { let cw = cv.width(&l, REGULAR, 10.5 * k) + z(12.0); chip(cv, right - cw, r.y + z(19.6 + down), &l, t.muted); right -= cw; }
@@ -588,16 +595,19 @@ impl Sheet for Settings {
     fn paint(&mut self, a: &mut App, cv: &mut Canvas) {
         self.need("shells", shells_now); if CATS[self.cat].0 == "threads" && self.asked.insert("prov") { self.prov_look(false); }
         let p = Pen::of(a); let (z, k, t) = (|v| p.z(v), p.k, p.t.clone()); self.hot.clear(); self.rects.clear();
-        let (sw, sh) = a.size; cv.frost(0.5); let (rw, rh) = ((sw - z(48.0)).min(z(1440.0)), (sh - z(64.0)).min(z(760.0))); let r = Rect::new((sw - rw) / 2, z(40.0) + (sh - z(64.0) - rh) / 2, rw, rh);
+        let (sw, sh) = a.size; cv.frost(0.5); let (rw, rh) = ((sw - z(48.0)).min(z(1280.0)), (sh - z(80.0)).min(z(860.0))); let r = Rect::new((sw - rw) / 2, z(40.0) + (sh - z(80.0) - rh) / 2, rw, rh);
         a.hits.push((Rect::new(0, 0, sw, sh), Hit::Outside)); a.hits.push((r, Hit::Sheet(0)));  cv.round(r, 19.0 * k, t.bg, 1.0, 4.0);
-        let narrow = sw < z(440.0); let nw = z(if narrow { 56.0 } else if sw <= z(700.0) { 160.0 } else { 220.0 }); let full = cv.clip;
+        let narrow = sw < z(440.0); let nw = z(if narrow { 56.0 } else if sw <= z(700.0) { 160.0 } else { 240.0 }); let full = cv.clip;
         // The sections.
-        cv.clip = Rect::new(r.x, r.y, nw + p.one(), r.h).cut(&full); cv.round(Rect { w: nw + z(40.0), ..r }, 19.0 * k, mix(t.bg, t.fg, 0.03), 1.0, 4.0); cv.fill(Rect::new(r.x + nw, r.y, p.one(), r.h), t.line); let whole = r; let r = r.inset(p.one());
+        cv.clip = Rect::new(r.x, r.y, nw + p.one(), r.h).cut(&full); cv.round(Rect { w: nw + z(40.0), ..r }, 19.0 * k, mix(t.bg, t.fg, 0.055), 1.0, 4.0); cv.fill(Rect::new(r.x + nw, r.y, p.one(), r.h), mix(t.bg, t.fg, 0.085)); let whole = r; let r = r.inset(p.one());
         let finding = !self.field("find").trim().is_empty(); let mut y = r.y + z(10.0);
         if !narrow {
-            let b = Rect::new(r.x + z(8.0), y, nw - z(17.0), z(34.0)); let f = std::mem::take(self.fields.entry("find".into()).or_default());
-            if self.on != "find" { f.off.set(true); } p.search(a, cv, b, &f, "Search settings", 1); if self.on != "find" { self.hot(a, cv, &p, b, Hot::Type("find".into())); }
-            self.fields.insert("find".into(), f); y += z(42.0);
+            // No frame: it is the top of the list. "/" goes there from anywhere.
+            let b = Rect::new(r.x + z(8.0), r.y + z(8.0), nw - z(17.0), z(32.0)); self.hot(a, cv, &p, b, Hot::Type("find".into())); let on = self.on == "find" && !self.fields.get("find").is_some_and(|f| f.off.get());
+            cv.icon(b.x as f32 + 16.0 * k, b.y as f32 + 16.0 * k, SEARCH, 16.0 * k, t.muted, false); self.words(cv, &p, b.x + z(32.0), b.y + z(20.8), b.w - z(64.0), "find", "Search", on, 14.0, 0);
+            if self.field("find").is_empty() { let c = Rect::new(b.x + b.w - z(28.0), b.y + z(6.0), z(20.0), z(20.0)); cv.round(c, 6.0 * k, mix(t.bg, t.fg, 0.12), 1.0, 4.0); let w = cv.width("/", MEDIUM, 12.0 * k); cv.text(c.x + (c.w - w) / 2, c.y + z(14.4), "/", MEDIUM, 12.0 * k, t.muted); }
+            else { let c = Rect::new(b.x + b.w - z(29.0), b.y + z(5.0), z(22.0), z(22.0)); self.small(a, cv, &p, c, "x", false, Hot::Do("nofind", String::new())); }
+            y = r.y + z(48.0);
         }
         let list = Rect::new(r.x, y, nw - p.one(), r.y + r.h - y); cv.clip = list.cut(&full); cv.reel(list, self.nav.1, 0, z(20.0)); let start = y; y -= self.nav.1;
         if finding && !narrow {
@@ -605,21 +615,23 @@ impl Sheet for Settings {
             for i in 0..n { let b = Rect::new(r.x + z(8.0), y, nw - z(17.0), z(48.0)); if b.y > r.y + r.h { break; } if self.hot(a, cv, &p, b, Hot::Found(i)) { cv.round(b, 10.0 * k, t.hover, 1.0, 4.0); } let f = &self.found[i]; cv.fit(b.x + z(10.0), b.y + z(20.0), b.w - z(20.0), &f.name, REGULAR, 13.0 * k, t.fg); if !f.goal.is_empty() { cv.text(b.x + z(10.0), b.y + z(37.4), CATS[f.cat].1, REGULAR, 11.0 * k, t.muted); } y += z(52.0); }
         } else {
             for (i, c) in CATS.iter().enumerate() {
-                if let Some(l) = match i { 0 => Some("App"), 4 => Some("Agents"), 8 => Some("System"), _ => None } { y += z(14.0); if !narrow { cv.text(r.x + z(18.0), y + z(15.8), l, MEDIUM, 11.5 * k, t.dim); } y += z(26.0); }
-                let b = Rect::new(r.x + z(8.0), y, nw - z(17.0), z(32.0)); let hot = self.hot(a, cv, &p, b, Hot::Cat(i)); let on = i == self.cat; if on || hot { cv.round(b, 10.0 * k, t.hover, 1.0, 4.0); } let ink = if on || hot { t.fg } else { t.muted };
-                cv.icon(b.x as f32 + 18.0 * k, b.y as f32 + 16.0 * k, icon(c.2), 16.0 * k, ink, false); if !narrow { cv.text(b.x + z(36.0), b.y + z(20.0), c.1, REGULAR, 13.0 * k, ink); } y += z(34.0);
+                if let Some(l) = match i { 0 => Some("App"), 4 => Some("Agents"), 8 => Some("System"), _ => None } { if i > 0 { y += z(if narrow { 6.0 } else { 12.0 }); if !narrow { cv.text(r.x + z(16.0), y + z(12.2), l, MEDIUM, 12.0 * k, t.muted); y += z(20.0); } } }
+                let b = Rect::new(r.x + z(8.0), y, nw - z(17.0), z(32.0)); let hot = self.hot(a, cv, &p, b, Hot::Cat(i)); let on = i == self.cat; if on || hot { cv.round(b, 10.0 * k, mix(t.bg, t.fg, if on { 0.105 } else { 0.085 }), 1.0, 4.0); } let ink = if on || hot { t.fg } else { t.muted };
+                cv.icon(b.x as f32 + 18.0 * k, b.y as f32 + 16.0 * k, icon(c.2), 16.0 * k, ink, false); if !narrow { cv.text(b.x + z(34.0), b.y + z(20.8), c.1, MEDIUM, 14.0 * k, ink); } y += z(36.0);
             }
         }
         // What is longer than the window is tall scrolls, under the search.
         let tall = (y + self.nav.1 + z(10.0) - start - list.h).max(0); if self.nav.1 > tall { a.again = true; } self.nav = (list, self.nav.1.min(tall), tall); cv.clip = full; p.bar(cv, Rect { h: list.h - z(if narrow { 0.0 } else { 14.0 }), ..list }, self.nav.1, tall);
         // Its name, and the way out.
-        let c = Rect::new(r.x + nw, r.y, r.w - nw, r.h); let base = c.y + z(28.0); let mut x = c.x + z(20.0); x += cv.text(x, base, "Settings", REGULAR, 14.0 * k, t.muted) + z(13.0); x += cv.text(x, base, "/", REGULAR, 14.0 * k, t.muted) + z(13.0); cv.text(x, base, CATS[self.cat].1, REGULAR, 14.0 * k, t.fg);
-        self.small(a, cv, &p, Rect::new(c.x + c.w - z(44.0), c.y + z(10.0), z(28.0), z(28.0)), "x", false, Hot::Shut); cv.fill(Rect::new(c.x, c.y + z(48.0) - p.one(), c.w, p.one()), t.line);
+        let c = Rect::new(r.x + nw, r.y, r.w - nw, r.h); let base = c.y + z(28.0); let mut x = c.x + z(20.0); x += cv.text(x, base, "Settings", MEDIUM, 14.0 * k, t.muted) + z(13.0); x += cv.text(x, base, "/", REGULAR, 14.0 * k, t.muted) + z(13.0); cv.text(x, base, CATS[self.cat].1, MEDIUM, 14.0 * k, t.fg);
+        self.small(a, cv, &p, Rect::new(c.x + c.w - z(44.0), c.y + z(10.0), z(28.0), z(28.0)), "x", false, Hot::Shut);
+        if !changed(a, self.cat).is_empty() && !narrow { let l = "Restore defaults"; let w = cv.width(l, MEDIUM, 12.0 * k) + z(34.0); let b = Rect::new(c.x + c.w - z(52.0) - w, c.y + z(10.0), w, z(28.0)); let hot = self.hot(a, cv, &p, b, Hot::Do("restore", String::new())); if hot { cv.round(b, 10.0 * k, t.hover, 1.0, 4.0); } let ink = if hot { t.fg } else { t.muted }; cv.icon(b.x as f32 + 15.0 * k, b.y as f32 + 14.0 * k, icon("arrow-counter-clockwise"), 13.0 * k, ink, false); cv.text(b.x + z(26.0), b.y + z(18.2), l, MEDIUM, 12.0 * k, ink); }
+        cv.fill(Rect::new(c.x, c.y + z(48.0) - p.one(), c.w, p.one()), t.line);
         // The section, which can be longer than its place.
-        let v = Rect::new(c.x, c.y + z(48.0), c.w, c.h - z(48.0)); cv.clip = Rect { h: v.h - z(1.0), ..v }.cut(&full); let side = if sw <= z(700.0) { z(12.0) } else { (sw / 25).clamp(z(16.0), z(64.0)) }; let w = (v.w - 2 * side - z(8.0)).min(z(1040.0)); let x = v.x + (v.w - z(8.0) - w) / 2; let was = self.top; cv.reel(Rect { h: v.h - z(1.0), ..v }, self.top, 0, z(20.0));
-        let mut y = v.y + z(28.0) - self.top; let list = BITS[self.cat];
+        let v = Rect::new(c.x, c.y + z(48.0), c.w, c.h - z(48.0)); cv.clip = Rect { h: v.h - z(1.0), ..v }.cut(&full); let side = if sw <= z(700.0) { z(12.0) } else { (sw / 25).clamp(z(16.0), z(64.0)) }; let w = (v.w - 2 * side - z(8.0)).min(z(848.0)); let x = v.x + (v.w - z(8.0) - w) / 2; let was = self.top; cv.reel(Rect { h: v.h - z(1.0), ..v }, self.top, 0, z(20.0));
+        let mut y = v.y + z(26.0) - self.top; let list = BITS[self.cat];
         for (i, b) in list.iter().enumerate() {
-            if let Bit::Head(l, _) = b { self.mark(cv, &p, &format!("#{l}"), Rect::new(x, y, w, z(20.0))); cv.text(x + if matches!(*l, "SSH hosts" | "Phone app") { z(4.0) } else { 0 }, y + z(14.8), l, SEMIBOLD, 14.0 * k, t.fg); y += z(match *l { "Color scheme" => 36.0, "SSH hosts" | "Phone app" => 26.0, _ => 32.0 }); continue; }
+            if let Bit::Head(l, _) = b { self.mark(cv, &p, &format!("#{l}"), Rect::new(x, y, w, z(20.0))); cv.text(x + z(16.0), y + z(18.0), l, SEMIBOLD, 16.0 * k, t.fg); y += z(36.0); continue; }
             y += match b {
                 Bit::Card(l) => self.rows(a, cv, &p, x, y, w, l), Bit::Schemes => self.schemes(a, cv, &p, x, y, w), Bit::Themes => self.gallery_paint(a, cv, &p, x, y, w), Bit::Type => self.typography(a, cv, &p, x, y, w), Bit::Ssh => self.ssh(a, cv, &p, x, y, w), Bit::Keys => self.keys(a, cv, &p, x, y, w), Bit::Skills => self.skills(a, cv, &p, x, y, w), Bit::Usage => self.usage(a, cv, &p, x, y, w), Bit::Mcps => self.mcps(a, cv, &p, x, y, w), Bit::Providers => self.providers(a, cv, &p, x, y, w), Bit::Phone => self.phone(a, cv, &p, x, y, w), Bit::Head(..) => 0,
                 Bit::Streamer => self.card(a, cv, &p, x, y, w, |s, a, cv, p, y| {
@@ -627,7 +639,7 @@ impl Sheet for Settings {
                     cv.fill(Rect::new(x, at, w, p.one()), p.t.line); at += p.one(); for (i, r) in STREAMER[1..].iter().enumerate() { at += s.row(a, cv, p, r, x + p.z(28.0), at, w - p.z(44.0), i == 0, true, dim); } at - y
                 }),
             };
-            if i + 1 < list.len() { y += z(if matches!(list[i + 1], Bit::Head("SSH hosts", _)) { 24.0 } else { 28.0 }); }
+            if i + 1 < list.len() { y += z(34.0); }
         }
         self.tall = (y + z(28.0) + self.top - v.y - v.h).max(0); if self.top > self.tall { self.top = self.tall; } if self.top != was { a.again = true; }
         cv.clip = full; p.bar(cv, Rect { h: v.h - z(16.0), ..v }, self.top, self.tall); p.edge(cv, whole);
@@ -647,6 +659,8 @@ impl Sheet for Settings {
         self.rec = None;
         if part == 1 { self.on = "find".into(); self.fields.entry("find".into()).or_default(); return true; }
         match self.what(part) {
+            Some(Hot::Do("nofind", _)) => { self.fields.remove("find"); self.found.clear(); self.on = "find".into(); }
+            Some(Hot::Do("restore", _)) => { let l = changed(a, self.cat); let n = l.len(); a.warn("Restore defaults?", format!("{} in {} will be as {} came.", if n == 1 { "One setting".to_owned() } else { format!("{n} settings") }, CATS[self.cat].1, if n == 1 { "it" } else { "they" }), "Restore", Act::Sheet("restore".into())); }
             Some(Hot::Shut) => return false, Some(Hot::Cat(i)) => self.go(a, i), Some(Hot::Found(i)) => self.show(a, i), Some(Hot::Type(id)) => { let f = self.fields.get_mut(&id); self.on = id; if let Some(f) = f { f.cur = f.text.len(); f.all = false; } }
             Some(Hot::Flip(k)) => { if k.starts_with("streamer.") && k != "streamer.enabled" && value(a, "streamer.enabled") != true { return true; } let v = value(a, k) != true; put(a, k, json!(v)); }
             Some(Hot::Open(k)) => self.open(a, k), Some(Hot::Pick(i)) => self.pick(a, i), Some(Hot::Pull(_)) => { a.drag_ask(part); self.drag(a, part); } Some(Hot::Do(w, v)) => return self.act(a, w, v), None => {}
@@ -684,7 +698,10 @@ impl Sheet for Settings {
     }
     fn typing(&mut self) -> Option<&mut Field> { self.fields.get_mut(&self.on) }
     fn listing(&self) -> bool { self.pop.is_some() || self.rec.is_some() }
-    fn text(&mut self, a: &mut App, t: &str) { let one; let t = if self.on == "mcpWhat" { one = t.split_whitespace().collect::<Vec<_>>().join(" "); &one } else { t }; if self.rec.is_none() { self.fields.entry(self.on.clone()).or_default().put(t.lines().next().unwrap_or("")); self.typed(a); } }
+    fn text(&mut self, a: &mut App, t: &str) {
+        // A slash goes to the search, unless something is being typed.
+        if t == "/" && self.rec.is_none() && self.pop.is_none() && self.on == "find" { let f = self.fields.entry("find".into()).or_default(); if f.off.replace(false) { return; } }
+        let one; let t = if self.on == "mcpWhat" { one = t.split_whitespace().collect::<Vec<_>>().join(" "); &one } else { t }; if self.rec.is_none() { self.fields.entry(self.on.clone()).or_default().put(t.lines().next().unwrap_or("")); self.typed(a); } }
     #[cfg(test)] fn does(&mut self, a: &mut App, what: &'static str, v: &str) -> bool { self.act(a, what, v.into()) }
     fn over(&self) -> bool { self.done }
     fn grabs(&self) -> bool { self.rec.is_some() }
@@ -695,6 +712,7 @@ impl Sheet for Settings {
         if let Some(n) = what.strip_prefix("mcp-del:") { if self.mcp.2 == n { self.mcp_form("", "", "", ""); } self.mcp.3.clear(); self.mcp_done(tv_core::mcps::remove(n)); }
         if let Some(n) = what.strip_prefix("ssh-del:") { match shells::ssh_remove(n).as_str() { Some(e) => self.host_no = e.into(), None => { if self.host == n { self.ssh_form("", "", "", "22"); } self.host_no.clear(); } } self.hosts_again(); }
         if let Some(e) = what.strip_prefix("theme:") { self.theme_no = e.into(); self.themes.clear(); }
+        if what == "restore" { for k in changed(a, self.cat) { put(a, k, standard(k)); self.fields.remove(k); } a.measure(); }
         if what == "browser-del" { a.drop_engine(); }
         if what == "newkey" { ask("phone", tv_core::mobile::renew); }
         if what == "folder" { let v = value(a, "defaultTerminalPath").as_str().unwrap_or("").to_owned(); self.fields.insert("defaultTerminalPath".into(), Field { cur: v.len(), text: v, all: false, ..Default::default() }); }

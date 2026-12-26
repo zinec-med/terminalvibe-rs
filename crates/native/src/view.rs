@@ -123,7 +123,7 @@ fn maxed(a: &App, cv: &mut Canvas, i: usize, new: &[Rect]) {
     for n in new { cv.clip = n.cut(&was); if cv.clip.w <= 0 || cv.clip.h <= 0 { continue; }
         for e in [Rect { h: two, ..r }, Rect { y: r.y + r.h - two, h: two, ..r }, Rect { y: r.y + two, h: r.h - 2 * two, w: two, ..r }, Rect { x: r.x + r.w - two, y: r.y + two, w: two, h: r.h - 2 * two }] { cv.shade(e, t.accent, 0.7); }
         // One of its corners is round: the others are beyond what shows.
-        let c = tag.cut(&cv.clip); cv.clip = c; let b = if left { Rect { x: tag.x - z(12.0), w: tag.w + z(12.0), h: tag.h + z(12.0), ..tag } } else { Rect { w: tag.w + z(12.0), h: tag.h + z(12.0), ..tag } }; cv.fill(Rect { x: if left { tag.x } else { tag.x + z(6.0) }, w: tag.w - z(6.0), ..tag }, t.surface); cv.round(b, 6.0 * k, t.surface, 1.0, 2.0); cv.frame(b, 6.0 * k, one as f32, line);
+        let c = tag.cut(&cv.clip); cv.clip = c; let b = if left { Rect { x: tag.x - z(12.0), w: tag.w + z(12.0), h: tag.h + z(12.0), ..tag } } else { Rect { w: tag.w + z(12.0), h: tag.h + z(12.0), ..tag } }; cv.fill(Rect { x: if left { tag.x } else { tag.x + z(6.0) }, w: tag.w - z(6.0), ..tag }, t.surface); cv.round(b, 6.0 * k, t.surface, 1.0, 4.0); cv.frame(b, 6.0 * k, one as f32, line);
         cv.text(tag.x + z(8.0), tag.y + z(14.0), "Maximized", MEDIUM, 11.0 * k, t.accent);
     } cv.clip = was;
 }
@@ -399,7 +399,7 @@ fn chrome(a: &mut App, cv: &mut Canvas) {
                 if shut {
                     let hit = Hit::TabClose(tab.id.clone()); if !on { cv.pops.push(b.cut(&tabs)); }
                     let hot = is(&hit);
-                    if hot { cv.round(b, 10.0 * k, mix(if on { t.bg } else { t.hover }, t.error, 0.2), 1.0, 2.0); }
+                    if hot { cv.round(b, 10.0 * k, mix(if on { t.bg } else { t.hover }, t.error, 0.2), 1.0, 4.0); }
                     let (c, q) = (if hot { t.error } else { soft(t.muted, t.bg) }, 2.2 * k); let (cx, cy) = (c0.0 as f32, c0.1 as f32 - 0.5 * k);
                     cv.stroke((cx - q, cy - q), (cx + q, cy + q), 1.25 * k, c); cv.stroke((cx + q, cy - q), (cx - q, cy + q), 1.25 * k, c);
                     hits.push((b.cut(&tabs), hit));
@@ -563,7 +563,7 @@ fn overlay(a: &mut App, cv: &mut Canvas, frosted: bool) {
 }
 
 /// Something personal, made unreadable: soft bars instead of the words.
-pub fn veil(cv: &mut Canvas, r: Rect, c: Rgb, k: f32) { for (i, a) in [(2, 0.10), (1, 0.12), (0, 0.16), (-2, 0.14)] { cv.round(r.inset(-(i as f32 * k) as i32), 5.0 * k, c, a, 2.0); } }
+pub fn veil(cv: &mut Canvas, r: Rect, c: Rgb, k: f32) { for (i, a) in [(2, 0.10), (1, 0.12), (0, 0.16), (-2, 0.14)] { cv.round(r.inset(-(i as f32 * k) as i32), 5.0 * k, c, a, 4.0); } }
 /// A path without the user's name, while that is hidden.
 pub fn hidden(a: &crate::app::App, p: &str) -> String {
     if a.set["streamerSettings"]["enabled"] != true || a.set["streamerSettings"]["usernames"] == false { return p.into(); }

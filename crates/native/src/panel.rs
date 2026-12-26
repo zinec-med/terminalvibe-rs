@@ -21,11 +21,11 @@ use winit::keyboard::{Key, ModifiersState, NamedKey};
 pub enum Kind { Files(Box<Files>), Diff(Box<Diffs>), Web(String), Side(String) }
 pub struct Page { pub key: String, pub kind: Kind }
 /// `at`, `term_at`: which of them shows. `high`: how much of the chat's height the terminals take, of a hundred.
-pub struct Beside { pub pages: Vec<Page>, pub at: usize, pub open: bool, pub terms: Vec<String>, pub term_at: usize, pub low: bool, pub high: f32, made: usize, slid: i32, slid_low: i32, see: bool, away: HashSet<String> }
-impl Default for Beside { fn default() -> Beside { Beside { pages: vec![], at: 0, open: false, terms: vec![], term_at: 0, low: false, high: 35.0, made: 0, slid: 0, slid_low: 0, see: false, away: HashSet::new() } } }
+pub struct Beside { pub pages: Vec<Page>, pub at: usize, pub open: bool, /** All of the chat's place. */ pub wide: bool, pub terms: Vec<String>, pub term_at: usize, pub low: bool, pub high: f32, made: usize, slid: i32, slid_low: i32, see: bool, away: HashSet<String> }
+impl Default for Beside { fn default() -> Beside { Beside { pages: vec![], at: 0, open: false, wide: false, terms: vec![], term_at: 0, low: false, high: 35.0, made: 0, slid: 0, slid_low: 0, see: false, away: HashSet::new() } } }
 /// The parts of a chat's place: what is said, what is at its right, what is under it. Without width: not there.
 #[derive(Clone, Copy, Default, Debug)] pub struct Cut { pub chat: Rect, pub side: Rect, pub low: Rect }
-#[derive(Clone, Copy, PartialEq, Debug)] pub enum Part { Low, Open, Back, SideSash, LowSash, Strip, Tab(usize), TabX(usize), Sound(usize), Term(usize), TermX(usize), TermStrip, More, Hide, Start(u8), Ground, El(u32) }
+#[derive(Clone, Copy, PartialEq, Debug)] pub enum Part { Low, Open, Back, SideSash, LowSash, Strip, Tab(usize), TabX(usize), Sound(usize), Term(usize), TermX(usize), TermStrip, More, Hide, /** Something new in the panel, and all of the place for it. */ Plus, Wide, Start(u8), Ground, El(u32) }
 pub const STRIP: f32 = 36.0; pub const LOW: f32 = 28.0; const MOST: usize = 12;
 const WIDE: &str = "tv-chat-panel-width";
 
@@ -117,7 +117,7 @@ impl App {
     // ── Where it is ──
     pub fn cut(&self, host: &str, a: Rect) -> Cut {
         let Some(b) = self.beside.get(host) else { return Cut { chat: a, ..Default::default() } };
-        let w = if b.open { ((a.w as f32 * self.panel_w / 100.0).round() as i32).clamp(0, a.w) } else { 0 }; let left = Rect { w: a.w - w, ..a };
+        let w = if b.open && b.wide && !b.pages.is_empty() { a.w } else if b.open { ((a.w as f32 * self.panel_w / 100.0).round() as i32).clamp(0, a.w) } else { 0 }; let left = Rect { w: a.w - w, ..a };
         let h = if b.low && !b.terms.is_empty() { ((a.h as f32 * b.high / 100.0).round() as i32).clamp(0, a.h) } else { 0 };
         Cut { chat: Rect { h: a.h - h, ..left }, side: Rect { x: a.x + a.w - w, w, ..a }, low: if h > 0 { Rect { y: a.y + a.h - h, h, ..left } } else { Rect::default() } }
     }
@@ -285,7 +285,9 @@ impl App {
             (MouseButton::Left, Part::TermX(i)) | (MouseButton::Middle, Part::Term(i) | Part::TermX(i)) => if let Some(t) = self.beside.get(h).and_then(|b| b.terms.get(i).cloned()) { self.ask_close_term(&t); },
             (MouseButton::Right, Part::Term(i) | Part::TermX(i)) => if let Some(t) = self.beside.get(h).and_then(|b| b.terms.get(i).cloned()) { self.low_tab_menu(h, &t); },
             (MouseButton::Left, Part::More) => self.new_low(h, None, None), (MouseButton::Right, Part::More | Part::TermStrip) => self.shell_menu(h), (MouseButton::Left, Part::Hide) => self.toggle_low(h),
-            (MouseButton::Left, Part::Start(i)) => { mine(self); match i { 0 => { self.side_chat(h, "", vec![]); } 1 => self.open_files(h, None), 2 => self.web_page(h, "", None, false), 4 => self.open_work(h, "git"), _ => { let f = self.all_changes(h); self.open_changes(h, "all", &f); } } }
+            (MouseButton::Left, Part::Start(i)) => { mine(self); self.start_on(h, i); }
+            (MouseButton::Left, Part::Plus) => { let l = self.starts(h).into_iter().filter(|x| x.4).map(|(i, ic, name, key, _)| Item { keys: key.into(), ..Item::new(icon(ic), name, Act::Beside(h.into(), format!("start|{i}"))) }).collect(); let at = self.pointer(); self.open_items(Menu::new(at, l)); }
+            (MouseButton::Left, Part::Wide) => { if let Some(b) = self.beside.get_mut(h) { b.wide = !b.wide; } if let Some(c) = self.chats.get_mut(h) { c.news = true; } self.layout(); self.all = true; }
             (MouseButton::Left, Part::El(i)) => { mine(self); let words = self.page(h, None, |v, a| { v.click(a, h, i, n); v.words() }); if words == Some(true) && self.drag.is_none() { self.drag = Some(Drag::Beside(h.into(), 5, 0)); } }
             (MouseButton::Right, Part::El(i)) => { mine(self); self.page(h, None, |v, a| v.right(a, h, i)); }
             (MouseButton::Back, Part::El(_) | Part::Ground) => self.page_does(h, "up", "", None), (_, Part::Ground | Part::Strip | Part::El(_)) => mine(self), _ => {}
@@ -308,7 +310,7 @@ impl App {
     }
     pub fn beside_tip(&self, h: &str, p: Part) -> Option<String> {
         let b = self.beside.get(h); let page = |i: usize| b.and_then(|b| b.pages.get(i));
-        Some(match p { Part::Low => "Toggle terminal (Ctrl+J)".into(), Part::Open => "Toggle side panel (Ctrl+Alt+B)".into(), Part::Back => "Show beside the thread".into(), Part::Tab(i) => match &page(i)?.kind { Kind::Files(f) => f.place().into(), Kind::Web(t) => self.web.page(t).map(|p| p.url.clone()).filter(|u| !web::is_blank(u)).unwrap_or("New page".into()), Kind::Side(t) => self.page_name(h, i).unwrap_or(t.clone()), Kind::Diff(d) => d.sum() },
+        Some(match p { Part::Low => "Toggle terminal (Ctrl+J)".into(), Part::Open => "Toggle side panel (Ctrl+Alt+B)".into(), Part::Back => "Show beside the thread".into(), Part::Plus => "Open something new".into(), Part::Wide => if self.beside.get(h).is_some_and(|b| b.wide) { "Back beside the chat" } else { "All of the place" }.into(), Part::Tab(i) => match &page(i)?.kind { Kind::Files(f) => f.place().into(), Kind::Web(t) => self.web.page(t).map(|p| p.url.clone()).filter(|u| !web::is_blank(u)).unwrap_or("New page".into()), Kind::Side(t) => self.page_name(h, i).unwrap_or(t.clone()), Kind::Diff(d) => d.sum() },
             Part::TabX(_) => "Close tab".into(), Part::Sound(i) => match &page(i)?.kind { Kind::Web(w) => if self.sounds(w)? { "Unmute tab" } else { "Mute tab" }.into(), _ => return None }, Part::TermX(_) => "Close terminal".into(), Part::More => "New terminal".into(), Part::Hide => "Hide terminal (Ctrl+J)".into(), Part::El(i) => match &page(b?.at)?.kind { Kind::Files(v) => v.tip(i)?, Kind::Diff(v) => v.tip(i)?, _ => return None }, _ => return None })
     }
 
@@ -326,7 +328,14 @@ impl App {
             _ => return false,
         } true
     }
+    /// What can be opened there: its number, icon, name, the letter for it, and whether it can be now.
+    fn starts(&self, h: &str) -> Vec<(u8, &'static str, &'static str, &'static str, bool)> {
+        let folder = !self.chat_cwd(h).is_empty(); let done = self.chats.get(h).is_some_and(|c| c.laid.turns.values().any(|v| !v.1.is_empty())); vec![(2, "globe", "Browser", "B", true), (5, "terminal", "Terminal", "T", true), (1, "folder", "Files", "F", folder), (4, "file-diff", "Uncommitted changes", "D", self.in_git(h)), (6, "git-branch", "All of this branch", "G", self.in_git(h)), (3, "git-diff", "What this chat changed", "C", done), (0, "chat-circle-dots", "Side chat", "S", true)]
+    }
+    fn start_on(&mut self, h: &str, i: u8) { match i { 0 => { self.side_chat(h, "", vec![]); } 1 => self.open_files(h, None), 2 => self.web_page(h, "", None, false), 4 => self.open_work(h, "git"), 5 => { if !self.beside.get(h).is_some_and(|b| b.low) { self.toggle_low(h); } else { self.new_low(h, None, None); } } 6 => self.open_work(h, "base"), _ => { let f = self.all_changes(h); self.open_changes(h, "all", &f); } } }
     pub fn panel_key(&mut self, h: &str, e: &KeyEvent, m: ModifiersState) {
+        // Nothing is open there: a letter opens it.
+        if !m.control_key() && !m.alt_key() && self.beside.get(h).is_some_and(|b| b.pages.is_empty()) { if let Key::Character(c) = &e.logical_key { if let Some(x) = self.starts(h).into_iter().find(|x| x.4 && x.3.eq_ignore_ascii_case(c)) { return self.start_on(h, x.0); } } }
         if m.control_key() && !m.alt_key() && matches!(&e.logical_key, Key::Character(c) if c.eq_ignore_ascii_case("v")) { return crate::app::paste(format!("panel:{h}"), false); }
         if self.page(h, None, |v, a| v.key(a, h, e, m)) == Some(true) { return; } if e.logical_key == Key::Named(NamedKey::Escape) { self.toggle_panel(h); }
     }
@@ -372,6 +381,7 @@ impl App {
     pub fn beside_does(&mut self, h: &str, what: &str, said: Option<&str>) {
         let (k, v) = what.split_once('|').unwrap_or((what, "")); let i: usize = v.parse().unwrap_or(usize::MAX);
         match k {
+            "start" => { if let Ok(i) = v.parse() { self.start_on(h, i); } }
             "show" => self.show_page(h, i), "shut" => self.shut_page(h, i), "others" => { let n = self.beside.get(h).map_or(0, |b| b.pages.len()); for j in (0..n).rev() { if j != i { self.shut_page(h, j); } } } "rights" => { let n = self.beside.get(h).map_or(0, |b| b.pages.len()); for j in (i + 1..n).rev() { self.shut_page(h, j); } }
             "all" => { let n = self.beside.get(h).map_or(0, |b| b.pages.len()); for j in (0..n).rev() { if !matches!(self.beside[h].pages[j].kind, Kind::Side(_)) { self.shut_page(h, j); } } }
             "scope" => self.scope_is(v), "copy" => crate::app::set_clip(v.into(), false), "copyfile" => crate::app::clip_file(v.into()), "reveal" => crate::chatmenu::reveal(v), "code" => { let p = json!(v); std::thread::spawn(move || api("shell:open-in-vscode", &[p])); }
@@ -420,7 +430,7 @@ impl App {
     }
 }
 /// The number of the message a card stands under.
-fn turn_no(k: &str) -> (u64, u64) { let mut n = k.split(|c: char| !c.is_ascii_digit()).filter_map(|n| n.parse().ok()); (n.next().unwrap_or(0), n.next().unwrap_or(0)) }
+pub fn turn_no(k: &str) -> (u64, u64) { let mut n = k.split(|c: char| !c.is_ascii_digit()).filter_map(|n| n.parse().ok()); (n.next().unwrap_or(0), n.next().unwrap_or(0)) }
 
 /// All of it but the chat. `news`: the chat was painted again.
 pub fn paint(a: &mut App, cv: &mut Canvas, h: &str, all: bool, news: bool, age: u8, act: &Option<String>, done: &mut Vec<Rect>) {
@@ -458,15 +468,16 @@ fn tab(a: &mut App, cv: &mut Canvas, u: &Ui, r: Rect, on: bool, ic: (u32, Rgb), 
     if on || hot { let b = Rect::new(r.x + r.w - u.z(24.0), r.y + (r.h - u.z(20.0)) / 2, u.z(20.0), u.z(20.0)); if !on { cv.pops.push(b.cut(&cv.clip)); } let hot = u.hot(a, p.1); if hot { cv.round(b, 6.0 * k, mix(t.hover, t.fg, 0.1), 1.0, 4.0); } cv.icon(b.x as f32 + b.w as f32 / 2.0, b.y as f32 + b.h as f32 / 2.0, icon("x"), 12.0 * k, if hot { t.fg } else { t.dim }, false); u.hit(a, cv, b, p.1); }
 }
 fn strip(a: &mut App, cv: &mut Canvas, u: &Ui, r: Rect) {
-    let (t, k) = (u.t.clone(), u.k); let was = cv.clip; cv.clip = r.cut(&was); cv.fill(r, t.sidebar); cv.fill(Rect { y: r.y + r.h - u.one(), h: u.one(), ..r }, t.line); u.hit(a, cv, r, Part::Strip);
+    let (t, k) = (u.t.clone(), u.k); let was = cv.clip; cv.clip = r.cut(&was); cv.fill(r, t.bg); cv.fill(Rect { y: r.y + r.h - u.one(), h: u.one(), ..r }, t.line); u.hit(a, cv, r, Part::Strip);
+    let wide_on = a.beside[&u.host].wide; let mut end = r.x + r.w - u.z(6.0); for (ic, p) in [(if wide_on { "corners-in" } else { "corners-out" }, Part::Wide), ("panel-right-close", Part::Open)].into_iter().take(1 + wide_on as usize) { end -= u.z(28.0); u.button(a, cv, Rect::new(end, r.y + u.z(4.0) - u.one() / 2, u.z(28.0), u.z(28.0)), ic, p, false); } let whole = r; let r = Rect { w: end - u.z(30.0) - r.x, ..r };
     let b = &a.beside[&u.host]; let (n, at, see) = (b.pages.len(), b.at, b.see); let dark = crate::theme::dark(t.bg); let names: Vec<String> = (0..n).map(|i| a.page_name(&u.host, i).unwrap_or_default()).collect();
     let wide: Vec<i32> = names.iter().map(|l| (cv.width(l, REGULAR, 12.0 * k) + u.z(60.0)).clamp(u.z(72.0), u.z(180.0))).collect(); let gap = u.z(2.0);
     let kind: Vec<(u32, Rgb, bool)> = b.pages.iter().map(|p| match &p.kind { Kind::Files(f) => { let (i, c) = flow::file_icon(f.file.as_deref().unwrap_or("/"), dark); (icon(i), c, false) } Kind::Diff(_) => (icon("file-diff"), 0, false), Kind::Web(_) => (icon("globe"), 0, false), Kind::Side(_) => (icon("chat-circle-dots"), 0, true) }).collect();
     let lead = |i: usize| if i > 0 && kind[i - 1].2 && !kind[i].2 { u.z(5.0) } else { 0 }; let tall: i32 = (0..n).map(|i| wide[i] + lead(i) + gap).sum::<i32>() - gap; let room = r.w - u.z(12.0); let mut slid = b.slid;
     if see { let x: i32 = (0..at).map(|i| wide[i] + lead(i) + gap).sum(); slid = slid.min(x).max(x + wide.get(at).copied().unwrap_or(0) - room); } slid = slid.clamp(0, (tall - room).max(0)); { let b = a.beside.get_mut(&u.host).unwrap(); b.slid = slid; b.see = false; }
-    let mut x = r.x + u.z(6.0) - slid;
+    cv.clip = r.cut(&was); let mut x = r.x + u.z(6.0) - slid;
     for i in 0..n { x += lead(i); let q = Rect::new(x, r.y + u.z(4.0) - u.one() / 2, wide[i], u.z(28.0)); let pic = if let Kind::Web(w) = &a.beside[&u.host].pages[i].kind { a.web.page(w).and_then(|p| p.icon.clone()).map(crate::logos::Logo::Picture) } else { None }; tab(a, cv, u, q, i == at, (kind[i].0, kind[i].1), pic, &names[i], (Part::Tab(i), Part::TabX(i), if let Kind::Web(w) = &a.beside[&u.host].pages[i].kind { a.sounds(w).map(|m| (Part::Sound(i), m)) } else { None })); x += wide[i] + gap; }
-    cv.clip = was;
+    cv.clip = whole.cut(&was); let q = Rect::new(x.min(r.x + r.w) + u.z(2.0), r.y + u.z(4.0) - u.one() / 2, u.z(28.0), u.z(28.0)); u.button(a, cv, q, "plus", Part::Plus, false); cv.clip = was;
 }
 fn low_head(a: &mut App, cv: &mut Canvas, u: &Ui, r: Rect) {
     u.hit(a, cv, r, Part::TermStrip); let was = cv.clip; let (y, w, g) = (r.y + u.z(4.0), u.z(128.0), u.z(2.0)); let b = &a.beside[&u.host]; let (n, at, see) = (b.terms.len() as i32, b.term_at as i32, b.see); let names: Vec<String> = b.terms.iter().map(|t| a.tab(t).map_or(String::new(), |t| t.label().into())).collect();
@@ -476,10 +487,12 @@ fn low_head(a: &mut App, cv: &mut Canvas, u: &Ui, r: Rect) {
 }
 /// What can be opened there, while nothing is.
 fn start(a: &mut App, cv: &mut Canvas, u: &Ui, r: Rect) {
-    cv.fill(r, u.t.bg); u.hit(a, cv, r, Part::Ground); let mut l = vec![(0u8, "chat-circle-dots", "Side chat"), (1, "folder", "Files"), (2, "globe", "Web page")]; if a.chats.get(&u.host).is_some_and(|c| c.laid.turns.values().any(|v| !v.1.is_empty())) { l.push((3, "git-diff", "Changes")); }
-    if a.in_git(&u.host) { l.push((4, "git-branch", "Uncommitted changes")); }
-    if a.chat_cwd(&u.host).is_empty() { l.retain(|x| x.0 != 1); } let w = u.z(280.0).min(r.w - u.z(48.0)); let h = u.z(32.0); let x = r.x + (r.w - w) / 2; let mut y = r.y + (r.h - h * l.len() as i32 - u.z(2.0) * (l.len() as i32 - 1)) / 2;
-    for (i, ic, name) in l { let b = Rect::new(x, y, w, h); let hot = u.hot(a, Part::Start(i)); if hot { cv.round(b, 10.0 * u.k, u.t.hover, 1.0, 4.0); } cv.icon(b.x as f32 + 16.0 * u.k, b.y as f32 + 16.0 * u.k, icon(ic), 16.0 * u.k, if hot { u.t.fg } else { u.t.muted }, false); u.text(cv, b.x + u.z(32.0), b.y, 32.0, name, MEDIUM, 13.0, u.t.fg); u.hit(a, cv, b, Part::Start(i)); y += h + u.z(2.0); }
+    cv.fill(r, u.t.bg); u.hit(a, cv, r, Part::Ground); let (t, k) = (&u.t, u.k); let l = a.starts(&u.host); let w = u.z(304.0).min(r.w - u.z(32.0)); let h = u.z(34.0); let x = r.x + (r.w - w) / 2; let mut y = r.y + ((r.h - h * l.len() as i32 - u.z(40.0)) / 2).max(u.z(8.0));
+    let head = "Open beside the chat"; let hw = cv.width(head, MEDIUM, 14.0 * k); u.text(cv, r.x + (r.w - hw) / 2, y, 24.0, head, MEDIUM, 14.0, t.fg); y += u.z(36.0);
+    for (i, ic, name, key, live) in l {
+        let b = Rect::new(x, y, w, h); let p = Part::Start(i); let hot = live && u.hot(a, p); if hot { cv.round(b, 11.0 * k, t.hover, 1.0, 4.0); } let cy = b.y as f32 + 17.0 * k; cv.icon(b.x as f32 + 19.0 * k, cy, icon(ic), 15.0 * k, if !live { mix(t.bg, t.dim, 0.6) } else if hot { t.fg } else { t.muted }, false); u.text(cv, b.x + u.z(38.0), b.y, 34.0, name, MEDIUM, 13.0, if live { t.fg } else { mix(t.bg, t.dim, 0.8) });
+        let q = Rect::new(b.x + b.w - u.z(29.0), b.y + u.z(7.0), u.z(20.0), u.z(20.0)); cv.round(q, 6.0 * k, mix(t.bg, t.fg, if live { 0.09 } else { 0.05 }), 1.0, 4.0); let kw = cv.width(key, MEDIUM, 11.0 * k); u.text(cv, q.x + (q.w - kw) / 2, q.y, 20.0, key, MEDIUM, 11.0, if live { t.muted } else { mix(t.bg, t.dim, 0.7) }); if live { u.hit(a, cv, b, p); } y += h;
+    }
 }
 /// How wide the panels are, of a hundred.
 pub fn width() -> f32 { tv_core::store::get(WIDE).and_then(|w| w.trim_matches('"').parse::<f32>().ok()).filter(|w| w.is_finite() && *w > 0.0).unwrap_or(40.0).clamp(20.0, 75.0) }

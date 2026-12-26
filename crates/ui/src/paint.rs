@@ -164,7 +164,7 @@ impl Canvas<'_> {
     pub fn shadow(&mut self, r: Rect, rad: f32, blur: f32, dy: i32, alpha: f32) {
         let b = blur.ceil() as i32;
         let s = Rect { y: r.y + dy, ..r }; if self.quad(s.inset(-b), s, [rad, blur, 0.0, 0.0], 0, alpha, deck::SHADE) { return; }
-        let d = corner(s, rad, 2.0);
+        let d = corner(s, rad, 4.0);
         let dist = move |x: f32, y: f32| { let t = ((d(x, y) + blur) / (2.0 * blur)).clamp(0.0, 1.0); t * t * (3.0 - 2.0 * t) * alpha - 0.5 };
         let (o, k, n) = (s.inset(-b), 2 * b + rad.ceil() as i32 + 1, (b + dy.abs() + rad.ceil() as i32 + 1).min(2 * b)); if o.w <= 2 * k || o.h <= 2 * k { return self.rim(o, n, 0, 1.0, dist); }
         for y in [o.y, o.y + o.h - k] { for x in [o.x, o.x + o.w - k] { self.shape(Rect::new(x, y, k, k), 0, 1.0, dist); } }

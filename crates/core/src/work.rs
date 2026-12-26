@@ -48,12 +48,28 @@ fn base(root: &Path) -> Option<(String, String)> {
     let of = once(root, &["rev-parse", "--abbrev-ref", "origin/HEAD"], None); let first = Some(of.out.trim().to_owned()).filter(|b| of.ok && !b.is_empty() && b != "origin/HEAD");
     first.into_iter().chain(["origin/main", "origin/master", "main", "master"].map(String::from)).find_map(|b| { let r = once(root, &["merge-base", "HEAD", &b], None); r.ok.then(|| (b, r.out.trim().to_owned())) })
 }
-/// What changed: `scope` "git" is what isn't committed, "base" all that the branch adds to the one it came from.
+/// The latest commits here, the newest first.
+pub fn commits(cwd: &Path) -> Value {
+    let r = once(cwd, &["log", "-n", "60", "--no-merges", "--format=%h%x1f%s%x1f%cr"], None); json!(r.out.lines().filter_map(|l| { let mut p = l.split('\u{1f}'); Some(json!({ "id": p.next()?, "text": p.next()?, "when": p.next()? })) }).collect::<Vec<_>>())
+}
+/// Lines of a file as it is after its changes: `ranges` of first and last. `how`: "staged", a commit, or nothing for the file itself.
+pub fn lines(cwd: &Path, path: &str, how: &str, ranges: &Value) -> Value {
+    let Some((root, _)) = repo(cwd) else { return json!({ "error": "This folder is not in a Git repository." }) }; let p = normalize(Path::new(path)); let Some(rel) = p.strip_prefix(&root).ok().map(|r| show(r).replace('\\', "/")) else { return json!({ "error": "The file is outside the repository." }) };
+    let b = if how.is_empty() { fs::metadata(&p).ok().filter(|m| m.len() < 20 << 20).and_then(|_| fs::read(&p).ok()) } else { let of = if how == "staged" { format!(":{rel}") } else { format!("{how}:{rel}") }; let r = run("git", &["show", &of], Some(&root), None, Duration::from_secs(15)); r.ok.then_some(r.out) };
+    let Some(b) = b else { return json!({ "error": "The file could not be read." }) }; let t = String::from_utf8_lossy(&b); let l: Vec<&str> = t.lines().collect();
+    json!({ "total": l.len(), "ranges": ranges.as_array().into_iter().flatten().map(|r| { let (a, b) = (r[0].as_u64().unwrap_or(1).max(1) as usize, r[1].as_u64().unwrap_or(0) as usize); json!({ "from": a, "lines": l.get(a - 1..b.min(l.len()).max(a - 1)).unwrap_or(&[]) }) }).collect::<Vec<_>>() })
+}
+/// What changed: `scope` "git" is what isn't committed, "base" all that the branch adds to the one it came from ("base:x": to x), "commit:x" one commit.
 pub fn work(cwd: &Path, scope: &str) -> Value {
+    if let Some(c) = scope.strip_prefix("commit:").filter(|c| c.bytes().all(|b| b.is_ascii_hexdigit())) {
+        let Some((root, _)) = repo(cwd) else { return json!({ "error": "This folder is not in a Git repository." }) }; let none = once(&root, &["hash-object", "-t", "tree", "--stdin"], None).out.trim().to_owned(); let up = format!("{c}^"); let from = if once(&root, &["rev-parse", "--verify", "-q", &up], None).ok { up } else { none };
+        return match diff(&root, &[&from, c], None) { Ok(d) => { let mut v = json!({ "files": files(&d).into_iter().filter_map(|f| told(&root, f, false, &[])).collect::<Vec<_>>(), "branch": crate::git::branch(&show(&root)), "head": true }); let s = hash(v.to_string().as_bytes()); v["sum"] = s.into(); v } Err(e) => json!({ "error": e }) };
+    }
+    let (scope, to) = scope.split_once(':').unwrap_or((scope, ""));
     let Some((root, dir)) = repo(cwd) else { return json!({ "error": "This folder is not in a Git repository." }) };
     let new = new_files(&root); let own = with_new(&root, &dir, &new); let e = own.as_ref().map(|o| &o.1); let head = once(&root, &["rev-parse", "--verify", "-q", "HEAD"], None).ok; let mut out = vec![]; let mut from = String::new(); let mut own_n = Value::Null;
     let mut put = |d: Result<Vec<u8>, String>, staged: bool| -> Result<(), String> { out.extend(files(&d?).into_iter().filter_map(|f| told(&root, f, staged, &new))); Ok(()) };
-    let r = if scope == "base" { match base(&root) { Some((b, at)) => { from = b; own_n = count(&root, &at).into(); put(diff(&root, &[&at], e), false) } None => Err("No main branch to compare with was found.".into()) } } else { put(diff(&root, &["--cached"], None), true).and_then(|_| put(diff(&root, &[], e), false)) };
+    let r = if scope == "base" { match (if to.is_empty() { base(&root) } else { Some(once(&root, &["merge-base", "HEAD", to], None)).filter(|r| r.ok && !to.starts_with('-')).map(|r| (to.to_owned(), r.out.trim().to_owned())) }) { Some((b, at)) => { from = b; own_n = count(&root, &at).into(); put(diff(&root, &[&at], e), false) } None => Err("No main branch to compare with was found.".into()) } } else { put(diff(&root, &["--cached"], None), true).and_then(|_| put(diff(&root, &[], e), false)) };
     if let Err(e) = r { return json!({ "error": e }); }
     // New ones that were too big or too many to look into.
     for p in &new { let p = show(&root.join(p)); if !out.iter().any(|f| f["path"] == p.as_str()) && out.len() < 2000 { out.push(json!({ "path": p, "add": 0, "del": 0, "patch": "(a new file, too big or one of too many to show)", "staged": false, "made": true, "new": true, "sums": [] })); } }
@@ -118,7 +134,7 @@ mod tests {
         assert!(act(&d, &json!({ "do": "stage", "path": p, "sum": "0000" }))["error"].as_str().unwrap().contains("changed since"));
         at(&d, json!({ "do": "unstage", "path": p, "sum": w["files"][0]["sums"][0] })); assert_eq!(work(&d, "git")["files"].as_array().unwrap().len(), 1); let r = at(&d, json!({ "do": "revert", "path": p })); assert_eq!(fs::read_to_string(&f).unwrap(), l(&[])); assert!(r["blob"].is_string());
         // A branch against the one it came from, with what isn't committed.
-        sh(&d, &["switch", "-q", "-c", "topic"]); fs::write(&f, &both).unwrap(); at(&d, json!({ "do": "stage-all" })); let c = at(&d, json!({ "do": "commit", "text": "second" })); assert!(c["id"].as_str().unwrap().len() >= 4); fs::write(d.join("b.txt"), "x\n").unwrap(); let w = work(&d, "base"); assert_eq!((w["base"].as_str(), w["files"].as_array().unwrap().len()), (Some("main"), 2), "{w}");
+        sh(&d, &["switch", "-q", "-c", "topic"]); fs::write(&f, &both).unwrap(); at(&d, json!({ "do": "stage-all" })); let c = at(&d, json!({ "do": "commit", "text": "second" })); assert!(c["id"].as_str().unwrap().len() >= 4); fs::write(d.join("b.txt"), "x\n").unwrap(); let w = work(&d, "base:main"); assert_eq!(w["base"], "main"); let id = commits(&d)[0]["id"].as_str().unwrap().to_owned(); let w = work(&d, &format!("commit:{id}")); assert_eq!(w["files"].as_array().unwrap().len(), 1, "{w}"); let l = lines(&d, p.as_str().unwrap(), "staged", &json!([[3, 4]])); assert_eq!((&l["total"], &l["ranges"][0]["lines"]), (&json!(30), &json!(["three", "line 4"])), "{l}"); let w = work(&d, "base"); assert_eq!((w["base"].as_str(), w["files"].as_array().unwrap().len()), (Some("main"), 2), "{w}");
         assert!(act(&d, &json!({ "do": "push" }))["error"].as_str().unwrap().contains("no remote")); assert!(act(&d, &json!({ "do": "revert", "path": "/etc/passwd" }))["error"].as_str().unwrap().contains("outside")); fs::remove_dir_all(d).unwrap();
     }
 }

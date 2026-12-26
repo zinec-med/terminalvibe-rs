@@ -6,7 +6,7 @@ mod turn; mod keep; mod kitty; mod progress; mod sound; mod snapshot; mod panes;
 mod app; mod field; mod ask; mod back; mod chat; mod chatmore; mod chatmenu; mod viewer; mod annotate; mod chatview; mod checks; mod schedule; mod snooze; mod speak; mod goals; mod held; mod room; mod skill; mod sources; mod login; mod cli; mod element; 
 mod dictate; mod addmodel; mod getweb; mod hear; mod whisper; mod blocks; mod code; mod driver; mod hands; mod hl; mod remote; mod pointer; mod ask_page; mod pagetalk; mod secret; mod graph; mod refs; mod phone; mod glass; mod reach; mod qr; #[cfg(windows)] mod caption; #[cfg(windows)] mod droptarget; #[cfg(target_os = "linux")] #[path = "dropx.rs"] mod droptarget; 
 
-mod tty; mod veil; mod diffs; mod explorer; mod panel; mod edit; mod files; mod flow; mod groups; mod hints; mod keys; mod lay; mod logos; mod md; mod mdin; mod menu; mod model; mod models; mod motion; mod roll; mod palette; mod pics; mod picker; mod profiles; mod sheet;
+mod tty; mod veil; mod diffs; mod hunks; mod explorer; mod panel; mod edit; mod files; mod flow; mod groups; mod hints; mod keys; mod lay; mod logos; mod md; mod mdin; mod menu; mod model; mod models; mod motion; mod roll; mod palette; mod pics; mod picker; mod profiles; mod sheet;
 mod page; mod shelf; mod pulls; mod foot; mod updates; mod agents; mod notices; mod settings; mod side; mod toasts; mod usage; mod tasks; mod trays; mod term; mod theme; mod thread; mod view; mod web; mod slot; mod drawn; mod embed;
 use tv_ui::{deck, font, icons, paint, scroll}; #[cfg(windows)] use tv_ui::flip;
 use app::App;

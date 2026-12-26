@@ -243,7 +243,7 @@ impl App {
         match self.logos.get(self.agents.bin(&by.harness), z(15.0)) { Some(l) => cv.logo(at.0, at.1, z(15.0), l, self.agents.ink(&by.harness, t.fg)), None => cv.icon(at.0 as f32 + 7.5 * k, at.1 as f32 + 7.5 * k, icon("robot"), 15.0 * k, t.fg, false) }
         if !p.name.is_empty() { let x = at.0 + z(22.0); let n = cv.width(&p.name, MEDIUM, 13.0 * k); cv.fit(x, p.who.y + z(18.6), end - x, &p.name, MEDIUM, 13.0 * k, t.fg); let x = x + n + z(7.0); if !p.effort.is_empty() && x + z(12.0) < end { cv.fit(x, p.who.y + z(18.6), end - x, &p.effort, REGULAR, 13.0 * k, t.muted); } }
         let some = !b.field.text.trim().is_empty(); let mid = (p.send.x as f32 + 14.0 * k, p.send.y as f32 + 14.0 * k); let lit = hot(SEND); let dark = crate::theme::dark(t.bg);
-        if b.busy && !some { let red = if dark { mix(t.error, 0xe02020, 0.45) } else { t.error }; cv.round(p.send, 14.0 * k, if lit { mix(red, 0xffffff, 0.1) } else { red }, 1.0, 2.0); cv.round(Rect::new(p.send.x + z(9.0), p.send.y + z(9.0), z(10.0), z(10.0)), 2.5 * k, 0xffffff, 1.0, 2.0); }
+        if b.busy && !some { let red = if dark { mix(t.error, 0xe02020, 0.45) } else { t.error }; cv.round(p.send, 14.0 * k, if lit { mix(red, 0xffffff, 0.1) } else { red }, 1.0, 2.0); cv.round(Rect::new(p.send.x + z(9.0), p.send.y + z(9.0), z(10.0), z(10.0)), 2.5 * k, 0xffffff, 1.0, 4.0); }
         else if some { let (paper, ink) = if dark { (0xffffff, 0) } else { (0, 0xffffff) }; cv.round(p.send, 14.0 * k, if lit { mix(paper, ink, 0.15) } else { paper }, 1.0, 2.0); cv.icon(mid.0, mid.1, icon("arrow-up"), 14.0 * k, ink, false); }
         else { cv.round(p.send, 14.0 * k, t.hover, 1.0, 2.0); cv.icon(mid.0, mid.1, icon("arrow-up"), 14.0 * k, t.dim, false); }
         (cv.clip, cv.reach) = (was, None);

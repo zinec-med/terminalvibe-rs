@@ -21,7 +21,7 @@ float inside(float2 at, float4 r, float rad, float power) {
 float4 paint(Dot i) : SV_Target {
     float2 at = i.pos.xy; int2 cell = int2(floor(at)); float4 c = i.c;
     if (i.k == 1) { float d = inside(at, i.r, i.p.x, i.p.y); if (i.p.z > 0) d = min(d, i.p.z - d); c.a *= saturate(d + 0.5); }
-    else if (i.k == 2) { float t = saturate((inside(at, i.r, i.p.x, 2) + i.p.y) / (2 * i.p.y)); c.a *= t * t * (3 - 2 * t); }
+    else if (i.k == 2) { float t = saturate((inside(at, i.r, i.p.x, 4) + i.p.y) / (2 * i.p.y)); c.a *= t * t * (3 - 2 * t); }
     else if (i.k == 3) { int2 o = int2(i.r.xy); int2 u = int2(i.p.x > 0 ? o.x - cell.x : cell.x + o.x, cell.y + o.y); c.a *= ink.Load(int3(u, 0)); }
     else if (i.k == 4) { int2 o = int2(i.r.xy); int2 u = int2(i.p.x > 0 ? o.x - cell.x : cell.x + o.x, cell.y + o.y); float4 t = dye.Load(int3(u, 0)); c = float4(t.rgb, t.a * c.a); }
     else if (i.k == 5) { float4 t = pic.Load(int3(cell - int2(i.r.xy), 0)); c = float4(t.rgb, (i.p.z > 0 ? 1 : t.a) * c.a); if (i.p.x > 0) c.a *= saturate(inside(at, i.r, i.p.x, i.p.y) + 0.5); }

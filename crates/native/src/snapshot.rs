@@ -57,7 +57,7 @@ impl App {
         let area = if side { let top = self.z(crate::app::TITLE); let r = if id == "#threads" { self.shelf_rect() } else { Rect::new(self.side_x(), top, self.z(self.side_w), self.size.1 - top) }; r.inset(self.z(6.0)) } else { let Some(p) = self.panes.iter().find(|p| p.tab.as_ref() == Some(id)) else { return }; p.area }; let (t, k) = (&self.theme, self.scale); let z = |v: f32| (v * k).round() as i32;
         let rad = if side { 14.0 } else { 26.0 } * k; cv.round(area, rad, t.bg, 0.18, 4.0); cv.dashed(area, rad, k, t.accent);
         let w = cv.width(s, MEDIUM, 13.0 * k); let (bw, h) = ((w + z(54.0)).min(area.w - z(12.0)), z(38.0)); let r = Rect::new(area.x + (area.w - bw) / 2, area.y + (area.h - h) / 2, bw, h); let rad = h as f32 / 2.0;
-        cv.shadow(r, rad, 16.0 * k, z(4.0), 0.2); cv.round(r, rad, mix(t.border, t.accent, 0.28), 1.0, 2.0); let i = k.round().max(1.0) as i32; cv.round(r.inset(i), rad - i as f32, t.bg, 1.0, 2.0);
+        cv.shadow(r, rad, 16.0 * k, z(4.0), 0.2); cv.round(r, rad, mix(t.border, t.accent, 0.28), 1.0, 4.0); let i = k.round().max(1.0) as i32; cv.round(r.inset(i), rad - i as f32, t.bg, 1.0, 4.0);
         cv.icon((r.x + z(15.0)) as f32 + 8.0 * k, r.y as f32 + 19.0 * k, icon(if side { "folder-plus" } else { "paperclip" }), 16.0 * k, t.accent, false); cv.fit(r.x + z(39.0), r.y + z(23.6), r.w - z(54.0), s, MEDIUM, 13.0 * k, t.fg);
     }
     /// What is carried out of a chat goes with the mouse.
