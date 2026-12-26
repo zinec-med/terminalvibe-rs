@@ -192,6 +192,7 @@ impl App {
 
     // ── Paste and drop ──
     pub fn chat_paste(&mut self, id: &str, t: &str) {
+        if let Some(k) = id.strip_prefix("ask:") { let k = k.to_owned(); return self.ask_paste(&k, t); }
         if self.element_pasted(id, t) { return; }
         let t = t.replace("\r\n", "\n").replace('\r', "\n"); let lines = t.split('\n').count(); if t.chars().count() <= 2000 && lines <= 40 { let t = self.chats.get_mut(id).map(|c| c.pasted(&t)).unwrap_or(t); self.chat_text(id, &t); return self.keep_draft(id); }
         // A long text becomes a file, not a flood.

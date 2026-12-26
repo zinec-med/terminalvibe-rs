@@ -323,7 +323,7 @@ impl App {
             Hit::Past(Past::Row(i)) => self.past.as_ref()?.all.get(*i)?["url"].as_str()?.into(),
             Hit::FindPrev => "Previous (Shift+Enter)".into(), Hit::FindNext => "Next (Enter)".into(), Hit::FindClose => "Close (Esc)".into(),
             Hit::Chat(t, on) => { let l = self.chat_tip(t, on)?; if l.is_empty() { return None; } l }
-            Hit::Over(t, i) => self.over_tip(t, *i)?, Hit::Pilot(t, 2) => self.pilot_tip(t)?, Hit::Pilot(_, 4) => "Agent and model".into(), Hit::Pilot(_, 5) => "History".into(), Hit::Pilot(t, 8) => if self.talk_hid(t) { "Show chat" } else { "Hide chat" }.into(), Hit::Pilot(_, 7) => self.hint.as_ref()?.1.clone(),
+            Hit::Over(t, i) => self.over_tip(t, *i)?, Hit::Pilot(t, 2) => self.pilot_tip(t)?, Hit::Pilot(_, 4) => "Agent and model".into(), Hit::Pilot(t, n) if *n > 8 => self.ask_tips(t, *n)?, Hit::Pilot(_, 5) => "History".into(), Hit::Pilot(t, 8) => if self.talk_hid(t) { "Show chat" } else { "Hide chat" }.into(), Hit::Pilot(_, 7) => self.hint.as_ref()?.1.clone(),
             Hit::Beside(h, p) => self.beside_tip(h, *p)?, Hit::Page(t) => self.web.page(t)?.tip.clone(), Hit::Sheet(p) => self.sheet.as_ref()?.tip(self, *p)?,
             Hit::Ws(id) => {
                 let w = self.model.ws.iter().find(|w| w.id == *id)?;
@@ -405,7 +405,8 @@ impl App {
             }
             "picture" => { self.blocks_keep(&id); self.web.picture(&id, v); if live { self.blocks_web("picture"); } return; } "tab" | "menu" | "state" | "went" | "url" | "title" | "icon" | "asks" if live => return, "dialog" if live => return self.page_says(&id, v), "gone" | "failed" | "paint" if live => return self.blocks_web(v["is"].as_str().unwrap_or("")),
             "image" => { if let Some((w, h, px)) = self.web.copied(v) { clip_pic(crate::pics::Pic { w: w as i32, h: h as i32, px }); } return; }
-            "file" => return crate::files::choose(crate::ask::File::Page(id, crate::ask::Wish { many: v["many"] == true, folder: v["folder"] == true, kinds: v["kinds"].as_array().into_iter().flatten().filter_map(|k| k.as_str().map(str::to_owned)).collect() })),
+            // An agent at work here takes what was attached for it.
+            "file" => return if let Some(l) = self.ask_gives(&id, &v) { self.web.say(&id, "files", json!({ "files": l })) } else { crate::files::choose(crate::ask::File::Page(id, crate::ask::Wish { many: v["many"] == true, folder: v["folder"] == true, kinds: v["kinds"].as_array().into_iter().flatten().filter_map(|k| k.as_str().map(str::to_owned)).collect() })) },
             "pick" => return self.page_pick(&id, v),
             "noimage" => return self.say("Could not copy the image"),
             "taken" => return set_clip(word("text"), false),
@@ -580,7 +581,7 @@ impl App {
         self.drop_by = None;
         let l = std::mem::take(&mut self.drops); if self.drop_folders(&l) { return None; }
         if let Hit::Shelf(crate::shelf::On::Card(t)) = self.at(self.mouse.0, self.mouse.1) { self.open_thread(&t); if let Some(id) = self.active().filter(|a| self.is_chat(a)) { self.chat_attach(&id, l); } return None; }
-        if let Some(id) = match self.at(self.mouse.0, self.mouse.1) { Hit::Page(id) if id != crate::blocks::PAGE => Some(id), _ => None } { self.to_page(&id, "drop", json!({ "files": l })); } else if let Hit::Chat(id, _) = self.at(self.mouse.0, self.mouse.1) { self.focus(&id); self.chat_attach(&id, l); } else { let to = if let Hit::Term(t) = self.at(self.mouse.0, self.mouse.1) { Some(t) } else { self.active_tv().map(|t| t.0) }; if let Some(t) = to { self.drop_on_term(&t, &l); } }
+        if let Some(id) = match self.at(self.mouse.0, self.mouse.1) { Hit::Page(id) if id != crate::blocks::PAGE => Some(id), _ => None } { self.to_page(&id, "drop", json!({ "files": l })); } else if let Hit::Pilot(id, _) = self.at(self.mouse.0, self.mouse.1) { self.ask_attach(&id, l); } else if let Hit::Chat(id, _) = self.at(self.mouse.0, self.mouse.1) { self.focus(&id); self.chat_attach(&id, l); } else { let to = if let Hit::Term(t) = self.at(self.mouse.0, self.mouse.1) { Some(t) } else { self.active_tv().map(|t| t.0) }; if let Some(t) = to { self.drop_on_term(&t, &l); } }
         None
     }
     /// While a page loads, its bar moves. When to look again.
@@ -1377,7 +1378,7 @@ impl App {
             (None, _) if !modal && self.edge().is_some() => self.edge().unwrap().into(),
             (Some(Drag::Edge), _) | (None, Hit::Edge) => CursorIcon::ColResize, (Some(Drag::Shelf(_)), _) | (None, Hit::Shelf(crate::shelf::On::Edge)) => if self.shelf_left() { CursorIcon::RowResize } else { CursorIcon::ColResize }, (Some(Drag::Thread(_, true)), _) => CursorIcon::Grabbing, (None, Hit::Shelf(crate::shelf::On::Body)) => CursorIcon::Default, (None, Hit::Shelf(crate::shelf::On::Find)) => CursorIcon::Text,
             (Some(Drag::Sash(i)), _) | (None, Hit::Sash(i)) => if self.sashes.get(*i).is_some_and(|s| s.row) { CursorIcon::ColResize } else { CursorIcon::RowResize },
-            (None, Hit::Page(t)) if !modal && self.page_blocked(t) => CursorIcon::NotAllowed, (None, Hit::Over(_, 9) | Hit::Pilot(_, 0)) => CursorIcon::Default, (None, Hit::Pilot(_, 3)) => CursorIcon::Default, (Some(Drag::Talk(..)), _) => CursorIcon::Text, (None, Hit::Pilot(_, 7)) if !modal => self.talk_cursor(), (None, Hit::Pilot(_, 1)) => CursorIcon::Text, (None, Hit::Pilot(t, 2)) if !self.ask_ready(t) => CursorIcon::Default,
+            (None, Hit::Page(t)) if !modal && self.page_blocked(t) => CursorIcon::NotAllowed, (None, Hit::Over(_, 9) | Hit::Pilot(_, 0)) => CursorIcon::Default, (None, Hit::Pilot(_, 3)) => CursorIcon::Default, (None, Hit::Pilot(t, n)) if !self.ask_acts(t, *n) => CursorIcon::Default, (Some(Drag::Talk(..)), _) => CursorIcon::Text, (None, Hit::Pilot(_, 7)) if !modal => self.talk_cursor(), (None, Hit::Pilot(_, 1)) => CursorIcon::Text, (None, Hit::Pilot(t, 2)) if !self.ask_ready(t) => CursorIcon::Default,
             (_, Hit::Page(t)) if !modal => web::cursor(self.web.page(t).map_or(0, |p| p.cursor)),
             (Some(Drag::Tools(t)), _) | (None, Hit::ToolSash(t)) => if self.docks.get(t).is_some_and(|d| d.0 == "bottom") { CursorIcon::RowResize } else { CursorIcon::ColResize },
             (_, Hit::Web(_, On::Url)) | (Some(Drag::Chat(_, 1)), _) => CursorIcon::Text, (Some(Drag::Chat(_, 2)), _) => CursorIcon::Default, (Some(Drag::Chat(_, 3 | 4)), _) => CursorIcon::Grabbing, (Some(Drag::Chat(_, 5)), _) if self.lift.as_ref().is_some_and(|l| l.1) => if self.text_place().is_some() { CursorIcon::Copy } else { CursorIcon::NoDrop },
@@ -1504,7 +1505,7 @@ impl App {
             (b, Hit::Beside(h, p)) => self.beside_press(&h, p, b, n),
             (MouseButton::Right, h) if self.far(&h) => {}
             (MouseButton::Right, Hit::Title) => if let Some(w) = &self.window { w.show_window_menu(winit::dpi::PhysicalPosition::new(self.mouse.0, self.mouse.1)); },
-            (MouseButton::Right, Hit::Chat(t, on)) => self.chat_right(&t, &on),
+            (MouseButton::Right, Hit::Chat(t, on)) => self.chat_right(&t, &on), (MouseButton::Right, Hit::Pilot(t, crate::ask_page::MIC)) => { let at = self.pointer(); self.mic_menu(&format!("ask:{t}"), at); }
             (MouseButton::Right, Hit::Shelf(on)) => self.shelf_menu(&on), (MouseButton::Middle, Hit::Shelf(crate::shelf::On::Card(t) | crate::shelf::On::Kid(t))) => self.open_thread(&t), (MouseButton::Left, Hit::Shelf(on)) => self.shelf_click(on, n),
             (MouseButton::Right, Hit::Sound(t)) => self.open_menu(&Hit::Tab(t)), (MouseButton::Right, h) => self.open_menu(&h),
             (MouseButton::Middle, Hit::Tab(t) | Hit::TabClose(t) | Hit::Sound(t)) => self.act(Act::CloseTab(t), false),

@@ -10,15 +10,15 @@ pub fn bytes(src: &str) -> Option<Vec<u8>> { let (head, body) = src.strip_prefix
     let (b, mut o, mut i) = (body.as_bytes(), vec![], 0); while i < b.len() { let two = (b[i] == b'%').then(|| b.get(i + 1..i + 3)).flatten().and_then(|h| u8::from_str_radix(std::str::from_utf8(h).ok()?, 16).ok()); if let Some(c) = two { o.push(c); i += 3; } else { o.push(b[i]); i += 1; } } Some(o)
 }
 impl Pics {
-    /// `src`: an address, or the name of a picture beside the saved state.
+    /// `src`: an address, the name of a picture beside the saved state, or a file by its path.
     pub fn get(&mut self, src: &serde_json::Value, w: i32, h: i32) -> Option<&Pic> {
-        let id = src["image"].as_str().or(src.as_str()).filter(|s| !s.is_empty())?;
+        let id = src["image"].as_str().or(src["file"].as_str()).or(src.as_str()).filter(|s| !s.is_empty())?;
         let mut s = std::hash::DefaultHasher::new(); (id.len(), &id.as_bytes()[..id.len().min(3000)], &id.as_bytes()[id.len().saturating_sub(300)..]).hash(&mut s);
         if self.0.len() > 200 { self.0.clear(); }
         self.0.entry((s.finish(), w, h)).or_insert_with(|| load(src).map(|p| p.sized(w, h, false))).as_ref()
     }
 }
-pub fn load(src: &serde_json::Value) -> Option<Pic> { let s = src["image"].as_str().map(|_| tv_core::files::read_stored_image(&src["image"])); decode(&bytes(s.as_ref().unwrap_or(src).as_str()?)?) }
+pub fn load(src: &serde_json::Value) -> Option<Pic> { if let Some(f) = src["file"].as_str() { return decode(&std::fs::read(f).ok()?); } let s = src["image"].as_str().map(|_| tv_core::files::read_stored_image(&src["image"])); decode(&bytes(s.as_ref().unwrap_or(src).as_str()?)?) }
 /// A picture file as an address for the saved state, no bigger than `most` pixels when that makes it smaller.
 pub fn address(file: &std::path::Path, most: i32) -> Option<String> {
     let b = std::fs::read(file).ok()?;

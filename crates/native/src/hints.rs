@@ -17,6 +17,24 @@ const STASH: &str = "tv-prompt-stash";
 #[derive(Clone, Default)] struct Row { icon: &'static str, ink: Rgb, name: String, more: String, end: String, v: Value }
 /// The open list. `kind` 's': the stash.
 pub struct Hints { ask: Ask, rows: Vec<Row>, at: usize, top: i32, word: &'static str, room: Rect, seen: bool }
+impl Hints {
+    fn wait(ask: Ask) -> Hints { Hints { ask, rows: vec![], at: 0, top: 0, word: "", room: Rect::default(), seen: false } }
+    fn of(ask: Ask, rows: Vec<Row>, word: &'static str, was: Option<Hints>) -> Option<Hints> {
+        if rows.is_empty() && word.is_empty() { return None; } let at = was.filter(|h| h.ask == ask).map_or(0, |h| h.at).min(rows.len().saturating_sub(1));
+        Some(Hints { at, word: if rows.is_empty() || word.starts_with("Loading s") { word } else { "" }, rows, ..Hints::wait(ask) })
+    }
+    /// How high it is over a box at `y`, in what begins at `top` and is `tall`.
+    pub fn high(&self, k: f32, y: i32, top: i32, tall: i32) -> i32 { let z = |v: f32| (v * k).round() as i32; (z(32.0) + self.tall(k) + z(7.0)).min(z(300.0)).min(tall / 2).min(y - top - z(8.0)).max(z(60.0)) }
+    fn tall(&self, k: f32) -> i32 { let z = |v: f32| (v * k).round() as i32; self.rows.len() as i32 * z(32.0) + if self.word.is_empty() { 0 } else { z(28.0) } }
+    /// Up or down in it, or by so many pixels.
+    pub fn step(&mut self, down: bool) { let n = self.rows.len(); if n > 0 { self.at = (self.at + if down { 1 } else { n - 1 }) % n; self.top = -1; } }
+    pub fn roll(&mut self, by: i32) { self.top = (self.top - by).max(0); }
+    pub fn quiet(&self) -> bool { self.word.is_empty() }
+    pub fn has(&self) -> bool { !self.rows.is_empty() }
+    pub fn spot(&self) -> (char, usize) { (self.ask.kind, self.ask.start) }
+    /// Which row is there.
+    pub fn row_at(&self, x: i32, y: i32, k: f32) -> Option<usize> { let i = ((y - self.room.y + self.top) / ((32.0 * k).round() as i32).max(1)) as usize; (self.room.has(x, y) && i < self.rows.len()).then_some(i) }
+}
 /// A list that was asked for: None while it never came, and when to ask again.
 #[derive(Default)] pub struct Known { v: Option<Value>, came: bool, busy: bool, again: Option<Instant> }
 
@@ -49,33 +67,39 @@ impl App {
     }
     pub fn known_came(&mut self, v: Value) {
         let k = self.lists.entry(st(&v, "key").into()).or_default(); k.busy = false; k.came = true; k.again = Some(Instant::now() + Duration::from_secs(v["age"].as_u64().unwrap_or(5))); if !v["v"].is_null() { k.v = Some(v["v"].clone()); }
-        let open: Vec<String> = self.chats.iter().filter(|c| c.1.hints.as_ref().is_some_and(|h| h.ask.kind != 's')).map(|c| c.0.clone()).collect(); for id in open { self.hint(&id); }
+        let open: Vec<String> = self.chats.iter().filter(|c| c.1.hints.as_ref().is_some_and(|h| h.ask.kind != 's')).map(|c| c.0.clone()).collect(); for id in open { self.hint(&id); } let open: Vec<String> = self.asks.iter().filter(|b| b.1.open).map(|b| b.0.clone()).collect(); for k in open { self.ask_hint(&k); }
     }
     pub fn hint_agent(&self, id: &str) -> String { self.chats.get(id).and_then(|c| c.live.as_ref()).filter(|l| l.busy).map(|l| l.harness.clone()).unwrap_or_else(|| self.pick_of(id).harness) }
     /// Look at the text again: what to suggest now.
     pub fn hint(&mut self, id: &str) {
         let Some(c) = self.chats.get_mut(id) else { return }; let ask = if c.edit.sel().is_empty() { asked(&c.edit.text, c.edit.cur) } else { None };
         let Some(ask) = ask else { if c.hints.take().is_some() { c.news = true; } c.shut = None; return }; if c.shut.as_ref() == Some(&(ask.kind, ask.start)) { return; } c.shut = None;
-        let (cwd, who) = (self.chat_cwd(id), self.hint_agent(id)); let mut word = ""; let mut rows = vec![]; let dark = crate::theme::dark(self.theme.bg);
+        let all = c.edit.text.eq_ignore_ascii_case("/skills"); let (cwd, who) = (self.chat_cwd(id), self.hint_agent(id));
+        let Some((rows, word)) = self.hint_rows(id, &ask, &cwd, &who, all) else { if let Some(c) = self.chats.get_mut(id) { let old = c.hints.take().filter(|h| h.ask.kind == '@'); c.hints = Some(old.unwrap_or_else(|| Hints::wait(ask))); } return };
+        let Some(c) = self.chats.get_mut(id) else { return }; c.news = true; c.hints = Hints::of(ask, rows, word, c.hints.take());
+    }
+    /// What there is for it, and a word where that is nothing. None: it is still being looked for. `all`: skills are asked for by name.
+    fn hint_rows(&mut self, id: &str, ask: &Ask, cwd: &str, who: &str, all: bool) -> Option<(Vec<Row>, &'static str)> {
+        let (cwd, who) = (cwd.to_owned(), who.to_owned()); let mut word = ""; let mut rows = vec![]; let dark = crate::theme::dark(self.theme.bg);
         if ask.kind == '@' && cwd.is_empty() { rows = self.at_others(id, &ask.query, 5); }
         else if ask.kind == '@' {
             // `@../..`: the folder it climbs to, and the rest is looked for in there.
             let mut rest = ask.query.as_str(); let mut up = String::new(); while let Some(r) = rest.strip_prefix("..").filter(|r| r.is_empty() || r.starts_with('/')) { up.push_str("../"); rest = r.strip_prefix('/').unwrap_or(r); } let up = up.trim_end_matches('/').to_owned();
             let root = if up.is_empty() { cwd.clone() } else { format!("{}/{up}", cwd.trim_end_matches(['/', '\\'])) }; let r = root.clone(); let (v, came, _) = self.known(format!("@{root}"), 15, move || api("chat:files", &[json!(r)]).ok());
-            if !came { if let Some(c) = self.chats.get_mut(id) { let old = c.hints.take().filter(|h| h.ask.kind == '@'); c.hints = Some(old.map_or(Hints { ask: ask.clone(), rows: vec![], at: 0, top: 0, word: "", room: Rect::default(), seen: false }, |h| h)); } return; }
+            if !came { return None; }
             let v = v.unwrap_or_default(); let l: Vec<(&str, bool)> = ["dirs", "files"].iter().flat_map(|k| v[*k].as_array().into_iter().flatten().filter_map(|x| Some((x.as_str()?, *k == "dirs")))).collect();
             for (p, dir) in rank(&l, rest) { let rel = if up.is_empty() { p.to_owned() } else { format!("{up}/{p}") }; let (a, b) = rel.rsplit_once('/').unwrap_or(("", &rel)); let (ic, ink) = if dir { flow::file_icon("x/", dark) } else { flow::file_icon(b, dark) }; rows.push(Row { icon: ic, ink, name: b.into(), more: a.into(), end: String::new(), v: json!({ "rel": rel, "dir": dir, "path": format!("{}/{rel}", cwd.trim_end_matches(['/', '\\'])) }) }); }
             // Threads, projects and models that are called so come after the best files.
             if !ask.query.contains(['/', '.']) { let l = self.at_others(id, &ask.query, 3); let i = rows.len().min(5); rows.splice(i..i, l); }
         } else if ask.kind == '#' {
-            if cwd.is_empty() { return self.unhint(id); } let d = cwd.clone(); let (v, came, _) = self.known(format!("#{cwd}"), 60, move || Some(json!([api("git:pull-requests", &[json!(d)]).unwrap_or_default()["pulls"], api("git:issues", &[json!(d)]).unwrap_or_default()["issues"]])));
+            if cwd.is_empty() { return Some((rows, word)); } let d = cwd.clone(); let (v, came, _) = self.known(format!("#{cwd}"), 60, move || Some(json!([api("git:pull-requests", &[json!(d)]).unwrap_or_default()["pulls"], api("git:issues", &[json!(d)]).unwrap_or_default()["issues"]])));
             let q = ask.query.to_lowercase(); let mut l: Vec<(u8, bool, &Value)> = vec![]; let v = v.unwrap_or_default();
             for (i, issue) in [(0, false), (1, true)] { for x in v[i].as_array().into_iter().flatten() { let n = x["number"].to_string(); let t = st(x, "title").to_lowercase(); l.push((if n == q { 0 } else if n.starts_with(&q) { 1 } else if t.split_whitespace().any(|w| w.starts_with(&q)) { 2 } else if t.contains(&q) { 3 } else { continue }, issue, x)); } }
             l.sort_by_key(|x| (x.0.min(1 + x.0 / 3), x.1)); l.truncate(50); let ok = crate::flow::success(&self.theme);
             for (_, issue, x) in l { rows.push(Row { icon: if issue { "circle-dot" } else { "git-pull-request" }, ink: if x["draft"] == true { 0 } else { ok }, name: format!("#{}", x["number"]), more: st(x, "title").into(), end: if issue { "Issue" } else if x["draft"] == true { "Draft" } else { "" }.into(), v: json!({ "url": x["url"], "name": format!("#{} {}", x["number"], st(x, "title")) }) }); }
             if !came { word = "Loading pull requests…"; }
         } else {
-            let all = self.chats[id].edit.text.eq_ignore_ascii_case("/skills"); let bin = self.agents.found.as_ref().and_then(|f| f.get(self.agents.bin(&who)).cloned().flatten()).filter(|_| who != "claude"); let own = matches!(&*who, "opencode" | "antigravity");
+            let bin = self.agents.found.as_ref().and_then(|f| f.get(self.agents.bin(&who)).cloned().flatten()).filter(|_| who != "claude"); let own = matches!(&*who, "opencode" | "antigravity");
             let (h, d, tab) = (who.clone(), cwd.clone(), id.to_owned()); let get = move || sdk("chat-sdk:skills", &[json!(h), json!(tab), json!(bin), json!(d)]).ok().filter(Value::is_array); let slash = ask.kind == '/';
             let skills = if !slash || own || all { Some(self.known(format!("${who}|{cwd}"), 30, get)) } else { None }; let (h, d) = (who.clone(), cwd.clone());
             let cmds = if slash { Some(self.known(format!("/{who}|{cwd}"), 5, move || api("chat:commands", &[json!(h), json!(d)]).ok().filter(Value::is_array))) } else { None };
@@ -86,8 +110,21 @@ impl App {
             } } first.extend(then); first.truncate(50); rows = first;
             let busy = skills.as_ref().is_some_and(|s| s.2) && (!slash || all); if busy && (rows.is_empty() || all) { word = "Loading skills…"; } else if !slash { word = match skills.as_ref().and_then(|s| s.0.as_ref()) { Some(v) if v.as_array().is_some_and(|l| !l.is_empty()) => "No matching skills", Some(_) => "No available skills", None => "Could not load skills" }; } else if cmds.is_some_and(|c| !c.1) { word = "Loading commands…"; }
         }
-        let Some(c) = self.chats.get_mut(id) else { return }; c.news = true; if rows.is_empty() && word.is_empty() { c.hints = None; return; }
-        let at = c.hints.as_ref().filter(|h| h.ask == ask).map_or(0, |h| h.at).min(rows.len().saturating_sub(1)); c.hints = Some(Hints { ask, word: if rows.is_empty() || word.starts_with("Loading s") { word } else { "" }, rows, at, top: 0, room: Rect::default(), seen: false });
+        Some((rows, word))
+    }
+    /// The same for the bar in a page: files, skills, and pull requests and issues, which are pages.
+    pub fn ask_hint(&mut self, key: &str) {
+        let Some(b) = self.asks.get_mut(key) else { return }; let ask = if b.field.span().is_none() { asked(&b.field.text, b.field.cur).filter(|a| a.kind != '/') } else { None };
+        let Some(ask) = ask else { b.hints = None; b.shut = None; return }; if b.shut == Some((ask.kind, ask.start)) { return; } b.shut = None;
+        let home = self.host_of(key).unwrap_or(key.into()); let (cwd, who) = (self.chat_cwd(&home), self.pick_of(crate::picker::PAGES).harness);
+        if ask.kind == '@' && cwd.is_empty() { return; } let Some((mut rows, word)) = self.hint_rows(&home, &ask, &cwd, &who, false) else { return }; rows.retain(|r| ["path", "url"].iter().any(|k| !st(&r.v, k).is_empty()));
+        if let Some(b) = self.asks.get_mut(key) { b.hints = Hints::of(ask, rows, word, b.hints.take()); } self.all = true;
+    }
+    /// One of them is taken: files and skills go with the question, the rest is its address.
+    pub fn ask_take(&mut self, key: &str, i: Option<usize>) {
+        let Some(b) = self.asks.get_mut(key) else { return }; let Some(h) = b.hints.take() else { return }; self.all = true; let Some(r) = h.rows.get(i.unwrap_or(h.at)) else { return }; let (a, v) = (&h.ask, &r.v); let put = if a.kind == '#' { format!("{} ", st(v, "url")) } else { String::new() };
+        if a.end > b.field.text.len() { return; } b.field.text.replace_range(a.start..a.end, &put); b.field.cur = a.start + put.len(); b.field.mark = None; let p = st(v, "path").to_owned();
+        if a.kind == '$' { if !b.files.iter().any(|f| f["path"] == p.as_str()) { b.files.push(json!({ "skill": true, "name": r.name, "path": p })); } } else if a.kind == '@' { self.ask_attach(key, vec![p.into()]); } self.caret();
     }
     /// What else can stand after an @: other threads, projects, and models to go on with.
     fn at_others(&self, id: &str, q: &str, most: usize) -> Vec<Row> {
@@ -158,7 +195,7 @@ impl App {
 /// The list on the composer's edge. `bx`: the composer; `top`: where the pane starts.
 pub fn paint(h: &mut Hints, cv: &mut Canvas, id: &str, hover: &Hit, bx: Rect, top: i32, tall: i32, t: &Theme, k: f32, hits: &mut Vec<(Rect, On)>) {
     if h.rows.is_empty() && h.word.is_empty() { return; } h.seen = true; let z = |v: f32| (v * k).round() as i32; let one = z(1.0).max(1); let clip = cv.clip; let w = (bx.w - z(36.0)).min(z(752.0)); let head = z(32.0); let step = z(32.0);
-    let all = h.rows.len() as i32 * step + if h.word.is_empty() { 0 } else { z(28.0) }; let high = (head + all + z(7.0)).min(z(300.0)).min(tall / 2).min(bx.y - top - z(8.0)).max(z(60.0)); let r = Rect::new(bx.x + (bx.w - w) / 2, bx.y - one - high, w, high + z(26.0));
+    let all = h.tall(k); let high = h.high(k, bx.y, top, tall); let r = Rect::new(bx.x + (bx.w - w) / 2, bx.y - one - high, w, high + z(26.0));
     cv.clip = Rect { h: high, ..r }.cut(&clip); cv.round(r, 26.0 * k, t.surface, 1.0, 4.0); cv.frame(r, 26.0 * k, k, t.border); hits.push((Rect { h: high, ..r }, On::Hint(usize::MAX)));
     let n = r.x + z(15.0) + cv.text(r.x + z(15.0), r.y + z(22.5), match h.ask.kind { 's' => "Stash", '/' => "Commands", '$' => "Skills", '#' => "Pull requests and issues", _ if h.rows.iter().any(|r| !r.end.is_empty()) => if h.rows.iter().all(|r| r.end == "Thread") { "Threads" } else { "Files and more" }, _ => "Files" }, MEDIUM, 12.0 * k, t.muted); if !h.rows.is_empty() { cv.text(n + z(6.0), r.y + z(22.5), &h.rows.len().to_string(), REGULAR, 12.0 * k, t.dim); }
     if h.ask.kind == 's' { let b = Rect::new(r.x + w - z(62.0), r.y + z(8.0), z(48.0), z(17.0)); cv.round(b, 6.0 * k, mix(t.surface, t.fg, 0.07), 1.0, 4.0); crate::view::mono(cv, b.x + z(5.0), b.y + z(12.4), b.w, "Ctrl S", 10.5 * k, t.muted); }

@@ -41,7 +41,13 @@ impl Toasts {
     }
 }
 impl App {
-    pub fn say(&mut self, t: &str) { self.toast(Toast::new(Kind::Plain, t)); }
+    /// A word on what just happened. A copy button that was clicked says it itself, by a check.
+    pub fn say(&mut self, t: &str) {
+        if t.starts_with("Copied") && !matches!(self.hover, crate::app::Hit::Item(_)) { let (x, y) = self.pointer(); if tv_ui::copied::mark(x as f32, y as f32, 14.0 * self.scale, crate::flow::success(&self.theme)) { self.all = true; for c in self.chats.values_mut() { c.news = true; } return; } }
+        self.toast(Toast::new(Kind::Plain, t));
+    }
+    /// The check goes again.
+    pub fn copied_tick(&mut self, now: Instant) -> Option<Instant> { let t = tv_ui::copied::until()?; if t > now { return Some(t); } self.all = true; for c in self.chats.values_mut() { c.news = true; } None }
     pub fn toast(&mut self, t: Toast) { self.toasts.pass(Instant::now()); self.toasts.put(t); self.all = true; }
     pub fn untoast(&mut self, name: &str) { self.toasts.list.retain(|t| t.name != name); self.all = true; }
     pub fn toasts_pass(&mut self, now: Instant) -> Option<Instant> { if !self.toasts.any() { return None; } let (gone, next) = self.toasts.pass(now); self.all |= gone; next }

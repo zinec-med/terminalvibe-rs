@@ -63,7 +63,7 @@ impl App {
         self.limits.busy = false; if let Value::Object(m) = v { self.limits.at = now(); if !m.is_empty() { self.limits.v.extend(m); tv_core::store::set_json(KEPT, &Value::Object(self.limits.v.clone())); } }
         for c in self.chats.values_mut() { c.news = true; } self.all = true; self.sheet(|s, a| { s.told(a, "limits", Value::Null); true });
     }
-    fn remaining(&self) -> bool { crate::settings::value(self, "thread.usageDisplay") == "remaining" }
+    pub fn remaining(&self) -> bool { crate::settings::value(self, "thread.usageDisplay") == "remaining" }
     /// The limits a chat's model counts against: Antigravity has one set for Gemini, one for the others.
     pub fn plan_of(&mut self, h: &str, model: &str) -> Vec<Value> {
         let w: Vec<Value> = self.plan(h).and_then(|u| u["windows"].as_array().cloned()).unwrap_or_default().into_iter().filter(|w| w["used"].is_number()).collect(); if !w.iter().any(|w| w["group"].is_string()) { return w; }
@@ -87,7 +87,7 @@ impl Sheet for Card {
     fn tip(&self, _a: &App, part: u32) -> Option<String> { (part == 1).then(|| "Summarize the earlier messages to free up context".into()) }
     fn paint(&mut self, a: &mut App, cv: &mut Canvas) {
         let p = Pen::of(a); let (t, k) = (p.t.clone(), p.k); let z = |v: f32| p.z(v); let one = p.one(); let pick = a.pick_of(&self.chat); let ctx = a.chats.get(&self.chat).and_then(|c| c.context()).cloned(); let own = self.from == "ctx"; let wins = if own { vec![] } else { a.plan_of(&pick.harness, &pick.model) }; let plan = a.plan(&pick.harness).map_or(String::new(), |u| st(u, "plan").to_owned()); let (sw, sh) = a.size;
-        let chip = a.hits.iter().rev().find(|h| h.1 == Hit::Chat(self.chat.clone(), On::Btn(self.from))).map_or(Rect::new(sw / 2, sh - z(60.0), 0, 0), |h| h.0); a.hits.push((Rect::new(0, 0, sw, sh), Hit::Outside));
+        let chip = a.hits.iter().rev().find(|h| if self.chat == crate::picker::PAGES { matches!(h.1, Hit::Pilot(_, crate::ask_page::RING)) } else { h.1 == Hit::Chat(self.chat.clone(), On::Btn(self.from)) }).map_or(Rect::new(sw / 2, sh - z(60.0), 0, 0), |h| h.0); a.hits.push((Rect::new(0, 0, sw, sh), Hit::Outside));
         let compact = ctx.is_some() && ["claude", "codex", "opencode", "antigravity"].contains(&&*pick.harness); let last = ctx.as_ref().map(|c| c["last"].clone()).filter(Value::is_object); let ses = ctx.as_ref().map(|c| c["session"].clone()).filter(Value::is_object); let model = ctx.as_ref().map_or(String::new(), |c| crate::models::clean(st(c, "model"), true));
         let meta = ses.is_some() as i32 + !model.is_empty() as i32; let lh = if !own { 0 } else if ctx.is_some() { 14 + 30 + 8 + 10 + (if last.is_some() { 4 } else { 2 }) * 20 + if meta > 0 { 19 + meta * 20 } else { 0 } + if compact { 36 } else { 0 } + 16 } else { 14 + 30 + 8 + 10 + 20 + 16 };
         let tall = |w: &Value| 32 + if w["resetsAt"].is_number() { 24 } else { 0 }; let rh = if wins.is_empty() { 0 } else { 14 + 30 + wins.iter().map(tall).sum::<i32>() + (wins.len() as i32 - 1) * 12 + 16 }; let foot = if wins.is_empty() { 0 } else { 37 };

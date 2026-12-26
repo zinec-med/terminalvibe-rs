@@ -247,6 +247,7 @@ impl Canvas<'_> {
     /// An icon with its middle at a point.
     #[track_caller]
     pub fn icon(&mut self, cx: f32, cy: f32, code: u32, size: f32, c: Rgb, mirror: bool) {
+        let (code, c) = crate::copied::look(cx, cy, code, c);
         #[cfg(debug_assertions)] ICONS_AT.lock().unwrap().push((cx, cy, size, code, std::panic::Location::caller()));
         // To stop: a filled square, not the font's ring.
         if code == crate::icons::STOP { let n = (size * 0.62).round().max(2.0); let r = Rect::new((cx - n / 2.0).round() as i32, (cy - n / 2.0).round() as i32, n as i32, n as i32); return self.round(r, size / 7.0, c, 1.0, 2.0); }

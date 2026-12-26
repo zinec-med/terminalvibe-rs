@@ -75,7 +75,7 @@ impl App {
     /// The microphone's button.
     pub fn mic(&mut self, id: &str) { match self.dictate.run.as_ref().map(|r| r.at) { Some(At::Live) => self.mic_stop(true), Some(_) => {} None => self.mic_start(id) } }
     /// Its shortcut. False: the keys are for something else.
-    pub fn mic_toggle(&mut self) -> bool { if self.dictate.run.is_some() { self.mic_stop(true); return true; } let Some(id) = self.chat_active() else { return false }; self.mic_start(&id); true }
+    pub fn mic_toggle(&mut self) -> bool { if self.dictate.run.is_some() { self.mic_stop(true); return true; } let Some(id) = self.chat_active().or_else(|| self.asking().map(|k| format!("ask:{k}"))) else { return false }; self.mic_start(&id); true }
     fn mic_start(&mut self, id: &str) {
         self.know_agents(); self.dictate.own = OnceCell::new(); let name = self.mic_model(Some(id)); let was = st(&self.set["threadSettings"], "dictation").to_owned();
         // The one that was chosen lost its files: say so once, and go on with what there is.
@@ -101,7 +101,7 @@ impl App {
     pub fn mic_then(&mut self, t: Then) { if let Some(r) = &mut self.dictate.run { if r.at == At::Opening { return; } r.then = Some(t); if r.at == At::Live { self.mic_stop(true); } } }
     fn mic_over(&mut self) {
         let Some(r) = self.dictate.run.take() else { return }; self.dictate.rest = Some(Instant::now() + Duration::from_secs(300)); self.keep_draft(&r.chat); self.redraw_chat(&r.chat); self.caret();
-        match r.then { Some(Then::Send) => self.submit(&r.chat), Some(Then::Schedule) => if self.chats.get_mut(&r.chat).is_some_and(|c| c.has_input()) { self.schedule_chat(&r.chat); }, None => {} }
+        match r.then { Some(Then::Send) => if let Some(k) = r.chat.strip_prefix("ask:") { self.ask_run(k, false) } else { self.submit(&r.chat) }, Some(Then::Schedule) => if self.chats.get_mut(&r.chat).is_some_and(|c| c.has_input()) { self.schedule_chat(&r.chat); }, None => {} }
     }
     fn mic_failed(&mut self, denied: bool, why: &str) {
         if let Some(r) = self.dictate.run.take() { self.redraw_chat(&r.chat); } self.dictate.rest = Some(Instant::now() + Duration::from_secs(300)); if why.is_empty() && !denied { return; }
@@ -109,14 +109,15 @@ impl App {
     }
     /// The words so far, where the cursor was when it began.
     fn mic_write(&mut self, done: &str, part: &str) {
-        let Some(r) = &mut self.dictate.run else { return }; let Some(c) = self.chats.get_mut(&r.chat) else { return }; let mut t = [done, part].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" "); let b = r.before.trim_end();
+        let Some(r) = &mut self.dictate.run else { return }; let mut t = [done, part].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" "); let b = r.before.trim_end();
         if b.is_empty() || b.ends_with(['.', '!', '?']) || r.before[b.len()..].contains('\n') { let mut i = t.chars(); if let Some(f) = i.next() { t = f.to_uppercase().chain(i).collect(); } }
         let gap = |on: bool| if on && !t.is_empty() { " " } else { "" }; let head = format!("{}{}{t}", r.before, gap(!r.before.is_empty() && !r.before.ends_with(char::is_whitespace))); let all = format!("{head}{}{}", gap(!r.after.is_empty() && !r.after.starts_with(char::is_whitespace)), r.after);
+        if let Some(k) = r.chat.strip_prefix("ask:") { if let Some(b) = self.asks.get_mut(k) { b.field = crate::app::Field { cur: head.len(), text: all, ..Default::default() }; } self.caret(); self.all = true; return; } let Some(c) = self.chats.get_mut(&r.chat) else { return };
         // One undo takes all of it back.
         if !std::mem::replace(&mut r.wrote, true) { c.edit.set(&all); } else { c.edit.text = all; } c.edit.cur = head.len(); c.edit.from = head.len(); c.news = true; let id = r.chat.clone(); self.keep_draft(&id); self.redraw_chat(&id);
     }
     fn mic_live(&mut self) {
-        let Some(r) = &mut self.dictate.run else { return }; if r.at != At::Opening { return; } let Some(c) = self.chats.get_mut(&r.chat) else { return }; r.at = At::Live; let s = c.edit.sel(); r.before = c.edit.text[..s.start].into(); r.after = c.edit.text[s.end..].into(); let id = r.chat.clone();
+        let Some(r) = &mut self.dictate.run else { return }; if r.at != At::Opening { return; } let (text, s) = if let Some(b) = r.chat.strip_prefix("ask:").and_then(|k| self.asks.get(k)) { let c = b.field.cur.min(b.field.text.len()); (&b.field.text, b.field.span().map_or(c..c, |s| s.0..s.1)) } else { let Some(c) = self.chats.get(&r.chat) else { return }; (&c.edit.text, c.edit.sel()) }; r.at = At::Live; r.before = text[..s.start].into(); r.after = text[s.end..].into(); self.all = true; let id = r.chat.clone();
         if self.set["notificationSound"] != false { crate::notices::play(crate::notices::Sound::Dictate); } self.redraw_chat(&id);
     }
     fn voice(&self, trust: bool) { let n = self.dictate.n; let bin = self.agents.found.as_ref().and_then(|f| f.get("claude").cloned().flatten()); std::thread::spawn(move || { let v = match bin { Some(b) => api("claude-voice:start", &[json!(b), json!(trust)]).unwrap_or_else(|e| json!({ "error": e })), None => json!({ "error": "Claude Code voice needs Claude Code installed." }) }; tell(Ev::Chat(String::new(), "mic", json!({ "is": "voice", "n": n, "v": v }))); }); }
@@ -150,10 +151,11 @@ impl App {
     }
     pub fn mic_tick(&mut self, at: Instant) -> Option<Instant> {
         if self.dictate.asks.is_some() && self.dialog.is_none() { self.allowed(false); } if self.dictate.rest.is_some_and(|t| t <= at) { self.dictate.rest = None; self.dictate.ear = None; }
-        let Some(r) = &self.dictate.run else { return self.dictate.rest }; let (id, state) = (r.chat.clone(), r.at); if !self.is_chat(&id) || self.cli.contains_key(&id) { self.mic_stop(false); return None; }
+        let Some(r) = &self.dictate.run else { return self.dictate.rest }; let (id, state) = (r.chat.clone(), r.at); let page = id.strip_prefix("ask:").map(str::to_owned); if page.as_ref().map_or(!self.is_chat(&id) || self.cli.contains_key(&id), |k| !self.asks_open(k)) { self.mic_stop(false); return None; }
         if r.until.is_some_and(|t| t <= at) { self.dictate.ear = None; self.mic_over(); return None; }
         let still = !self.animates(); let r = self.dictate.run.as_mut().unwrap(); if state == At::Live { r.shown += (r.level - r.shown) * 0.25; r.past.push(r.shown); if r.past.len() > 400 { r.past.drain(..200); } if still { r.past.clear(); } }
-        let seen = self.chats.get_mut(&id).filter(|c| c.visible).map(|c| c.news = true).is_some(); Some(at + Duration::from_millis(if state == At::Live { 16 } else if seen { 50 } else { 250 }))
+        if let Some(k) = &page { self.ask_news(k); }
+        let seen = page.is_some() || self.chats.get_mut(&id).filter(|c| c.visible).map(|c| c.news = true).is_some(); Some(at + Duration::from_millis(if state == At::Live { 16 } else if seen { 50 } else { 250 }))
     }
     pub fn mic_wave(&self, cv: &mut Canvas, r: Rect) {
         let Some(run) = &self.dictate.run else { return }; let k = self.scale; let z = |v: f32| (v * k).round() as i32; let n = (((r.w - z(12.0)) as f32 / (5.0 * k)) as usize).max(8); let c = mix(self.theme.surface, self.theme.fg, 0.58); let skip = run.past.len().saturating_sub(n);

@@ -548,7 +548,7 @@ impl Settings {
             "ssh-save" => { let e = shells::ssh_save(&json!({ "name": self.field("sshName"), "host": self.field("sshHost"), "port": self.field("sshPort") }), &self.host.clone()); match e.as_str() { Some(e) => self.host_no = e.into(), None => { self.ssh_form("", "", "", "22"); self.hosts_again(); } } }
             "rec" => self.rec = crate::SHORTCUTS.iter().find(|s| s.0 == v).map(|s| (s.0, ModifiersState::empty())),
             "unkey" => { let mut s = a.set["shortcuts"].clone(); if let (Some(o), Some(d)) = (s.as_object_mut(), crate::keys::standard(&v)) { o.insert(v, d); a.choose("shortcuts", s); } }
-            "bare" => if !self.bare.remove(&v) { self.bare.insert(v); }, "copyaddress" | "copykey" => { crate::app::set_clip(v, false); a.toast(crate::toasts::Toast::new(crate::toasts::Kind::Plain, "Copied").named("zoom").lasting(800)); }
+            "bare" => if !self.bare.remove(&v) { self.bare.insert(v); }, "copyaddress" | "copykey" => { crate::app::set_clip(v, false); a.say("Copied"); }
             "newkey" => a.dialog = Some(Dialog { ready: true, label: "Make a new key? Paired phones must enter the new one.".into(), ok: "New key", danger: true, act: Act::Sheet("newkey".into()), ..Default::default() }),
             "wall" => { self.asking = true; ask("wall", tv_core::mobile::allow_firewall); }
             "unkeys" => a.choose("shortcuts", crate::SHORTCUTS.iter().filter_map(|s| Some((s.0.to_owned(), crate::keys::standard(s.0)?))).collect::<serde_json::Map<_, _>>().into()),

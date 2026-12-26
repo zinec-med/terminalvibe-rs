@@ -246,7 +246,7 @@ impl ApplicationHandler<Ev> for Main {
         if let Some(t) = self.app.drawn_tick(now) { by(t); } if let Some(t) = self.app.web.rests_at() { by(t); } if let Some(t) = self.app.keys_tick(now) { by(t); }
         self.app.site_icons(); self.app.blocks_sync(); self.app.blocks_end(); if let Some(t) = self.app.blocks_rest() { by(t); }
         if crate::veil::NEWS.swap(false, std::sync::atomic::Ordering::SeqCst) { self.app.all = true; } self.app.secrets_tick(); self.app.over_hover(); for t in [self.app.over_tick(now), self.app.ask_turns(now), self.app.fit_pages(now)].into_iter().flatten() { by(t); }
-        for t in [self.app.web_loads(now), self.app.tips(now), self.app.drops(now), self.app.numbers_tick(now), self.app.turn_tick(now), self.app.alerts_tick(now), self.app.work_tick(now), self.app.snooze_tick(now), self.app.checks_tick(now), self.app.room_tick(now)].into_iter().flatten() { by(t); }
+        for t in [self.app.copied_tick(now), self.app.web_loads(now), self.app.tips(now), self.app.drops(now), self.app.numbers_tick(now), self.app.turn_tick(now), self.app.alerts_tick(now), self.app.work_tick(now), self.app.snooze_tick(now), self.app.checks_tick(now), self.app.room_tick(now)].into_iter().flatten() { by(t); }
         if !self.app.hidden { if let Some(t) = self.app.sheet_tick(now) { by(t); } }
         drop(s); let s = Stall::of("motion"); if self.app.hidden { self.app.motion.show = Default::default(); } else if let Some(t) = self.app.motion_tick(now) { by(t); }
         drop(s); if self.app.blinks() { let t = self.app.caret_at + Duration::from_millis(600); if t <= now { self.app.blink(); by(now + Duration::from_millis(600)); } else { by(t); } } else if !self.app.blink_on { self.app.blink(); }

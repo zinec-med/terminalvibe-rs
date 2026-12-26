@@ -174,6 +174,7 @@ fn told(v: Value) {
         "zoom" => { let z = v["level"].as_f64().unwrap_or(0.0); with(&id, |p| p.zoom = z); h.set_zoom_level(z + with(&id, |p| scales(p.k).1).unwrap_or(0.0)); }
         "mute" => h.set_audio_muted((v["on"] == true).into()),
         "said" => { let mut l = SAYING.lock().unwrap(); if let Some(i) = l.iter().position(|a| v["n"] == a.0) { let c = l.remove(i).2; drop(l); c.cont((v["ok"] == true).into(), Some(&s(&word("text")))); } }
+        "offer" => { let mut l = OFFERS.lock().unwrap(); l.retain(|o| o.0 != id); let f: Vec<String> = v["files"].as_array().into_iter().flatten().filter_map(|f| f.as_str().map(str::to_owned)).collect(); if !f.is_empty() { l.push((id.to_owned(), f)); } }
         "answer" => { let mut l = ASKED.lock().unwrap(); if let Some(i) = l.iter().position(|a| v["n"] == a.0) { let (_, what, c) = l.remove(i); drop(l); if v["ok"] == true { c.cont(what); } else { c.cancel(); } } }
         "cdp" => {
             let mut v = v; let m = &mut v["send"];
@@ -276,6 +277,7 @@ wrap_client! { struct PageClient { id: String } impl Client {
     fn keyboard_handler(&self) -> Option<KeyboardHandler> { direct(&self.id).then(|| Keys::new(self.id.clone())) }
     fn context_menu_handler(&self) -> Option<ContextMenuHandler> { Some(Menu::new(self.id.clone())) }
     fn request_handler(&self) -> Option<RequestHandler> { Some(Requests::new(self.id.clone())) }
+    fn dialog_handler(&self) -> Option<DialogHandler> { Some(Files::new(self.id.clone())) }
     fn jsdialog_handler(&self) -> Option<JsdialogHandler> { Some(Dialogs::new(self.id.clone())) }
     fn download_handler(&self) -> Option<DownloadHandler> { Some(Downloads::new(self.id.clone())) }
     fn permission_handler(&self) -> Option<PermissionHandler> { Some(Allows::new(self.id.clone())) }
@@ -486,6 +488,26 @@ wrap_keyboard_handler! { struct Keys { id: String } impl KeyboardHandler {
     }
 } }
 wrap_request_handler! { struct Requests { id: String } impl RequestHandler { fn on_render_process_terminated(&self, _b: Option<&mut Browser>, _s: TerminationStatus, _c: i32, _e: Option<&CefString>) { say(json!({ "is": "gone" }), &self.id); } } }
+// ── Files for a page: while an agent works in it, those the person attached; else the system asks ──
+static OFFERS: std::sync::Mutex<Vec<(String, Vec<String>)>> = std::sync::Mutex::new(vec![]);
+/// Whether a page that takes such files (".pdf", "image/png", "image/*") takes this one.
+fn takes(l: &[String], path: &str) -> bool {
+    let e = path.rsplit_once('.').map(|e| e.1.to_lowercase()).unwrap_or_default(); let mime = match &*e { "jpg" | "jpeg" => "image/jpeg", "svg" => "image/svg+xml", "png" | "gif" | "webp" | "bmp" | "avif" => return l.is_empty() || l.iter().any(|f| { let f = f.to_lowercase(); f == "image/*" || f == "*/*" || f == format!("image/{e}") || f == format!(".{e}") }), "pdf" => "application/pdf", "json" => "application/json", "zip" => "application/zip", "txt" | "log" | "md" => "text/plain", "csv" => "text/csv", "html" | "htm" => "text/html", "mp4" => "video/mp4", "webm" => "video/webm", "mp3" => "audio/mpeg", "wav" => "audio/wav", "doc" => "application/msword", "docx" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "xlsx" => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", _ => "" };
+    l.is_empty() || l.iter().any(|f| { let f = f.to_lowercase(); f == "*/*" || f == format!(".{e}") || !mime.is_empty() && (f == mime || f.strip_suffix('*').is_some_and(|f| mime.starts_with(f))) })
+}
+#[test] fn kinds_of_files() {
+    let l = |s: &str| s.split(',').filter(|s| !s.is_empty()).map(str::to_owned).collect::<Vec<_>>(); assert!(takes(&l(""), "/a/b") && takes(&l("image/png,image/jpeg"), "/a/b.PNG") && takes(&l("image/*"), "/a/b.jpg") && takes(&l(".pdf"), "c.pdf") && takes(&l("text/*"), "c.csv"));
+    assert!(!takes(&l("image/*"), "/a/list.txt") && !takes(&l(".pdf"), "c.png") && !takes(&l("image/png"), "noend"));
+}
+wrap_dialog_handler! { struct Files { id: String } impl DialogHandler {
+    fn on_file_dialog(&self, _b: Option<&mut Browser>, mode: FileDialogMode, _t: Option<&CefString>, _d: Option<&CefString>, kinds: Option<&mut CefStringList>, _e: Option<&mut CefStringList>, _w: Option<&mut CefStringList>, c: Option<&mut FileDialogCallback>) -> i32 {
+        let many = mode == FileDialogMode::OPEN_MULTIPLE; if !many && mode != FileDialogMode::OPEN { return 0; } let kinds: Vec<String> = kinds.map(|k| std::mem::take(k).into_iter().collect()).unwrap_or_default();
+        let mut all = OFFERS.lock().unwrap(); let Some((_, l)) = all.iter_mut().find(|o| o.0 == self.id) else { return 0 }; let mut give: Vec<String> = l.iter().filter(|p| takes(&kinds, p)).cloned().collect(); if give.is_empty() { return 0; }
+        // One at a time: the next field gets the next one.
+        if !many { give.truncate(1); let i = l.iter().position(|p| *p == give[0]).unwrap(); let p = l.remove(i); l.push(p); } drop(all);
+        let mut out = CefStringList::new(); for p in &give { out.append(p); } let Some(c) = c else { return 0 }; c.cont(Some(&mut out)); 1
+    }
+} }
 wrap_jsdialog_handler! { struct Dialogs { id: String } impl JsdialogHandler {
     // No "leave this page?".
     fn on_jsdialog(&self, _b: Option<&mut Browser>, o: Option<&CefString>, t: JsdialogType, m: Option<&CefString>, d: Option<&CefString>, c: Option<&mut JsdialogCallback>, hide: Option<&mut i32>) -> i32 {

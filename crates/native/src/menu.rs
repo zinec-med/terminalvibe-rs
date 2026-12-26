@@ -110,7 +110,7 @@ fn list(a: &mut App, cv: &mut Canvas, hits: &mut Vec<(Rect, Hit)>, r: Rect, l: &
         let c = if red { t.error } else if i.off { t.dim } else if i.on && !m.pick { t.muted } else { t.fg }; let faint = if m.pick { t.muted } else { mix(ground, t.muted, 0.7) };
         let pic = i.pic.as_ref().is_some_and(|v| { let n = z(14.0); let q = Rect::new(b.x + z(8.0), b.y + z(7.0), n, n); a.pics.get(v, n, n).map(|p| cv.picture(q, p, 3.0 * k, 4.0, 1.0)).is_some() });
         if i.icon == SLASHED { slashed(cv, b.x as f32 + 15.0 * k, b.y as f32 + 14.0 * k, 14.0 * k, faint, if lit { t.hover } else { ground }); }
-        else if i.icon != 0 && !pic { cv.icon(b.x as f32 + 15.0 * k, b.y as f32 + 14.0 * k, i.icon, 14.0 * k, i.tint.unwrap_or(if red { t.error } else if lit && !m.pick { t.fg } else { faint }), false); }
+        else if i.icon != 0 && !pic && !i.logo.as_ref().is_some_and(|l| a.logos.get(&l.0, z(14.0)).is_some()) { cv.icon(b.x as f32 + 15.0 * k, b.y as f32 + 14.0 * k, i.icon, 14.0 * k, i.tint.unwrap_or(if red { t.error } else if lit && !m.pick { t.fg } else { faint }), false); }
         if i.picked { let q = Rect::new(b.x + z(15.0), b.y + z(12.0), z(11.0), z(11.0)); cv.round(q, 5.5 * k, if lit { t.hover } else { ground }, 1.0, 2.0); cv.icon(q.x as f32 + 5.5 * k, q.y as f32 + 5.5 * k, crate::icons::icon("check-circle"), 10.0 * k, t.accent, false); }
         if let Some((n, c)) = &i.logo { let _ = c; a.logos.get(n, z(14.0)).map(|l| cv.logo(b.x + z(8.0), b.y + z(7.0), z(14.0), l, *c)); }
         cv.fit(b.x + z(30.0), b.y + z(18.4), b.w - z(38.0), &i.label, REGULAR, 12.5 * k, c);

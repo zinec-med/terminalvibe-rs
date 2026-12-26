@@ -319,7 +319,7 @@ impl Drop for Brain { fn drop(&mut self) { self.close(); } }
 // ── The pilot ──
 pub type Rpc = Arc<dyn Fn(&str, Value) -> Res<Value> + Send + Sync>;
 pub type OnEvent = Box<dyn Fn(Value) + Send + Sync>;
-pub struct Pilot { rpc: Rpc, pub brain: Arc<Brain>, pane: Value, tab: Value, on_event: OnEvent, pub busy: AtomicBool, stopped: AtomicBool, steered: AtomicBool, notes: Mutex<Vec<String>>, mem: Mutex<Mem> }
+pub struct Pilot { rpc: Rpc, pub brain: Arc<Brain>, pane: Value, tab: Value, on_event: OnEvent, pub busy: AtomicBool, stopped: AtomicBool, steered: AtomicBool, notes: Mutex<Vec<String>>, mem: Mutex<Mem>, /** Pictures of the person, not shown to it yet. */ given: Mutex<Vec<Value>> }
 #[derive(Default)]
 struct Mem { seen: Option<String>, url: Option<String>, scale: Option<f64>, in_place: bool, past: Vec<(String, String)> }
 #[derive(Default)]
@@ -331,7 +331,7 @@ impl Outcome {
 }
 struct Item { act: Act, line: String, again: bool }
 impl Pilot {
-    pub fn new(rpc: Rpc, brain: Arc<Brain>, pane: Value, tab: Value, on_event: OnEvent) -> Pilot { Pilot { rpc, brain, pane, tab, on_event, busy: Default::default(), stopped: Default::default(), steered: Default::default(), notes: Default::default(), mem: Default::default() } }
+    pub fn new(rpc: Rpc, brain: Arc<Brain>, pane: Value, tab: Value, on_event: OnEvent) -> Pilot { Pilot { rpc, brain, pane, tab, on_event, busy: Default::default(), stopped: Default::default(), steered: Default::default(), notes: Default::default(), given: Default::default(), mem: Default::default() } }
     fn call(&self, method: &str, p: Value) -> Res<Value> {
         let mut a = Map::from_iter([("paneId".to_owned(), self.pane.clone())]);
         if truthy(&self.tab) { a.insert("tabId".into(), self.tab.clone()); }
@@ -361,6 +361,13 @@ impl Pilot {
             Some((t, _)) => format!("{head}\nChanges:\n{t}"),
         }
     }
+    /// Pictures that go with what is said next.
+    pub fn give(&self, l: Vec<Value>) { self.given.lock().unwrap().extend(l); }
+    /// With those of the person in front. One that forgets is shown them again each time, from `kept`.
+    fn seen(&self, c: Value, kept: &mut Vec<Value>, forgets: bool) -> Value {
+        let new = std::mem::take(&mut *self.given.lock().unwrap()); let mut l = if forgets { kept.extend(new); kept.clone() } else { new }; if l.is_empty() { return c; }
+        match c { Value::Array(c) => l.extend(c), c => l.push(json!({ "type": "text", "text": text(&c) })) } l.into()
+    }
     pub fn run(self: &Arc<Self>, goal: &str, url: Option<&str>) -> Res<Outcome> {
         if self.busy.swap(true, SeqCst) { return Err("The pilot is already working".into()); }
         self.stopped.store(false, SeqCst); self.steered.store(false, SeqCst); self.notes.lock().unwrap().clear(); self.mem.lock().unwrap().in_place = false;
@@ -382,14 +389,14 @@ impl Pilot {
         let (mut goal, mut log): (String, Vec<String>) = (goal.into(), vec![]);
         let past: String = { let m = self.mem.lock().unwrap(); if fresh && !m.past.is_empty() { format!("Earlier in this session:\n{}\n\n", m.past.iter().map(|(g, r)| format!("- {} → {}", clip(g, 200), clip(r, 300))).collect::<Vec<_>>().join("\n")) } else { String::new() } };
         let mut content: Value = format!("{past}Goal: {goal}\n\n{}", self.show(&first, fresh)).into();
-        let mut failures = 0; let mut talked = false;
+        let mut failures = 0; let mut talked = false; let mut kept = vec![];
         // One that forgets is told everything again: what it is to do, what it did, and the whole page.
         let again = |goal: &str, log: &[String], page: &Value| -> Value { let t = format!("{past}Goal: {goal}\n\nYour lines so far, which have run:\n{}\n\n", log[log.len().saturating_sub(40)..].join("\n")); match page { Value::Array(l) => { let mut l = l.clone(); if let Some(b) = l.last_mut() { b["text"] = format!("{t}{}", text(&b["text"])).into(); } l.into() } p => format!("{t}{}", text(p)).into() } };
         let forgets = self.brain.forgets();
         while o.turns < 40 {
             if self.stopped.load(SeqCst) { return stopped(o); }
             o.turns += 1;
-            let t = self.turn(content);
+            let t = self.turn(self.seen(content, &mut kept, forgets));
             o.steps += t.ran;
             if self.stopped.load(SeqCst) { return stopped(o); }
             if let Some(e) = t.error { o.takeover = t.takeover; return end(o, false, e); }
@@ -592,6 +599,30 @@ impl Pilot {
     }
 }
 
+/// What the person attached: the words of it (texts, skills, what a folder holds), and the pictures.
+pub fn attached(files: &Value) -> (String, Vec<Value>) {
+    const ONE: usize = 30_000; const ALL: usize = 90_000; let (mut out, mut pictures, mut used) = (String::new(), vec![], 0);
+    for f in files.as_array().into_iter().flatten() {
+        let (p, name) = (Path::new(f["path"].as_str().unwrap_or("")), f["name"].as_str().unwrap_or("file")); let kind = |k: &str| f[k] == true;
+        let mut words = |t: String| { let n = t.chars().count(); let most = ONE.min(ALL - used); used += n.min(most); if n > most { format!("{}\n… ({} more characters are left out)", t.chars().take(most).collect::<String>(), n - most) } else { t } };
+        let read = || std::fs::metadata(p).ok().filter(|m| m.is_file() && m.len() < 4 << 20).and_then(|_| std::fs::read(p).ok()).filter(|b| !b.contains(&0)).and_then(|b| String::from_utf8(b).ok());
+        if kind("skill") { let file = if p.is_dir() { p.join("SKILL.md") } else { p.to_owned() }; out += &match std::fs::read_to_string(file) { Ok(t) => format!("\n\nFollow this skill ({name}) where it applies to the page:\n<skill>\n{}\n</skill>", words(t)), Err(_) => format!("\n\nThe skill {name} could not be read.") }; continue; }
+        if p.is_dir() { let mut l: Vec<String> = std::fs::read_dir(p).into_iter().flatten().flatten().map(|e| e.file_name().to_string_lossy().into_owned() + if e.path().is_dir() { "/" } else { "" }).collect(); l.sort(); out += &format!("\n\nAttached folder {name}, with:\n{}", words(l.join("\n"))); continue; }
+        if kind("image") { let v = crate::files::read_image(&f["path"], &Value::Null); let size = v["size"].as_u64().unwrap_or(0); if v["data"].is_string() && size <= 5 << 20 && v["mediaType"] != "image/bmp" { pictures.push(json!({ "type": "image", "source": { "type": "base64", "media_type": v["mediaType"], "data": v["data"] } })); out += &format!("\n\nAttached picture {}: {name}", pictures.len()); } else { out += &format!("\n\nAttached picture {name}: it is too large to show you, or can't be read."); } continue; }
+        out += &match read() { Some(t) => format!("\n\nAttached file {name}:\n<file>\n{}\n</file>", words(t)), None => format!("\n\nAttached file {name}. It isn't text: you only know its name.") };
+    }
+    if files.as_array().is_some_and(|l| l.iter().any(|f| f["skill"] != true)) { out += "\n\nTo upload an attached file, click the page's own upload button or file field: the file is put in by itself."; }
+    (out, pictures)
+}
+
+#[test] fn what_is_attached() {
+    let d = std::env::temp_dir().join(format!("tv-attached-{}", std::process::id())); std::fs::create_dir_all(d.join("dir/in")).unwrap(); let w = |n: &str, b: &[u8]| { std::fs::write(d.join(n), b).unwrap(); d.join(n) };
+    let (long, bin, skill) = (w("long.txt", "é".repeat(31_000).as_bytes()), w("a.bin", &[0, 159, 1]), w("SKILL.md", b"Be kind")); let png = w("p.png", b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR\0\0\0\x01\0\0\0\x01");
+    let (t, pics) = attached(&json!([{ "name": "long.txt", "path": long }, { "name": "a.bin", "path": bin }, { "skill": true, "name": "kind", "path": skill }, { "dir": true, "name": "dir", "path": d.join("dir") }, { "image": true, "name": "p.png", "path": png }, { "name": "gone", "path": d.join("gone") }]));
+    assert!(t.contains("1000 more characters") && t.contains("a.bin. It isn't text") && t.contains("Be kind") && t.contains("in/") && t.contains("picture 1: p.png") && t.contains("gone. It isn't text") && t.contains("upload button"), "{}", t.replace('é', "")); assert_eq!((pics.len(), &pics[0]["source"]["media_type"]), (1, &json!("image/png")));
+    let (t, pics) = attached(&json!([{ "skill": true, "name": "kind", "path": skill }])); assert!(!t.contains("upload button") && pics.is_empty()); assert_eq!(attached(&Value::Null), (String::new(), vec![])); std::fs::remove_dir_all(d).unwrap();
+}
+
 // ── The command bar's pilots: one per page, kept warm between commands ──
 struct Bar { pilot: Arc<Pilot>, idle: Arc<AtomicU64>, who: Value }
 static BARS: LazyLock<Mutex<HashMap<String, Bar>>> = LazyLock::new(Default::default);
@@ -635,9 +666,9 @@ pub fn command(op: &str, target: &Value, said: &str) -> Res<Value> {
     let run = || -> Res<Value> {
         match op {
             "say" => {
-                let (p, t) = (bar(&at, who)?, said.chars().take(8000).collect::<String>());
-                if p.busy.load(SeqCst) { p.steer(&t); return Ok(json!({ "steered": true })); }
-                let r = p.run(&t, None)?;
+                let (p, t) = (bar(&at, who)?, said.chars().take(8000).collect::<String>()); let (more, pictures) = attached(&target["files"]); let all = format!("{t}{more}"); p.give(pictures);
+                if p.busy.load(SeqCst) { p.steer(&all); return Ok(json!({ "steered": true })); }
+                let r = p.run(&all, None)?;
                 p.remember(&t, &r.report);
                 if p.brain.st.lock().unwrap().used > 60000.0 { p.brain.close(); } // a long session gets slow: start over, with what was said
                 if known().is_some() { p.brain.warm(); let _ = bar(&at, &Value::Null); }

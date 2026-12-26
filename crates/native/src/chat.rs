@@ -353,7 +353,7 @@ impl App {
         if crate::shelf::is_quota(&text) { self.chat_set(id, |c| c["quotaReply"] = json!({ "at": at, "message": text, "harness": h })); self.all = true; } else if idle && crate::shelf::quota(&v).is_some() && at > v["errors"].as_array().and_then(|l| l.last()).map_or(0, |e| n(&e["at"])) { self.chat_set(id, |c| c["quotaRecoveredAt"] = json!(at)); self.all = true; }
     }
     fn agents_pick(&self, v: &Value) -> Option<Pick> { v.is_object().then(|| self.agents.pick(&json!({ "opts": v }))) }
-    pub fn redraw_chat(&mut self, id: &str) { if let Some(c) = self.chats.get_mut(id) { c.stale = true; c.news = true; } }
+    pub fn redraw_chat(&mut self, id: &str) { if id.starts_with("ask:") { self.all = true; } if let Some(c) = self.chats.get_mut(id) { c.stale = true; c.news = true; } }
     pub fn derive_chat(&mut self, id: &str) { let Some(mut c) = self.chats.remove(id) else { return }; let mut v = self.chat_of(id); let (was, title) = (v["segments"].is_array(), v["title"].clone()); if !was { self.chat_set(id, |_| ()); v = self.chat_of(id); } if c.derive(&mut v) { self.chat_set(id, |c| *c = v.clone()); if title != v["title"] { self.chat_label(id); } } self.chats.insert(id.into(), c); }
     fn chat_started(&mut self, id: &str, v: Value) {
         let Some(p) = self.agents_pick(&v["pick"]) else { return }; let (sid, resumed) = (v["sid"].clone(), v["resumed"].as_u64().map(|n| n as usize)); let old = self.chats.get_mut(id).and_then(|c| c.live.take()); let cwd = st(&v, "cwd").to_owned(); let w = v["where"].clone();
@@ -404,7 +404,7 @@ impl App {
         let there = self.agents.offered(); let own = tv_core::store::json("tv-page-pick").filter(|v| v["harness"].as_str().is_some_and(|h| there.iter().any(|x| x == h)));
         let v = own.unwrap_or_else(|| if there.iter().any(|h| h == "claude") || there.is_empty() { json!({ "harness": "claude", "model": "sonnet", "effort": "low" }) } else { json!({ "harness": there[0], "model": "default", "effort": "low" }) }); let mut p = self.agents.pick(&json!({ "opts": v })); p.access.clear(); p.ultra = false; p
     }
-    pub fn pick_of(&self, id: &str) -> Pick { if id == crate::picker::PAGES { return self.asker(); } self.agents.pick(&self.chat_of(id)) }
+    pub fn pick_of(&self, id: &str) -> Pick { if id == crate::picker::PAGES || id.starts_with("ask:") { return self.asker(); } self.agents.pick(&self.chat_of(id)) }
     pub fn set_pick(&mut self, id: &str, p: Pick) {
         if id == crate::picker::PAGES { let p = self.agents.fix(p); tv_core::store::set_json("tv-page-pick", &json!({ "harness": p.harness, "model": p.model, "effort": p.effort, "fast": p.fast })); self.all = true; return; }
         let p = self.agents.fix(p); let old = self.chat_of(id)["opts"].clone(); let mut v = p.value(); for k in ["genui", "a2ui"] { if !old[k].is_null() { v[k] = old[k].clone(); } }
@@ -671,6 +671,7 @@ impl App {
         later(id, "undone", move || { let mut r = git::undo_turn(cwd.as_ref(), &from, &to, &paths); r["range"] = json!(range); r["n"] = json!(paths.len()); r });
     }
     pub fn chat_attach(&mut self, id: &str, paths: Vec<std::path::PathBuf>) {
+        if let Some(k) = id.strip_prefix("ask:") { let k = k.to_owned(); return self.ask_attach(&k, paths); }
         if !self.chats.contains_key(id) { self.show_chat(id); }
         for p in paths { let n = p.file_name().map_or(String::new(), |n| n.to_string_lossy().into_owned()); let s = p.to_string_lossy().into_owned();
             if p.is_dir() {
