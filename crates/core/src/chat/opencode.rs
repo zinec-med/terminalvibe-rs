@@ -63,11 +63,30 @@ pub fn ask_config(content: &str) -> String {
     c["permission"] = p.into();
     c.to_string()
 }
+/// Models that think before every answer unless they are told not to, which takes them longer than the answer: said the way
+/// each takes it. Only for work in a page, and unless a level was picked.
+/// Models whose service doesn't know that switch.
+static PLAIN: Mutex<Vec<String>> = Mutex::new(vec![]);
+/// Whether an error is about the switch; from then on it is left out.
+pub fn stumbled(model: &str, e: &str) -> bool { let mut l = PLAIN.lock().unwrap(); let new = quick_of(model) != json!({}) && !l.iter().any(|m| m == model) && re!(r"(?i)thinking|reasoning|parameter|unknown|unrecogni|unsupported|not permitted|extra inputs|invalid|bad request|400|422").is_match(e); if new { l.push(model.into()); } new }
+fn quick(model: &str, effort: &str) -> Value { if !matches!(effort, "" | "low" | "default" | "none" | "minimal") || PLAIN.lock().unwrap().iter().any(|m| m == model) { json!({}) } else { quick_of(model) } }
+fn quick_of(model: &str) -> Value {
+    let m = model.to_lowercase();
+    if m.starts_with("openrouter/") { return if re!(r"deepseek|glm|kimi|qwen|minimax|mimo").is_match(&m) { json!({ "reasoning": { "enabled": false } }) } else { json!({}) }; }
+    if re!(r"deepseek|glm|kimi").is_match(&m) { return json!({ "thinking": { "type": "disabled" } }); }
+    if re!(r"qwen").is_match(&m) { return json!({ "enable_thinking": false }); }
+    json!({})
+}
 pub fn start(s: &Shared, st: Start) -> Res<Value> {
     let mut env = st.env.clone();
     let conf = ask_config(env.get("OPENCODE_CONFIG_CONTENT").map_or("", |c| c));
     // One that only answers is offered no tool at all.
-    let conf = if st.str("aside").is_some() { let mut v: Value = serde_json::from_str(&conf).unwrap_or(json!({})); v["permission"] = v["permission"].as_object().map(|o| o.keys().map(|k| (k.clone(), "deny".into())).chain([("*".to_owned(), "deny".into())]).collect::<Map<_, _>>()).unwrap_or_default().into(); v.to_string() } else { conf };
+    let conf = if st.str("aside").is_some() { let mut v: Value = serde_json::from_str(&conf).unwrap_or(json!({})); v["permission"] = v["permission"].as_object().map(|o| o.keys().map(|k| (k.clone(), "deny".into())).chain([("*".to_owned(), "deny".into())]).collect::<Map<_, _>>()).unwrap_or_default().into();
+        // Its own instructions are for coding, long, and read again with every turn; and no title is needed.
+        v["agent"]["page"] = json!({ "mode": "primary", "prompt": st.str("aside").unwrap_or(""), "permission": { "*": "deny" }, "options": quick(st.opts["options"]["model"].as_str().unwrap_or(""), st.opts["options"]["effort"].as_str().unwrap_or("")) });
+        v["agent"]["title"] = json!({ "disable": true });
+        v.to_string()
+    } else { conf };
     env.insert("OPENCODE_CONFIG_CONTENT".into(), conf);
     let cwd = if st.cwd().is_empty() { show(&home()) } else { st.cwd() };
     {
@@ -399,7 +418,9 @@ fn post(s: &Shared, msg: &str, mut parts: Vec<Value>) -> Res<()> {
     let (cl, id, cwd, env, model, variant, plan) = { let c = lock(s); (c.oc.client.clone().ok_or(LOST)?, c.id.clone().unwrap_or_default(), c.cwd.clone(), c.env.clone(), c.pick("model").map(str::to_owned), c.pick("effort").map(str::to_owned), c.option("access") == "plan") };
     let model = model.as_deref().and_then(|m| m.split_once('/'));
     let variant = variant.as_deref().filter(|_| model.is_some());
-    let agent = plan.then_some("plan");
+    let aside = lock(s).ear.is_some();
+    let variant = variant.filter(|v| !(aside && matches!(*v, "low" | "minimal" | "none") && quick(&format!("{}/{}", model.map_or("", |m| m.0), model.map_or("", |m| m.1)), "low") != json!({})));
+    let agent = if aside { Some("page") } else { plan.then_some("plan") };
     let done = |v: Value| failure(&v["info"]["error"]).map_or(Ok(()), Err);
     if let Some(m) = re!(r"^/([\w:./-]+)(?:\s+((?s:.*)))?$").captures(msg.trim()).filter(|_| parts.len() == 1) {
         if &m[1] == "compact" { return cl.summarize(&id, model).and_then(done); }
@@ -428,4 +449,12 @@ pub fn interrupt(c: &mut Core) {
     c.oc.aborted = true;
     c.cancel_asks();
     if let Some(id) = c.id.clone() { with(c, move |o| o.abort(&id)); }
+}
+#[test] fn thinks_no_longer_than_asked() {
+    assert_eq!(quick("deepseek/deepseek-v4.1-flash", "low")["thinking"]["type"], "disabled");
+    assert_eq!(quick("openrouter/deepseek/deepseek-v4.1-flash", "")["reasoning"]["enabled"], false);
+    assert_eq!(quick("deepseek/deepseek-v4.1-flash", "high"), json!({}));
+    assert_eq!(quick("openai/gpt-5", "low"), json!({}));
+    assert!(!stumbled("zai/glm-9", "The network is down") && stumbled("zai/glm-9", "Unknown parameter: thinking") && !stumbled("zai/glm-9", "Unknown parameter: thinking"));
+    assert_eq!(quick("zai/glm-9", "low"), json!({}));
 }

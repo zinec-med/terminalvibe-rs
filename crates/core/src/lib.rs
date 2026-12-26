@@ -13,6 +13,7 @@ pub mod mcp; pub mod mcps;
 pub mod mobile;
 pub mod page;
 pub mod pilot;
+pub mod shortcut;
 pub mod flow;
 pub mod git; pub mod opens;
 pub mod words;

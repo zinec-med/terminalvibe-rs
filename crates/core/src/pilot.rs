@@ -13,11 +13,13 @@ use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Condvar, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
+/// Draws, and tells what is drawn.
+const DRAW: &str = include_str!("../data/page/draw.js");
 const SYSTEM: &str = include_str!("../data/agents/pilot.txt");
 
 // ── The action language ──
 #[derive(Clone, Debug, PartialEq)]
-pub enum Act { Step(Value), Go(String), Nav(String), Until(String), Look, See, Find(String), Js(String), Say(String), Ask(String), Done(String), Bad(String) }
+pub enum Act { Step(Value), Go(String), Nav(String), Until(String), Look, See, Find(String), Js(String), Say(String), Ask(String), Done(String), /** done when "words": the end, once these show up. */ When(String, String), /** The lines that were offered. */ Same, /** Something on a canvas. */ Draw(Value), Bad(String) }
 /// "text with \" and \n" at the start: the value, and what follows.
 fn quoted(s: &str) -> Option<(String, &str)> {
     let m = re!(r#"^\s*"((?:[^"\\]|\\(?s:.))*)""#).captures(s).or_else(|| re!("^\\s*“([^”]*)”").captures(s))?;
@@ -33,6 +35,32 @@ fn target<'a>(s: &'a str, scale: f64) -> Option<(Value, &'a str)> {
         return Some((json!({ "x": px(1), "y": px(2) }), &s[m[0].len()..]));
     }
     quoted(s).filter(|q| !q.0.trim().is_empty()).map(|q| (json!({ "text": q.0.trim() }), q.1))
+}
+/// draw rect 100,100 200x80 "Login" fill blue · arrow "Login" "Home" · pen 10,10 20,30 …
+fn drawing(rest: &str, scale: f64) -> Res<Value> {
+    let m = re!(r"(?i)^(rect|rectangle|box|square|ellipse|circle|diamond|line|polygon|arrow|text|pen|path|erase|clear)\b\s*((?s:.*))$").captures(rest).ok_or("draw needs one of: rect, ellipse, diamond, line, arrow, text, pen, erase, clear")?;
+    let kind = match &*m[1].to_lowercase() { "rectangle" | "box" | "square" => "rect", "circle" => "ellipse", "polygon" => "polygon", "path" => "pen", k => ["rect", "ellipse", "diamond", "line", "arrow", "text", "pen", "erase", "clear"].into_iter().find(|x| *x == k).unwrap() };
+    let mut s = json!({ "kind": if kind == "polygon" { "line" } else { kind }, "line": clip(&format!("draw {rest}"), 100) });
+    if kind == "polygon" { s["closed"] = true.into(); }
+    let (mut words, mut left): (Vec<String>, String) = (vec![], String::new());
+    let mut t = &m[2];
+    while let Some(i) = t.find(['"', '“']) { left += &t[..i]; left.push(' '); let (w, after) = quoted(&t[i..]).ok_or("a quote is not closed")?; words.push(w); t = after; }
+    left += t;
+    let num = |x: &str| x.parse::<f64>().unwrap_or(0.0) / scale;
+    if let Some(d) = re!(r"(\d+(?:\.\d+)?)\s*[x×]\s*(\d+(?:\.\d+)?)").captures(&left) { (s["w"], s["h"]) = (num(&d[1]).into(), num(&d[2]).into()); }
+    let left = re!(r"\d+(?:\.\d+)?\s*[x×]\s*\d+(?:\.\d+)?").replace(&left, " ").into_owned();
+    let at: Vec<Value> = re!(r"(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)").captures_iter(&left).map(|p| json!([num(&p[1]), num(&p[2])])).collect();
+    let left = re!(r"-?\d+(?:\.\d+)?\s*,\s*-?\d+(?:\.\d+)?").replace_all(&left, " ").to_lowercase();
+    if let Some(f) = re!(r"\bfill(?:ed)?(?:\s+with)?[\s:=]+(#[0-9a-f]{3,8}|[a-z]+)").captures(&left) { s["fill"] = f[1].into(); }
+    let left = re!(r"\bfill(?:ed)?(?:\s+with)?[\s:=]+(#[0-9a-f]{3,8}|[a-z]+)").replace_all(&left, " ").into_owned();
+    if let Some(c) = re!(r"#[0-9a-f]{3,8}\b|\b(?:black|gr[ae]y|white|red|pink|purple|blue|cyan|teal|green|yellow|orange|brown)\b").find(&left) { s["color"] = c.as_str().into(); }
+    if let Some(n) = re!(r"(?:^|\s)(\d{1,3})(?:px)?(?:\s|$)").captures(&left) { s["size"] = n[1].parse::<f64>().unwrap_or(20.0).into(); }
+    for (w, k) in [("thick", "thick"), ("thin", "thin"), ("dashed", "dashed"), ("round", "round"), ("curved", "curved"), ("closed", "closed")] { if left.contains(w) { s[k] = true.into(); } }
+    let need = match kind { "rect" | "ellipse" | "diamond" => if at.is_empty() || s["w"].is_null() { Some("x,y and WxH") } else { None }, "text" => if at.is_empty() || words.is_empty() { Some("x,y and \"text\"") } else { None }, "arrow" if at.is_empty() && words.len() > 1 => { (s["from"], s["to"]) = (words.remove(0).into(), words.remove(0).into()); None } "line" | "arrow" | "pen" | "polygon" => if at.len() < 2 { Some("two or more places x,y") } else { None }, "erase" => if words.is_empty() { Some("the text of what goes") } else { None }, _ => None };
+    if let Some(n) = need { return Err(format!("draw {kind} needs {n}")); }
+    if !at.is_empty() { s["at"] = at.into(); }
+    if let Some(w) = words.into_iter().next() { s["text"] = w.into(); }
+    Ok(s)
 }
 pub fn parse(line: &str, scale: f64) -> Option<Act> {
     let s = re!(r"^(?:[-*•]\s+|\d+[.)]\s+)").replace(line.trim(), "");
@@ -83,7 +111,12 @@ pub fn parse(line: &str, scale: f64) -> Option<Act> {
             "drag" => { let (t, r) = need()?; Act::Step(json!({ "action": "drag", "target": t, "to": target(&re!(r"(?i)^\s*(to|->|→)\s*").replace(r, ""), scale).ok_or("drag needs: drag <it> to <it>")?.0 })) }
             "wait" => Act::Step(json!({ "action": "waitFor", "target": { "text": words() }, "timeoutMs": 10000 })),
             "back" | "forward" | "reload" => Act::Nav(verb.clone()),
-            "look" => Act::Look, "see" => Act::See, "find" => Act::Find(words()), "js" => Act::Js(rest.into()), "say" => Act::Say(words()), "ask" => Act::Ask(words()), "done" => Act::Done(words()),
+            "look" => Act::Look, "see" => Act::See, "find" => Act::Find(words()), "js" => Act::Js(rest.into()), "say" => Act::Say(words()), "ask" => Act::Ask(words()),
+            // Words to wait for, and nothing said of them: they are the answer.
+            "done" if re!(r#"(?i)^(?:when|if|once)\s+["“][^"”]+["”]\s*$"#).is_match(rest) => { let w = quoted(&rest[rest.find(['"', '“']).unwrap()..]).map_or_else(String::new, |q| q.0.trim().to_owned()); Act::When(w.clone(), format!("The page shows “{w}”.")) }
+            "done" => match re!(r"(?i)^(?:when|if|once)\b").find(rest).and_then(|m| quoted(&rest[m.end()..])).filter(|q| !q.0.trim().is_empty() && !q.1.trim().is_empty()) { Some((w, t)) => Act::When(w.trim().into(), t.trim().trim_start_matches([':', '-', '—', ' ']).into()), None => Act::Done(words()) },
+            "same" => Act::Same,
+            "draw" => Act::Draw(drawing(rest, scale)?),
             _ => Act::Bad(format!("unknown action \"{verb}\"")),
         })
     };
@@ -140,6 +173,7 @@ fn human(it: &Act) -> String {
     match it {
         Act::Go(u) => format!("Opening {}", url::Url::parse(u).ok().and_then(|u| Some(format!("{}{}", u.host_str()?, u.port().map(|p| format!(":{p}")).unwrap_or_default()))).unwrap_or_default()),
         Act::Nav(n) => match &**n { "back" => "Going back", "reload" => "Reloading", _ => "Going forward" }.into(),
+        Act::Draw(s) => { let t = text(&s["text"]); let t = if t.is_empty() { text(&s["to"]) } else { t }; if s["kind"] == "clear" || s["kind"] == "erase" { "Erasing".into() } else { format!("Drawing {}", if t.is_empty() { format!("{} {}", if s["kind"] == "ellipse" || s["kind"] == "arrow" { "an" } else { "a" }, match s["kind"].as_str() { Some("pen") => "stroke", Some("rect") => "box", k => k.unwrap_or("shape") }) } else { format!("“{}”", clip(&t, 40)) }) } }
         Act::Until(w) => format!("Looking for {}", clip(w, 60)),
         Act::Step(s) => {
             let (a, t) = (s["action"].as_str().unwrap_or(""), &s["target"]);
@@ -226,8 +260,8 @@ impl Brain {
             };
             let s = match o.wait() { Ok(s) => s, Err(e) => return end(Some(e)) };
             { let m = me.st.lock().unwrap(); if m.run != run || m.interrupted { drop(m); return end(None); } }
-            // Codex keeps its instructions apart.
-            if first && me.how.harness != "codex" { words = format!("{SYSTEM}{PLAIN}\n\n{words}"); }
+            // Codex and OpenCode keep their instructions apart.
+            if first && !matches!(&*me.how.harness, "codex" | "opencode") { words = format!("{SYSTEM}{PLAIN}\n\n{words}"); }
             if !pictures.is_empty() && !me.st.lock().unwrap().sees { pictures.clear(); words = format!("(This agent can't be shown pictures: go by the text.)\n\n{words}"); }
             chat::aside_send(&s, words, &pictures);
         });
@@ -321,14 +355,15 @@ pub type Rpc = Arc<dyn Fn(&str, Value) -> Res<Value> + Send + Sync>;
 pub type OnEvent = Box<dyn Fn(Value) + Send + Sync>;
 pub struct Pilot { rpc: Rpc, pub brain: Arc<Brain>, pane: Value, tab: Value, on_event: OnEvent, pub busy: AtomicBool, stopped: AtomicBool, steered: AtomicBool, notes: Mutex<Vec<String>>, mem: Mutex<Mem>, /** Pictures of the person, not shown to it yet. */ given: Mutex<Vec<Value>> }
 #[derive(Default)]
-struct Mem { seen: Option<String>, url: Option<String>, scale: Option<f64>, in_place: bool, past: Vec<(String, String)> }
+struct Mem { seen: Option<String>, url: Option<String>, scale: Option<f64>, in_place: bool, past: Vec<(String, String)>, /** What was done without the model since it last heard. */ unsaid: Vec<(String, String)> }
 #[derive(Default)]
-struct Turn { /** The lines it wrote. */ said: Vec<String>, /** Its words, when there was not one line to run among them. */ talk: Option<String>, ran: u64, content: Value, failed: Option<String>, error: Option<String>, takeover: bool, done: Option<String>, ask: Option<String> }
+struct Turn { /** The lines it wrote. */ said: Vec<String>, /** Its words, when there was not one line to run among them. */ talk: Option<String>, ran: u64, /** What they brought besides the page: words, pictures. */ extra: Vec<Value>, failed: Option<String>, error: Option<String>, takeover: bool, done: Option<String>, ask: Option<String>, /** The lines that worked, by name. None: one of them can't be said again. */ good: Option<Vec<String>>, page: Value, same: bool, /** The answer came with lines before it, whose outcome it has not seen. */ blind: bool }
 #[derive(Default, Debug)]
-pub struct Outcome { pub ok: bool, pub report: String, pub turns: u64, pub steps: u64, pub ms: u64, pub stopped: bool, pub ask: bool, pub takeover: bool }
+pub struct Outcome { pub ok: bool, pub report: String, pub turns: u64, pub steps: u64, pub ms: u64, pub stopped: bool, pub ask: bool, pub takeover: bool, /** Answers of the model it took. */ pub asked: u64 }
 impl Outcome {
-    pub fn json(&self) -> Value { let mut v = json!({ "ok": self.ok, "report": self.report, "turns": self.turns, "steps": self.steps, "ms": self.ms }); for (k, x) in [("stopped", self.stopped), ("ask", self.ask), ("takeover", self.takeover)] { if x { v[k] = true.into(); } } v }
+    pub fn json(&self) -> Value { let mut v = json!({ "ok": self.ok, "report": self.report, "turns": self.turns, "steps": self.steps, "ms": self.ms, "asked": self.asked }); for (k, x) in [("stopped", self.stopped), ("ask", self.ask), ("takeover", self.takeover)] { if x { v[k] = true.into(); } } v }
 }
+impl Turn { fn worked(&mut self, line: &str, page: &str) { match crate::shortcut::portable(line, page) { Some(l) => if let Some(g) = &mut self.good { g.push(l); }, None => self.good = None } } }
 struct Item { act: Act, line: String, again: bool }
 impl Pilot {
     pub fn new(rpc: Rpc, brain: Arc<Brain>, pane: Value, tab: Value, on_event: OnEvent) -> Pilot { Pilot { rpc, brain, pane, tab, on_event, busy: Default::default(), stopped: Default::default(), steered: Default::default(), notes: Default::default(), given: Default::default(), mem: Default::default() } }
@@ -374,43 +409,124 @@ impl Pilot {
         let t = Instant::now();
         let mut o = self.work(goal, url);
         o.ms = t.elapsed().as_millis() as u64;
+        if let Ok(f) = std::env::var("TV_PILOT_LOG") { use std::io::Write; if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(f) { let _ = writeln!(f, "{}", o.json()); } }
         self.busy.store(false, SeqCst);
         let p = self.clone();
         std::thread::spawn(move || p.call("act", json!({ "finish": true, "action": "release" })));
         Ok(o)
     }
+    /// Lines that need no model, run like its own.
+    fn play(&self, lines: &[String]) -> Turn { let (tx, rx) = channel(); let _ = tx.send(Said::Text(lines.join("\n") + "\n")); let _ = tx.send(Said::End(None)); self.hears(rx, &[]) }
     fn work(self: &Arc<Self>, goal: &str, url: Option<&str>) -> Outcome {
         let mut o = Outcome::default();
         let end = |mut o: Outcome, ok: bool, r: String| { o.ok = ok; o.report = r; o };
         let stopped = |mut o: Outcome| { o.stopped = true; end(o, false, "Stopped by the user".into()) };
         self.brain.warm(); // starts while the page is read
         let first = match url { Some(u) => self.open(json!({ "url": u })), None => { let mut r = read_opts(json!({})); r["browser"] = true.into(); self.call("read", r) } }.unwrap_or_else(|e| json!({ "accessible": false, "reason": e }));
-        let fresh = self.brain.fresh();
-        let (mut goal, mut log): (String, Vec<String>) = (goal.into(), vec![]);
-        let past: String = { let m = self.mem.lock().unwrap(); if fresh && !m.past.is_empty() { format!("Earlier in this session:\n{}\n\n", m.past.iter().map(|(g, r)| format!("- {} → {}", clip(g, 200), clip(r, 300))).collect::<Vec<_>>().join("\n")) } else { String::new() } };
-        let mut content: Value = format!("{past}Goal: {goal}\n\n{}", self.show(&first, fresh)).into();
-        let mut failures = 0; let mut talked = false; let mut kept = vec![];
-        // One that forgets is told everything again: what it is to do, what it did, and the whole page.
-        let again = |goal: &str, log: &[String], page: &Value| -> Value { let t = format!("{past}Goal: {goal}\n\nYour lines so far, which have run:\n{}\n\n", log[log.len().saturating_sub(40)..].join("\n")); match page { Value::Array(l) => { let mut l = l.clone(); if let Some(b) = l.last_mut() { b["text"] = format!("{t}{}", text(&b["text"])).into(); } l.into() } p => format!("{t}{}", text(p)).into() } };
+        let (whole, mut goal, mut log): (&str, String, Vec<String>) = (goal, goal.into(), vec![]);
+        let place = |s: &Value| (text(&s["url"]), text(&s["outline"]));
+        // Another page than the model was shown last, or one it hasn't seen: whole again.
+        let (mut now, mut fresh) = (first, self.brain.fresh());
+        let mut failed = None;
+        // What was given with the goal is for the model to see.
+        let bare = self.given.lock().unwrap().is_empty() && !goal.contains("\n\nAttached ") && !goal.contains("\n\nFollow this skill");
+        // Plain commands need no thinking. From the first part on that does, the model has it.
+        if bare && url.is_none() {
+            let (parts, mut told) = (crate::shortcut::parts(&goal), vec![]);
+            for p in &parts {
+                let Some((l, done)) = crate::shortcut::plainly(p, &place(&now).1) else { break };
+                self.mem.lock().unwrap().seen = Some(place(&now).1);
+                let t = self.play(std::slice::from_ref(&l));
+                o.steps += t.ran; fresh = true;
+                if self.stopped.load(SeqCst) { return stopped(o); }
+                if let Some(e) = t.error { o.takeover = t.takeover; return end(o, false, e); }
+                if !t.page.is_null() { now = t.page; }
+                failed = t.failed; if failed.is_some() || self.steered.load(SeqCst) { break; }
+                log.push(l); told.push(done);
+            }
+            if told.len() == parts.len() && !self.steered.load(SeqCst) { let r = told.join(" "); self.mem.lock().unwrap().unsaid.push((goal, r.clone())); return end(o, true, r); }
+        }
+        let past = { let m = self.mem.lock().unwrap(); m.past.clone() };
+        // A goal that was reached before: what worked then, for as long as the pages are the same.
+        let alone = bare && log.is_empty() && failed.is_none() && crate::shortcut::stands_alone(whole, !past.is_empty());
+        let mut recipe = { let (u, p) = place(&now); alone.then(|| crate::shortcut::known(whole, &u, &p)).flatten() };
+        let (mut k, mut story): (usize, Option<Vec<(String, String, Vec<String>)>>) = (0, alone.then(Vec::new));
+        let mut canvas = (String::new(), false); let mut lines: Vec<String> = vec![]; // offered: the model may say "same"
+        let earlier: String = if self.brain.fresh() && !past.is_empty() { format!("Earlier in this session:\n{}\n\n", past.iter().map(|(g, r)| format!("- {} → {}", clip(g, 200), clip(r, 300))).collect::<Vec<_>>().join("\n")) } else { let l = &self.mem.lock().unwrap().unsaid; if l.is_empty() { String::new() } else { format!("Meanwhile, done without you:\n{}\n\n", l.iter().map(|(g, r)| format!("- {} → {}", clip(g, 200), clip(r, 300))).collect::<Vec<_>>().join("\n")) } };
+        let mut extra: Vec<Value> = vec![]; // what its lines brought besides the page
+        let (mut failures, mut talked, mut kept, mut started) = (0, false, vec![], false);
         let forgets = self.brain.forgets();
+        
         while o.turns < 40 {
             if self.stopped.load(SeqCst) { return stopped(o); }
-            o.turns += 1;
-            let t = self.turn(self.seen(content, &mut kept, forgets));
+            let (u, p) = place(&now);
+            // Without the model, if this page is the one from then and nothing in it has to be judged.
+            lines.clear();
+            if self.steered.load(SeqCst) { if let Some(r) = recipe.take() { crate::shortcut::drop(&r); } story = None; }
+            if let Some(r) = &recipe {
+                if k >= r.turns.len() {
+                    if r.ended(&u, &p) { let a = r.answer(); self.mem.lock().unwrap().unsaid.push((goal, a.clone())); return end(o, true, a); }
+                    recipe = None; // the end looks different: it says how it went
+                } else { match r.lines(k, &p) { None => recipe = None, Some((l, picks)) => { if r.at(k, &u, &p) && !picks {
+                    self.mem.lock().unwrap().seen = Some(p.clone());
+                    let t = self.play(&l);
+                    o.steps += t.ran; o.turns += 1; k += 1; (fresh, started) = (true, false);
+                    if self.stopped.load(SeqCst) { crate::shortcut::drop(recipe.as_ref().unwrap()); return stopped(o); }
+                    if let Some(e) = t.error { o.takeover = t.takeover; return end(o, false, e); }
+                    log.extend(t.said.iter().map(|l| clip(l, 300).to_string()));
+                    if let (Some(s), Some(g)) = (&mut story, t.good) { if !g.is_empty() { s.push((u, p, g)); } } else { story = None; }
+                    if !t.page.is_null() { now = t.page; } else if let Ok(s) = self.look(None) { now = s; }
+                    if t.failed.is_some() { failed = t.failed; crate::shortcut::drop(recipe.as_ref().unwrap()); recipe = None; }
+                    continue;
+                } lines = l; } } }
+            }
+            // What it is told: the goal first, then what came of its lines.
+            let steer = self.steered.swap(false, SeqCst).then(|| std::mem::take(&mut *self.notes.lock().unwrap()).join("\n"));
+            if let Some(s) = steer.as_ref().filter(|_| forgets || !started) { goal += &format!("\nThe person adds, and it counts more: {s}"); }
+            let shown = self.show(&now, fresh || forgets);
+            let mut t: Vec<String> = vec![];
+            if let Some(s) = steer.filter(|_| started && !forgets) { t.push(format!("The person says: {s}")); }
+            if forgets || !started {
+                let ran = if log.is_empty() { String::new() } else { format!("\n\nLines that have run for it so far:\n{}", log[log.len().saturating_sub(40)..].join("\n")) };
+                t.push(format!("{earlier}Goal: {goal}{ran}"));
+            }
+            if let Some(f) = failed.take() { t.push(format!("FAILED {f}\nThe lines after it did not run.")); }
+            if !lines.is_empty() { t.push(format!("Last time these lines were right here:\n{}\nThe page may differ now. If they still do what the goal asks, answer with the one line: same", lines.join("\n"))); }
+            let mut pictures = vec![];
+            for e in extra.drain(..) { if e.is_string() { t.push(text(&e)); } else { pictures.push(e); } }
+            t.push(shown);
+            // Looked for once on each address; after that only where there is one.
+            let here = u.split(['?', '#']).next().unwrap().to_owned();
+            if canvas.0 != here || canvas.1 { let c = self.canvas(); canvas = (here, c.is_some()); t.extend(c); }
+            let mut content: Value = t.into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join("\n\n").into();
+            if !pictures.is_empty() { pictures.push(json!({ "type": "text", "text": content })); content = pictures.into(); }
+            (fresh, started) = (false, true);
+            self.mem.lock().unwrap().unsaid.clear();
+            (o.turns, o.asked) = (o.turns + 1, o.asked + 1);
+            let t = self.hears(self.brain.ask(self.seen(content, &mut kept, forgets)), &lines);
             o.steps += t.ran;
             if self.stopped.load(SeqCst) { return stopped(o); }
+            // Its service doesn't know how to be told not to think: once more, without.
+            if let Some(e) = t.error.as_ref().filter(|_| o.asked == 1 && self.brain.how.harness == "opencode") { if chat::opencode::stumbled(&self.brain.how.model, e) { self.brain.close(); (fresh, started) = (true, false); continue; } }
             if let Some(e) = t.error { o.takeover = t.takeover; return end(o, false, e); }
-            log.extend(t.said.iter().map(|l| clip(l, 300).to_string()));
-            if self.steered.swap(false, SeqCst) && forgets { goal += &format!("\nThe person adds, and it counts more: {}", std::mem::take(&mut *self.notes.lock().unwrap()).join("\n")); content = again(&goal, &log, &t.content); continue; }
-            if !forgets && self.steered.swap(false, SeqCst) { content = format!("The person says: {}\n\n{}", std::mem::take(&mut *self.notes.lock().unwrap()).join("\n"), text(&t.content)).into(); continue; }
+            if t.same { k += 1; } else if recipe.is_some() && !(t.done.is_some() && t.said.len() == 1) { recipe = None; }
+            log.extend(t.said.iter().filter(|l| !l.eq_ignore_ascii_case("same")).map(|l| clip(l, 300).to_string()));
+            if let (Some(s), Some(g)) = (&mut story, t.good) { if !g.is_empty() { s.push((u.clone(), p.clone(), g)); } } else { story = None; }
+            if self.steered.load(SeqCst) { if !t.page.is_null() { now = t.page; } extra = t.extra; continue; }
             if let Some(a) = t.ask { o.ask = true; return end(o, true, a); }
-            if let (Some(d), None) = (&t.done, &t.failed) { return end(o, true, d.clone()); }
+            if let (Some(d), None) = (&t.done, &t.failed) {
+                // Kept for the next time, unless it came to nothing.
+                if let Some(s) = story.filter(|s| !s.is_empty()) { let last = if t.blind { None } else { Some(if t.page.is_null() { (u, p) } else { place(&t.page) }) }; if let Some(r) = crate::shortcut::Recipe::new(whole, &s, d, last) { crate::shortcut::keep(r); } }
+                return end(o, true, d.clone());
+            }
             // Told once that lines are wanted, it still only talks: then that is its answer.
             if let Some(w) = &t.talk { if talked { return end(o, true, w.clone()); } }
             talked = t.talk.is_some();
             failures = if t.failed.is_some() { failures + 1 } else { 0 };
             if failures >= 6 { return end(o, false, format!("It is stuck: {}", t.failed.unwrap())); }
-            content = if forgets { again(&goal, &log, &t.content) } else { t.content };
+            if t.failed.is_some() { recipe = None; }
+            (failed, extra) = (t.failed, t.extra);
+            if !t.page.is_null() { now = t.page; }
         }
         end(o, false, "Not finished after 40 turns".into())
     }
@@ -438,14 +554,14 @@ impl Pilot {
         Ok(json!({ "accessible": false, "reason": first(&[&r["readError"], &r["reason"]]) }))
     }
     /// One answer of the model: its lines run as they arrive. Returns what to show it next.
-    fn turn(&self, content: Value) -> Turn {
-        let rx = self.brain.ask(content);
-        let mut o = Turn::default();
+    fn hears(&self, rx: Receiver<Said>, offered: &[String]) -> Turn {
+        let mut o = Turn { good: Some(vec![]), ..Default::default() };
         let mut q: VecDeque<Item> = VecDeque::new();
         let (mut buf, mut ended, mut last) = (String::new(), false, None::<String>); // last: an answer (done, ask) of several lines
         let (mut notes, mut pictures, mut dirty, mut snap): (Vec<String>, Vec<Value>, bool, Option<Value>) = (vec![], vec![], false, None);
         // Others than Claude may talk between their lines: that is passed over, unless there is nothing else.
         let (chatty, odd, said) = (!self.brain.claude(), std::cell::RefCell::new(None::<(String, String)>), std::cell::RefCell::new(vec![]));
+        let same = std::cell::Cell::new(false);
         let mut hear = |s: Said, q: &mut VecDeque<Item>, last: &mut Option<String>, error: &mut Option<String>| -> bool {
             let mut take = |l: &str| {
                 if let Some(t) = last { t.push('\n'); t.push_str(l); return; }
@@ -453,6 +569,7 @@ impl Pilot {
                 let Some(act) = parse(l, scale) else { return };
                 if let Act::Bad(e) = &act { if chatty && (e.starts_with("unknown action") || e.starts_with("not an action")) { let mut o = odd.borrow_mut(); let o = o.get_or_insert_with(|| (e.clone(), String::new())); o.1 += l; o.1.push('\n'); return; } }
                 said.borrow_mut().push(l.trim().to_owned());
+                if act == Act::Same { if !same.replace(true) { for l in offered { if let Some(act) = parse(l, scale) { said.borrow_mut().push(l.clone()); q.push_back(Item { act, line: l.clone(), again: false }); } } } return; }
                 if let Act::Done(t) | Act::Ask(t) = &act { *last = Some(t.clone()); }
                 q.push_back(Item { act, line: l.trim().into(), again: false });
             };
@@ -467,33 +584,38 @@ impl Pilot {
             if self.off() { break; }
             let Some(it) = q.front() else { break };
             let line = it.line.clone();
-            let r = if matches!(it.act, Act::Step(_)) { self.steps(&mut q, ended, &mut o, &mut snap, &mut dirty) } else {
+            let r = if matches!(it.act, Act::Draw(_)) { let n = q.iter().take(80).take_while(|i| matches!(i.act, Act::Draw(_))).count(); let l: Vec<Item> = q.drain(..n).collect(); dirty = true; snap = None; o.good = None; self.draw(&l, &mut o, &mut notes) } else if matches!(it.act, Act::Step(_)) { self.steps(&mut q, ended, &mut o, &mut snap, &mut dirty) } else {
                 let it = q.pop_front().unwrap();
                 match it.act {
                     Act::Done(_) | Act::Ask(_) => {
                         while !ended { ended = rx.recv().map_or(true, |s| hear(s, &mut q, &mut last, &mut o.error)); }
                         let t = last.take().unwrap_or_default().trim().to_owned();
+                        o.blind = o.ran > 0; o.same = same.get(); o.said = said.take();
                         if matches!(it.act, Act::Done(_)) { o.done = Some(t); } else { o.ask = Some(t); }
                         return o;
                     }
+                    Act::When(w, t) => match self.when(&w, &mut snap, &mut dirty) {
+                        Ok(true) => { while !ended { ended = rx.recv().map_or(true, |s| hear(s, &mut q, &mut last, &mut o.error)); } (o.done, o.same, o.said) = (Some(t), same.get(), said.take()); o.page = snap.unwrap_or_default(); if let Some(g) = &mut o.good { g.push(format!("wait {}", Value::from(w))); } return o; }
+                        Ok(false) => { notes.push(format!("\"{}\" did not show up, so it is not done yet.", clip(&w, 60))); Ok(()) }
+                        Err(e) => Err(e),
+                    },
                     a => self.other(a, &mut o, &mut notes, &mut pictures, &mut snap, &mut dirty),
                 }
             };
+            if r.is_ok() && matches!(parse(&line, 1.0), Some(Act::Go(_) | Act::Nav(_) | Act::Until(_) | Act::See)) { o.worked(&line, ""); }
+            if matches!(parse(&line, 1.0), Some(Act::Js(_) | Act::Look)) { o.good = None; }
             if let Err(e) = r { o.failed = Some(format!("{}: {}", clip(&line, 120), clip(&e, 300))); }
             if o.error.is_some() && o.takeover { break; }
         }
         if (o.error.is_some() || self.off()) && !ended { self.brain.interrupt(); }
         while !ended { ended = rx.recv().map_or(true, |s| hear(s, &mut q, &mut last, &mut o.error)); } // after a failure the rest was planned for a page that is not there
-        o.said = said.take();
+        o.said = said.take(); o.same = same.get();
         if o.error.is_some() || self.stopped.load(SeqCst) { return o; }
         if let Some((e, talk)) = odd.take().filter(|_| o.said.is_empty() && o.failed.is_none() && !self.off()) { o.failed = Some(format!("{e}. Answer with action lines only")); o.talk = Some(talk.trim().to_owned()); }
         // Steps were sent while the model was still writing: see what became of them.
         let s = match snap.filter(|_| !dirty) { Some(s) => s, None => self.look(None).unwrap_or_else(|e| json!({ "accessible": false, "reason": e })) };
-        let mut t: Vec<String> = o.failed.iter().map(|f| format!("FAILED {f}\nThe lines after it did not run.")).collect();
-        t.extend(notes);
-        t.push(self.show(&s, self.brain.forgets()));
-        o.content = t.into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join("\n\n").into();
-        if !pictures.is_empty() { pictures.push(json!({ "type": "text", "text": o.content })); o.content = pictures.into(); }
+        o.page = s;
+        o.extra = notes.into_iter().map(Value::from).chain(pictures).collect();
         (self.on_event)(json!({ "type": "turn", "ran": o.ran, "failed": o.failed.as_deref().unwrap_or("") }));
         o
     }
@@ -520,6 +642,7 @@ impl Pilot {
         *dirty = !last;
         let ok = if truthy(&r["ok"]) { part.len() } else { failed(&r).unwrap_or(0).min(part.len()) };
         o.ran += ok as u64;
+        for i in &part[..ok] { o.worked(&i.line, &seen); }
         if ok > 0 { self.mem.lock().unwrap().in_place = true; }
         *snap = Some(r["snapshot"].take()).filter(truthy);
         if truthy(&r["ok"]) { return Ok(()); }
@@ -537,6 +660,49 @@ impl Pilot {
         *dirty = snap.is_none();
         o.failed = Some(format!("{}: {}", clip(&part[ok.min(part.len() - 1)].line, 120), clip(if why.is_empty() { "failed" } else { &why }, 300)));
         Ok(())
+    }
+    /// What stands on the canvas of a page, for a model that can't see it. None: it has none.
+    fn canvas(&self) -> Option<String> {
+        let mut r = self.call("evaluate", json!({ "expression": format!("({DRAW})([], true)"), "timeoutMs": 3000 })).ok()?;
+        let v = r["value"].take();
+        let a: Vec<i64> = v["area"].as_array()?.iter().filter_map(Value::as_f64).map(|n| n as i64).collect();
+        let [x, y, x2, y2] = a[..] else { return None };
+        let place = format!("from {x},{y} to {x2},{y2}");
+        if v["app"] == "" { return Some(format!("Canvas {place}. draw goes on it as strokes of the mouse, with the tool that is picked: pick a pen or brush first if there is one.")); }
+        let l: Vec<String> = v["items"].as_array().into_iter().flatten().map(text).collect();
+        Some(format!("{} canvas, free to draw on {place}. {}", text(&v["app"]), if l.is_empty() { "It is empty.".into() } else { format!("On it ({}):\n{}", v["count"], l.join("\n")) }))
+    }
+    fn draw(&self, l: &[Item], o: &mut Turn, notes: &mut Vec<String>) -> Res<()> {
+        (self.on_event)(json!({ "type": "step", "text": human(&l[0].act) }));
+        let specs: Vec<&Value> = l.iter().filter_map(|i| if let Act::Draw(s) = &i.act { Some(s) } else { None }).collect();
+        let r = self.call("evaluate", json!({ "expression": format!("({DRAW})({}, false)", serde_json::to_string(&specs).unwrap()), "timeoutMs": 8000 }))?;
+        if truthy(&r["error"]) { return Err(text(&r["error"])); }
+        let v = &r["value"];
+        if v.is_null() { return Err("there is no canvas on this page to draw on".into()); }
+        if let Some(s) = v["strokes"].as_array().filter(|s| !s.is_empty()) {
+            // As quick as a page still sees every corner: one a frame.
+            let quick = |p: &Value| { let l: Vec<(f64, f64)> = p.as_array().into_iter().flatten().map(|q| (q[0].as_f64().unwrap_or(0.0), q[1].as_f64().unwrap_or(0.0))).collect(); (l.len() as f64 * 20.0 + l.windows(2).map(|w| (w[0].0 - w[1].0).hypot(w[0].1 - w[1].1)).sum::<f64>() * 0.12).max(90.0).round() };
+            let steps: Vec<Value> = s.iter().map(|p| json!({ "action": "drag", "points": p.as_array().into_iter().flatten().map(|q| json!({ "x": q[0], "y": q[1] })).collect::<Vec<_>>(), "durationMs": quick(p) })).collect();
+            for part in steps.chunks(40) { let r = self.call("act", json!({ "steps": part, "more": true }))?; if !truthy(&r["ok"]) { return Err(text(&r["reason"])); } if self.off() { return Ok(()); } }
+        }
+        let left: Vec<String> = v["left"].as_array().into_iter().flatten().map(text).collect();
+        o.ran += (l.len() - left.len().min(l.len())) as u64;
+        if !left.is_empty() { notes.push(format!("Not drawn: {}", left.join("; "))); }
+        Ok(())
+    }
+    /// Whether the end shows: words that were not there before.
+    fn when(&self, w: &str, snap: &mut Option<Value>, dirty: &mut bool) -> Res<bool> {
+        let has = |o: &str| o.to_lowercase().contains(&w.to_lowercase());
+        let was = self.mem.lock().unwrap().seen.as_deref().is_some_and(has);
+        let end = Instant::now() + Duration::from_secs(if was { 0 } else { 6 });
+        loop {
+            let s = match snap.take().filter(|_| !*dirty) { Some(s) => s, None => self.look(None)? };
+            let hit = !was && s["outline"].as_str().is_some_and(has);
+            (*dirty, *snap) = (false, Some(s));
+            if hit || self.off() || Instant::now() > end { return Ok(hit); }
+            *dirty = true;
+            std::thread::sleep(Duration::from_millis(120));
+        }
     }
     fn other(&self, a: Act, o: &mut Turn, notes: &mut Vec<String>, pictures: &mut Vec<Value>, snap: &mut Option<Value>, dirty: &mut bool) -> Res<()> {
         let step = |a: &Act| (self.on_event)(json!({ "type": "step", "text": human(a) }));
@@ -684,3 +850,14 @@ pub fn command(op: &str, target: &Value, said: &str) -> Res<Value> {
     Ok(run().unwrap_or_else(|e| json!({ "ok": false, "report": e })))
 }
 pub fn close_all() { let all = std::mem::take(&mut *BARS.lock().unwrap()); for b in all.into_values() { b.pilot.brain.close(); } }
+#[test] fn what_is_drawn() {
+    let d = |l: &str| match parse(l, 1.0) { Some(Act::Draw(v)) => v, x => panic!("{x:?}") };
+    let v = d("draw rect 100,120 200x80 \"Log in\" fill blue thick red");
+    assert_eq!((&v["kind"], &v["at"], &v["w"], &v["h"], &v["text"], &v["fill"], &v["color"], &v["thick"]), (&json!("rect"), &json!([[100.0, 120.0]]), &json!(200.0), &json!(80.0), &json!("Log in"), &json!("blue"), &json!("red"), &json!(true)));
+    let v = d("draw arrow \"Log in\" \"Home\" \"ok\"");
+    assert_eq!((&v["from"], &v["to"], &v["text"]), (&json!("Log in"), &json!("Home"), &json!("ok")));
+    let v = d("draw line 10,10 60,40 90,10 closed fill #ff0000");
+    assert_eq!((v["at"].as_array().unwrap().len(), &v["closed"], &v["fill"]), (3, &json!(true), &json!("#ff0000")));
+    assert_eq!(d("draw text 100,40 \"Title\" 28")["size"], 28.0);
+    assert!(matches!(parse("draw rect 100,100", 1.0), Some(Act::Bad(_))));
+}
