@@ -55,7 +55,7 @@ pub enum Act {
     Agents(String), /** A tab, and what its menu does with it. */ More(String, &'static str), /** Changes that were taken back come again. */ Work(String), #[default] Nothing, Go(String), AskWs, MakeWs, Pin(bool, String), Into(String, Option<String>), FolderFor(String), Lock(String), Profile(String), Path(File), Unback(File), Choose(File), Away(String, String), Join(String, Option<String>), Part(String), Float(String), DockTab(String), LaneName(String, String), Lane(String, String, Lane),
     NewTab(String), NewIn(String), NewWs(Option<String>), Rename(String), RenameWs(String), RenameFolder(String), AddFolder, CloseTab(String), /** A locked tab was let go: what runs in it is still asked about. */ Unlocked(String), CloseMany(Vec<String>), CloseWs(String), DropFolder(String),
     SplitRight(String), SplitDown(String), Full(String), Copy(String), Paste(String), All(String), Clear(String), Find(String), Quit,
-    NewWeb(String, String), Web(String, &'static str), Allowed, Word(String, String), PagePick(String, i64), CopyImage(String, String), CopyText(String), Outside(String), Inspect(String, i32, i32), Dock(String, &'static str), Untool(String), History(String), Forget, /** What was asked in pages goes. */ Unsent, Complete, Sheet(String), SnippetName, /** A colour of the app, and all of them as a theme. */ Tint(&'static str), SaveTheme, DropTheme(String), /** An answer to a page. */ PageSaid, /** What a key does, by its name. */ Key(&'static str), Snippet(String), Chat(String, String), NewChat(String), Shelf(String, String), NewProject(String), Beside(String, String),
+    NewWeb(String, String), Web(String, &'static str), Allowed, Word(String, String), PagePick(String, i64), CopyImage(String, String), CopyText(String), Outside(String), Inspect(String, i32, i32), Dock(String, &'static str), Untool(String), History(String), Forget, /** What was asked in pages goes. */ Unsent, Complete, Sheet(String), SnippetName, /** A colour of the app, and all of them as a theme. */ Tint(&'static str), SaveTheme, DropTheme(String), /** An answer to a page. */ PageSaid, /** What a key does, by its name. */ Key(&'static str), /** A setting gets this value; with none, the other of its two; "?" shows it in the settings. */ Set(&'static str, &'static str), Snippet(String), Chat(String, String), NewChat(String), Shelf(String, String), NewProject(String), Beside(String, String),
 }
 /// Said when the last one would be closed.
 pub const KEEPS: &str = "A workspace keeps at least one terminal or chat";
@@ -1087,6 +1087,8 @@ impl App {
             Act::Tint(k) => { let label = match k { "bg" => "Background", "fg" => "Text", _ => "Accent" }; let color = Some(self.tint(k).unwrap_or_default()); self.dialog = Some(Dialog { label: format!("{label} color"), ok: "Apply", ready: true, color, act: Act::Tint(k), ..Default::default() }); self.all = true; }
             Act::SaveTheme | Act::SnippetName | Act::Snippet(_) | Act::NewProject(_) => {}
             Act::Forget => { web::save_history(vec![]); if let Some(d) = &mut self.past { d.all = vec![]; } self.search_past(); }, 
+            Act::Set(k, "?") => self.open_sheet(Box::new(crate::settings::Settings::new(self, Some("appearance")).to(k))),
+            Act::Set(k, v) => { let v = if v.is_empty() { json!(crate::settings::value(self, k) != true) } else { json!(v) }; crate::settings::put(self, k, v); }
             Act::Complete => self.complete(), Act::Key(k) => { self.shortcut(k); } Act::Sheet(s) => { self.sheet(|x, a| x.did(a, &s)); }
             Act::Quit if !sure => { self.end_all = false; self.ask_quit() }
             Act::Quit => { #[cfg(not(test))] crate::over_soon(); self.save_now(); if let Some(w) = &self.window { w.set_visible(false); } self.quit = true; }
@@ -1357,6 +1359,18 @@ impl App {
         if self.drag.is_some() || self.menu.is_some() || self.dialog.is_some() || self.sheet.is_some() { return; } let (x, y) = self.mouse;
         let on = !self.side && self.set["sidebarMode"] == "hover" && y >= self.z(TITLE) && y < self.size.1 && { let w = self.z(if self.peek { self.side_w } else { STRIP }); if self.shelf_swap() { x < self.size.0 && x >= self.size.0 - w } else { x >= 0 && x < w } }; if on != self.peek { self.peeps(on); }
     }
+    /// The pointer is on the bar of the workspaces, whole or small.
+    fn on_side(&self) -> bool { let (x, y) = self.mouse; if y < self.z(TITLE) { return false; } if self.side_open() { return self.in_side(x); } let w = self.side_px(); if self.shelf_swap() { x >= self.size.0 - w } else { x < w } }
+    /// How that bar looks, and what is in it.
+    fn side_menu(&mut self) {
+        use crate::settings::value; let now = |k: &str| value(self, k).as_str().unwrap_or("").to_owned(); let pick = |k: &'static str, l: &[(&'static str, &'static str, &'static str)]| { let n = now(k); l.iter().map(|x| Item { on: n == x.0, ..Item::new(icon(x.2), x.1, Act::Set(k, x.0)) }).collect::<Vec<_>>() };
+        let mut l = pick("sidebarMode", &[("normal", "Default", "sidebar-simple"), ("hover", "Expand on hover", "mouse-pointer-2"), ("hidden", "Hidden (toggle button)", "eye-slash")]);
+        l.push(Item { sep: true, check: Some(value(self, "showWsProcs") == true), ..Item::new(icon("list"), "Process details", Act::Set("showWsProcs", "")) });
+        l.push(Item { sub: pick("thread.place", &[("right", "Right sidebar", "panel-right"), ("swap", "Left sidebar (workspaces on the right)", "panel-left"), ("left", "Under the workspaces", "rows")]), ..Item::new(icon("chats-circle"), "Threads position", Act::Nothing) });
+        l.push(Item { sep: true, ..Item::new(PLUS, "New workspace", Act::AskWs) }); l.push(Item::new(icon("folder-simple-plus"), "New folder", Act::AddFolder));
+        l.push(Item { sep: true, ..Item::new(icon("gear-six"), "Sidebar settings", Act::Set("sidebarMode", "?")) });
+        self.open_items(Menu::new(self.mouse, l));
+    }
     /// The whole sidebar is there.
     pub fn side_open(&self) -> bool { self.side || self.peek }
     pub fn in_side(&self, x: i32) -> bool { let s = self.side_x(); self.side_open() && x >= s && x < s + self.z(self.side_w) }
@@ -1504,6 +1518,7 @@ impl App {
             (MouseButton::Middle, Hit::Chat(t, crate::chat::On::Input)) => { self.focus(&t); paste(format!("chat:{t}"), true); }
             (b, Hit::Beside(h, p)) => self.beside_press(&h, p, b, n),
             (MouseButton::Right, h) if self.far(&h) => {}
+            (MouseButton::Right, Hit::None | Hit::Inside) if self.on_side() => self.side_menu(),
             (MouseButton::Right, Hit::Title) => if let Some(w) = &self.window { w.show_window_menu(winit::dpi::PhysicalPosition::new(self.mouse.0, self.mouse.1)); },
             (MouseButton::Right, Hit::Chat(t, on)) => self.chat_right(&t, &on), (MouseButton::Right, Hit::Pilot(t, crate::ask_page::MIC)) => { let at = self.pointer(); self.mic_menu(&format!("ask:{t}"), at); }
             (MouseButton::Right, Hit::Shelf(on)) => self.shelf_menu(&on), (MouseButton::Middle, Hit::Shelf(crate::shelf::On::Card(t) | crate::shelf::On::Kid(t))) => self.open_thread(&t), (MouseButton::Left, Hit::Shelf(on)) => self.shelf_click(on, n),
@@ -1670,7 +1685,7 @@ impl App {
         if let Some(f) = &mut self.find { if let Some(v) = term::get(&f.tab) { f.found = v.screen.lock().find(&f.field.text, back); } self.all = true; } }
     pub fn ime(&mut self, i: Ime) { if let Ime::Commit(t) = i { self.typed_text(&t); } }
     fn typed_text(&mut self, t: &str) {
-        if self.typing().is_some_and(|f| f.off.get()) { return; }
+        if self.typing().is_some_and(|f| f.off.get()) && (self.menu.is_some() || self.dialog.is_some() || !self.sheet.as_ref().is_some_and(|s| s.wakes(t))) { return; }
         if self.dialog.is_some() { self.ask_text(t); }
         else if self.sheet(|s, a| { s.text(a, t); true }) {}
         else if self.shelf.typing != 0 { self.shelf_text(t); }
@@ -1723,6 +1738,7 @@ impl App {
         if self.sheet.is_some() {
             self.untip();
             if self.is_key(e, "quitApp") && !self.sheet.as_ref().is_some_and(|s| s.grabs()) { return self.act(Act::Quit, false); }
+            if let Some(t) = e.text.as_ref().filter(|t| !m.control_key() && !m.super_key() && !m.alt_key() && self.sheet.as_ref().is_some_and(|s| s.wakes(t))) { self.typed_text(&t.clone()); return self.shows(); }
             // Left alone, its field does nothing with Enter either.
             let was = self.typing().map(|f| (f as *const Field as usize, f.off.get())); if e.logical_key == Key::Named(NamedKey::Enter) && was.is_some_and(|w| w.1) && !self.sheet.as_ref().is_some_and(|s| s.listing()) { return; }
             self.sheet(|s, a| s.key(a, e, m)); if let Some(f) = self.typing() { if was.map(|w| w.0) != Some(f as *const Field as usize) { f.off.set(false); } } return;
@@ -1982,8 +1998,19 @@ mod tests {
         let s = a.spot.expect("the search is there"); let (x, y) = (s.r.x + 20, s.r.y + s.r.h / 2); click(&mut a, x, y); say(&mut a, "zq"); show(&mut a, &mut px); assert_eq!(text(&mut a), ("zq".into(), false));
         click(&mut a, 700, 60); assert_eq!(text(&mut a), ("zq".into(), true)); say(&mut a, "no"); show(&mut a, &mut px); assert_eq!(text(&mut a), ("zq".into(), true)); assert!(!a.blinks());
         click(&mut a, x, y); say(&mut a, "r"); assert!(!text(&mut a).1); assert!(text(&mut a).0.contains('r'));
+        // A slash brings it back to the search from anywhere, and is not written there; in another field it is a letter like others.
+        click(&mut a, 700, 60); assert!(text(&mut a).1); say(&mut a, "/"); assert_eq!(text(&mut a), ("zqr".into(), false)); say(&mut a, "s"); assert_eq!(text(&mut a).0, "zqrs"); say(&mut a, "/"); assert_eq!(text(&mut a).0, "zqrs/");
+        a.settings_page(Some("general")); show(&mut a, &mut px); say(&mut a, "/"); assert_eq!(a.typing().map_or(String::new(), |f| f.text.clone()), ""); say(&mut a, "x"); assert_eq!(text(&mut a), ("x".into(), false));
         // One that opens anew has the keyboard at once.
         a.sheet = None; a.ask_line(crate::ask::Dialog::line("Name", "one", Act::Quit)); show(&mut a, &mut px); say(&mut a, "two"); assert_eq!(text(&mut a).0, "two");
+    }
+    /// The empty part of the workspaces' bar has a menu that changes how it looks.
+    #[test] fn sidebar_menu() {
+        tv_core::config::ensure_dirs(); let mut a = App::new(); a.size = (1100, 700); a.scale = 1.0; a.side = true; a.layout(); let mut px = vec![0u32; 1100 * 700]; a.all = true; a.gather(); a.present(&mut px, 0);
+        let right = |a: &mut App, x: i32, y: i32| { a.menu = None; a.mouse = (x, y); a.press(MouseButton::Right, ElementState::Pressed); a.press(MouseButton::Right, ElementState::Released); a.menu.as_ref().map(|m| m.items.iter().map(|i| i.label.to_string()).collect::<Vec<_>>()).unwrap_or_default() };
+        let l = right(&mut a, 60, 560); assert_eq!(l[..3], ["Default", "Expand on hover", "Hidden (toggle button)"]); a.menu = None; a.act(Act::Set("sidebarMode", "hover"), false); assert!(!a.side); a.peek = true; a.all = true; a.gather(); a.present(&mut px, 0); assert_eq!(right(&mut a, 60, 560).len(), l.len()); a.peek = false; a.act(Act::Set("sidebarMode", "normal"), false); a.all = true; a.gather(); a.present(&mut px, 0); right(&mut a, 60, 560); assert!(a.menu.as_ref().unwrap().items.iter().all(|i| i.icon != 0 || i.check.is_some()));
+        a.menu = None; a.act(Act::Set("sidebarMode", "hidden"), false); assert!(!a.side && a.set["sidebarMode"] == "hidden" && a.side_px() == 0); a.act(Act::Set("sidebarMode", "normal"), false); assert!(a.side);
+        let was = crate::settings::value(&a, "showWsProcs") == true; a.act(Act::Set("showWsProcs", ""), false); assert_eq!(crate::settings::value(&a, "showWsProcs") == true, !was); a.act(Act::Set("showWsProcs", ""), false);
     }
     #[test] fn offers_installed_agents() {
         let mut a = App::new(); let names = |a: &App| { let m = a.menu.as_ref().unwrap(); m.items.iter().find(|i| i.label == "Chat").unwrap().sub.iter().map(|i| i.label.to_string()).collect::<Vec<_>>() };

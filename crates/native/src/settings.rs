@@ -85,7 +85,7 @@ pub fn put(a: &mut App, key: &str, v: Value) {
             let on = |k: &str| s["enabled"] == true && s[k] == true; let (e, u) = (on("emails"), on("usernames"));
             a.choose("streamerSettings", s); a.choose("hideEmails", json!(e)); put(a, "thread.usernames", json!(if u { "blur" } else { "show" }));
         }
-        None => { if key == "programPages" { tv_core::opens::set(v == true); } if key == "lowMem" { tv_core::config::set_low_memory(v == true); a.toast(crate::toasts::Toast::new(crate::toasts::Kind::Plain, "Low-memory mode applies after restart")); } a.choose(key, v); if key.starts_with("browser") { a.web_engine(); a.layout(); } }
+        None => { if key == "programPages" { tv_core::opens::set(v == true); } if key == "lowMem" { tv_core::config::set_low_memory(v == true); a.toast(crate::toasts::Toast::new(crate::toasts::Kind::Plain, "Low-memory mode applies after restart")); } a.choose(key, v); /* The new way shows at once. */ if key == "sidebarMode" { a.side = a.set[key] == "normal"; a.layout(); a.touch(); } if key.starts_with("browser") { a.web_engine(); a.layout(); } }
     }
 }
 /// Those of a section that aren't as they come.
@@ -111,6 +111,8 @@ impl Settings {
         let c = cat.or(a.set["settingsCategory"].as_str()).unwrap_or("general");
         Settings { cat: CATS.iter().position(|x| x.0 == c).unwrap_or(0), top: 0, tall: 0, nav: Default::default(), fields: HashMap::new(), on: "find".into(), hot: vec![], pop: None, found: vec![], goal: None, lit: None, rects: HashMap::new(), shells: vec![], hosts: vec![], host: String::new(), host_no: String::new(), tests: HashMap::new(), rec: None, prov: Default::default(), skills: None, skill_no: String::new(), skill_kind: 0, done: false, busy: false, pair: None, wall: Value::Null, asking: false, code: None, mcp: Default::default(), bare: HashSet::new(), themes: vec![], themed: String::new(), theme_no: String::new(), asked: HashSet::new() }
     }
+    /// It opens at that row.
+    pub fn to(mut self, key: &str) -> Settings { self.goal = Some(key.into()); self }
     pub fn field(&self, id: &str) -> &str { self.fields.get(id).map_or("", |f| f.text.as_str()) }
     fn need(&mut self, what: &'static str, f: impl FnOnce() -> Value + Send + 'static) { if self.asked.insert(what) { ask(what, f); } }
     fn go(&mut self, a: &mut App, cat: usize) { if self.cat != cat { self.top = 0; } self.cat = cat; self.pop = None; self.rec = None; self.on = "find".into(); self.fields.entry("find".into()).or_default().off.set(true); a.set["settingsCategory"] = json!(CATS[cat].0); a.choose("settingsCategory", json!(CATS[cat].0)); }
@@ -605,8 +607,8 @@ impl Sheet for Settings {
             // No frame: it is the top of the list. "/" goes there from anywhere.
             let b = Rect::new(r.x + z(8.0), r.y + z(8.0), nw - z(17.0), z(32.0)); self.hot(a, cv, &p, b, Hot::Type("find".into())); let on = self.on == "find" && !self.fields.get("find").is_some_and(|f| f.off.get());
             cv.icon(b.x as f32 + 16.0 * k, b.y as f32 + 16.0 * k, SEARCH, 16.0 * k, t.muted, false); self.words(cv, &p, b.x + z(32.0), b.y + z(20.8), b.w - z(64.0), "find", "Search", on, 14.0, 0);
-            if self.field("find").is_empty() { let c = Rect::new(b.x + b.w - z(28.0), b.y + z(6.0), z(20.0), z(20.0)); cv.round(c, 6.0 * k, mix(t.bg, t.fg, 0.12), 1.0, 4.0); let w = cv.width("/", MEDIUM, 12.0 * k); cv.text(c.x + (c.w - w) / 2, c.y + z(14.4), "/", MEDIUM, 12.0 * k, t.muted); }
-            else { let c = Rect::new(b.x + b.w - z(29.0), b.y + z(5.0), z(22.0), z(22.0)); self.small(a, cv, &p, c, "x", false, Hot::Do("nofind", String::new())); }
+            if self.field("find").is_empty() && !on { let c = Rect::new(b.x + b.w - z(28.0), b.y + z(6.0), z(20.0), z(20.0)); cv.round(c, 6.0 * k, mix(t.bg, t.fg, 0.12), 1.0, 4.0); let w = cv.width("/", MEDIUM, 12.0 * k); cv.text(c.x + (c.w - w) / 2, c.y + z(14.4), "/", MEDIUM, 12.0 * k, t.muted); }
+            else if !self.field("find").is_empty() { let c = Rect::new(b.x + b.w - z(29.0), b.y + z(5.0), z(22.0), z(22.0)); self.small(a, cv, &p, c, "x", false, Hot::Do("nofind", String::new())); }
             y = r.y + z(48.0);
         }
         let list = Rect::new(r.x, y, nw - p.one(), r.y + r.h - y); cv.clip = list.cut(&full); cv.reel(list, self.nav.1, 0, z(20.0)); let start = y; y -= self.nav.1;
@@ -696,11 +698,12 @@ impl Sheet for Settings {
         }
         true
     }
+    fn wakes(&self, t: &str) -> bool { t == "/" && self.rec.is_none() && self.pop.is_none() && match self.fields.get(&self.on) { Some(f) => f.off.get() || self.on == "find" && f.text.is_empty(), None => true } }
     fn typing(&mut self) -> Option<&mut Field> { self.fields.get_mut(&self.on) }
     fn listing(&self) -> bool { self.pop.is_some() || self.rec.is_some() }
     fn text(&mut self, a: &mut App, t: &str) {
         // A slash goes to the search, unless something is being typed.
-        if t == "/" && self.rec.is_none() && self.pop.is_none() && self.on == "find" { let f = self.fields.entry("find".into()).or_default(); if f.off.replace(false) { return; } }
+        if self.wakes(t) { self.on = "find".into(); self.fields.entry("find".into()).or_default().off.set(false); return; }
         let one; let t = if self.on == "mcpWhat" { one = t.split_whitespace().collect::<Vec<_>>().join(" "); &one } else { t }; if self.rec.is_none() { self.fields.entry(self.on.clone()).or_default().put(t.lines().next().unwrap_or("")); self.typed(a); } }
     #[cfg(test)] fn does(&mut self, a: &mut App, what: &'static str, v: &str) -> bool { self.act(a, what, v.into()) }
     fn over(&self) -> bool { self.done }

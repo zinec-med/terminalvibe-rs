@@ -16,6 +16,8 @@ pub trait Sheet {
     fn click(&mut self, a: &mut App, part: u32, n: u8) -> bool;
     fn key(&mut self, a: &mut App, e: &KeyEvent, m: ModifiersState) -> bool;
     fn text(&mut self, _a: &mut App, _t: &str) {}
+    /// Whether that goes to it even while no field has the keyboard.
+    fn wakes(&self, _t: &str) -> bool { false }
     /// The field that is typed in: the mouse marks in it.
     fn typing(&mut self) -> Option<&mut Field> { None }
     /// A list is open, or a shortcut is being asked for: Enter is for that, not for the field.
