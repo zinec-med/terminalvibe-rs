@@ -62,12 +62,7 @@ None of these is started.
 
 # Still open
 
-Small differences from the original TerminalVibe, to check or fix:
-
-- [ ] The title of a page tab may show the site's address instead of the page's title after going to another page
-- [ ] The filter menu of the pull requests is a little narrow
-- [ ] The hidden sidebar slides in differently
-- [ ] Shortcuts of one's own for the next and previous workspace, saved by the original, may not be taken over
+None is known. The labels, tooltips and messages in the original's source were searched for in ours, and what was missing was looked up by hand.
 
 Not tried yet:
 

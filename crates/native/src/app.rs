@@ -627,7 +627,7 @@ impl App {
     /// Why this window has to know what a page with a window of its own looks like: something of ours lies over it, and is see-through at its edges.
     fn page_why(&self, id: &str, r: Rect) -> u32 {
         let near = self.tip.as_ref().is_some_and(|t| { let c = t.0.inset(-self.z(420.0)).cut(&r); c.w > 0 && c.h > 0 }); let held = matches!(self.drag, Some(Drag::Tab(_, true) | Drag::Lane(_, _, true) | Drag::Side(_, true) | Drag::Thread(_, true))) || self.motion.ghost.is_some() || self.motion.halved();
-        [self.menu.is_some(), self.dialog.is_some(), self.find.is_some(), self.past.is_some(), near, self.refer.is_some(), self.dropped_note.is_some() || self.attach_on.is_some() || self.lift.is_some(), self.toasts.any(), self.sheet.is_some(), self.peek, self.turn_shown() || self.numbers.is_some(), held, self.asks_open(id) && !self.laid(id), self.over.contains_key(id) && !self.laid(id), self.covers.iter().any(|u| u.id == id && u.low > 0)].iter().enumerate().map(|(i, on)| (*on as u32) << i).sum()
+        [self.menu.is_some(), self.dialog.is_some(), self.find.is_some(), self.past.is_some(), near, self.refer.is_some(), self.dropped_note.is_some() || self.attach_on.is_some() || self.lift.is_some(), self.toasts.any(), self.sheet.is_some(), self.peek || self.motion.peep.is_some(), self.turn_shown() || self.numbers.is_some(), held, self.asks_open(id) && !self.laid(id), self.over.contains_key(id) && !self.laid(id), self.covers.iter().any(|u| u.id == id && u.low > 0)].iter().enumerate().map(|(i, on)| (*on as u32) << i).sum()
     }
     /// Pages with a window of their own, as they look now, for what is about to lie over them.
     pub fn snap_pages(&mut self) -> Vec<(String, Rect)> {
@@ -1352,12 +1352,12 @@ impl App {
     /// "Expand on hover": the whole sidebar over the window while the mouse is on the narrow one.
     fn peeks(&mut self) {
         if self.drag.is_some() || self.menu.is_some() || self.dialog.is_some() || self.sheet.is_some() { return; } let (x, y) = self.mouse;
-        let on = !self.side && self.set["sidebarMode"] == "hover" && y >= self.z(TITLE) && y < self.size.1 && { let w = self.z(if self.peek { self.side_w } else { STRIP }); if self.shelf_swap() { x < self.size.0 && x >= self.size.0 - w } else { x >= 0 && x < w } }; if on != self.peek { self.peek = on; self.all = true; }
+        let on = !self.side && self.set["sidebarMode"] == "hover" && y >= self.z(TITLE) && y < self.size.1 && { let w = self.z(if self.peek { self.side_w } else { STRIP }); if self.shelf_swap() { x < self.size.0 && x >= self.size.0 - w } else { x >= 0 && x < w } }; if on != self.peek { self.peeps(on); }
     }
     /// The whole sidebar is there.
     pub fn side_open(&self) -> bool { self.side || self.peek }
     pub fn in_side(&self, x: i32) -> bool { let s = self.side_x(); self.side_open() && x >= s && x < s + self.z(self.side_w) }
-    pub fn left(&mut self) { if self.peek && self.drag.is_none() && self.menu.is_none() { self.peek = false; self.all = true; } self.toasts_over(false); if let (Hit::Page(t), None) = (self.hover.clone(), &self.drag) { self.to_page(&t, "move", json!({ "out": true })); }
+    pub fn left(&mut self) { if self.peek && self.drag.is_none() && self.menu.is_none() { self.peeps(false); } self.toasts_over(false); if let (Hit::Page(t), None) = (self.hover.clone(), &self.drag) { self.to_page(&t, "move", json!({ "out": true })); }
         self.untip(); if self.drag.is_none() { self.mouse = (-1, -1); if self.hover != Hit::None { self.hover = Hit::None; self.all = true; } } }
     fn edge(&self) -> Option<ResizeDirection> {
         if self.maximized || self.filled.is_some() { return None; }
@@ -1516,7 +1516,7 @@ impl App {
             h if self.far(&h) && n != 2 => {}
             Hit::Title => if let Some(w) = self.window.clone() { if n == 2 { w.set_maximized(!w.is_maximized()); } else { self.drag = Some(Drag::Window(self.mouse)); } },
             h @ (Hit::Min | Hit::Max | Hit::Close) => { self.drag = Some(Drag::Cap(h)); self.all = true; }
-            Hit::Toggle => { self.slides(0, |a| { a.side = a.peek || !a.side; a.peek = false; }); self.layout(); self.touch(); }
+            Hit::Toggle => { self.slides(0, |a| { a.side = a.peek || !a.side; a.peek = false; a.motion.peep = None; }); self.layout(); self.touch(); }
             Hit::Users => self.open_sheet(Box::new(crate::profiles::Profiles::new())), Hit::Tasks => self.open_sheet(Box::new(crate::tasks::Tasks::new())), Hit::Threads => self.toggle_shelf(), Hit::Settings => self.settings_page(None),
             Hit::Globe(g) => self.new_web(Some(&g), "", None), Hit::Web(t, on) => { self.focus(&t); self.on_bar(&t, on); } Hit::ToolSash(t) => self.drag = Some(Drag::Tools(t)),
             Hit::AddWs => self.act(Act::AskWs, false), Hit::FolderAdd(f) => self.act(Act::NewWs(Some(f)), false),
@@ -1702,7 +1702,10 @@ impl App {
         self.caret();
     }
     /// The keys of a shortcut now.
-    pub fn bound(&self, name: &str) -> Value { let s = &self.set["shortcuts"][name]; if s.is_object() { s.clone() } else { keys::standard(name).unwrap_or_default() } }
+    pub fn bound(&self, name: &str) -> Value {
+        // What the complete app gave these before, and saved, is another action's now.
+        let old = |s: &Value| match name { "nextWorkspace" => s["key"] == "PageDown", "prevWorkspace" => s["key"] == "PageUp", _ => false } && s["ctrl"] == true && s["shift"] == true && s["alt"] != true && s["meta"] != true;
+        let s = &self.set["shortcuts"][name]; if s.is_object() && !old(s) { s.clone() } else { keys::standard(name).unwrap_or_default() } }
     pub fn is_key(&self, e: &KeyEvent, name: &str) -> bool {
         keys::is(e, self.mods, &self.bound(name))
     }
@@ -2061,7 +2064,7 @@ mod tests {
         for c in CATS { a.settings_page(Some(c.0)); sheet(&mut a, "ssh", json!([{ "name": "box", "hostName": "192.0.2.1", "user": "me", "port": "2222", "editable": true }])); sheet(&mut a, "ssh-test", json!(["box", { "ok": false, "message": "Permission denied" }])); sheet(&mut a, "skills", json!([{ "id": "x", "name": "one", "description": "What it does", "bundled": true, "conflict": true, "sources": ["Claude"], "skillFile": "/x" }])); sizes(&mut a); }
         a.settings_page(Some("terminal")); sizes(&mut a);
         // The sidebar over the window, and gone.
-        a.sheet = None; for m in ["hover", "hidden"] { crate::settings::put(&mut a, "sidebarMode", json!(m)); a.side = false; a.layout(); a.resized(PhysicalSize::new(1000, 600)); a.moved(PhysicalPosition::new(10.0, 300.0)); assert_eq!(a.peek, m == "hover"); assert_eq!(a.side_px() == 0, m == "hidden"); sizes(&mut a); a.moved(PhysicalPosition::new(900.0, 300.0)); assert!(!a.peek); } crate::settings::put(&mut a, "sidebarMode", json!("normal")); a.side = true;
+        a.sheet = None; for m in ["hover", "hidden"] { crate::settings::put(&mut a, "sidebarMode", json!(m)); a.side = false; a.layout(); a.resized(PhysicalSize::new(1000, 600)); a.moved(PhysicalPosition::new(10.0, 300.0)); assert_eq!(a.peek, m == "hover"); assert_eq!(a.motion.peep.take().is_some(), m == "hover"); assert_eq!(a.side_px() == 0, m == "hidden"); sizes(&mut a); a.moved(PhysicalPosition::new(900.0, 300.0)); assert!(!a.peek); a.motion.peep = None; } crate::settings::put(&mut a, "sidebarMode", json!("normal")); a.side = true;
         a.settings_page(None);
         // Two fingers: fifty small parts go as far as the notches they make up, at once; a real notch glides; and off, it rolls on.
         { let r = Rect::new(0, 0, a.size.0, a.size.1); a.hits.push((r, Hit::Pins)); a.mouse = (300, 300); (a.side_tall, a.side_top) = (90000, 40000); let far = (crate::motion::notch() * a.scale * 5.0).round() as i32;

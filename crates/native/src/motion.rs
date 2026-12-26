@@ -17,12 +17,13 @@ pub struct Fade { spots: Vec<Rect>, from: Vec<u32>, to: Vec<u32>, grow: Option<(
 pub struct Ghost { w: i32, h: i32, px: Vec<u32>, grab: (i32, i32), y: f32, to: f32, tab: bool }
 pub struct Glide { pub on: Hit, pub how: How, done: (i32, i32) }
 struct Half { now: [f32; 4], to: [f32; 4], a: f32, on: bool }
-struct Slide { from: f32, to: f32, at: Instant }
+pub struct Slide { from: f32, to: f32, at: Instant }
+impl Slide { fn now(&self) -> i32 { (self.from + (self.to - self.from) * swift(self.at.elapsed().as_secs_f32() / 0.2)).round() as i32 } }
 #[derive(Default)] pub struct Show { old: Vec<u32>, sig: Sig, pub fade: Option<Fade>, layers: Vec<(Rect, Vec<u32>)>, size: (i32, i32), panel: Option<Rect> }
 pub struct Motion { /** Where something is dragged about, over all the rest. */ pub laid: Vec<Rect>,
     /// Until when things move under the hand: they scroll, or a side is pulled.
     pub flow: Option<Instant>, pub on: bool, pub frame: Duration, /** When the last step was shown, on the screen's clock. The window may be on another screen now. */ beat: Option<Instant>, pub moved: bool, pub only: bool, pub moves: bool, /** Something was scrolled, and that is all. */ pub roll: bool, next: Instant, last: Instant,
-    pub show: Show, pub behind: Behind, pub glide: Option<Glide>, pub even: Option<(Hit, crate::scroll::Even)>, pub ghost: Option<Ghost>, half: Option<Half>, sides: [Option<Slide>; 2],
+    pub show: Show, pub behind: Behind, pub glide: Option<Glide>, pub even: Option<(Hit, crate::scroll::Even)>, pub ghost: Option<Ghost>, half: Option<Half>, sides: [Option<Slide>; 2], /** The sidebar that comes while the mouse is over it. */ pub peep: Option<Slide>,
     live: bool, tabs: HashMap<String, (f32, f32)>,
     /// Two fingers: when they last moved, what they move, how they did just now, and what is left over of a pixel, a page's pixel, a line.
     /// What is there was scrolled since it was painted: nothing of the old picture may shine through. Until when the row under the mouse stays the one it was.
@@ -32,7 +33,7 @@ pub struct Motion { /** Where something is dragged about, over all the rest. */ 
     pub bars: HashMap<String, Vec<(usize, i32)>>,
 }
 impl Motion {
-    pub fn halved(&self) -> bool { self.half.is_some() } /** Something is painted over the window, or fades. */ pub fn stirs(&self) -> bool { self.show.fade.is_some() || !self.show.layers.is_empty() || self.ghost.is_some() || self.half.is_some() || self.live || self.sides.iter().any(Option::is_some) } #[cfg(windows)] pub fn step(&mut self) { self.next = Instant::now(); } }
+    pub fn halved(&self) -> bool { self.half.is_some() } /** Something is painted over the window, or fades. */ pub fn stirs(&self) -> bool { self.show.fade.is_some() || !self.show.layers.is_empty() || self.ghost.is_some() || self.half.is_some() || self.live || self.peep.is_some() || self.sides.iter().any(Option::is_some) } #[cfg(windows)] pub fn step(&mut self) { self.next = Instant::now(); } }
 impl Motion {
     /// The time a step is for. Waking up is a little early or late each time, but the screen is not: steps that take the time as it is are uneven, and that is seen.
     /// So time goes in whole pictures of the screen, and follows the real one slowly.
@@ -40,7 +41,7 @@ impl Motion {
         let f = self.frame.as_secs_f64(); let t = match self.beat { Some(b) if now + self.frame / 2 > b && now.saturating_duration_since(b) < self.frame * 5 => { let late = now.saturating_duration_since(b).as_secs_f64() - b.saturating_duration_since(now).as_secs_f64(); let n = (late / f).round().max(0.0); let off = late - n * f; let go = n * f + off * 0.08; if go >= 0.0 { b + Duration::from_secs_f64(go) } else { b } } _ => now }; self.beat = Some(t); t
     }
 }
-impl Default for Motion { fn default() -> Motion { let n = Instant::now(); Motion { laid: vec![], flow: None, on: !still(), frame: Duration::from_millis(16), beat: None, moved: false, only: false, moves: false, roll: false, next: n, last: n, show: Show::default(), behind: Behind::default(), glide: None, even: None, ghost: None, half: None, sides: [None, None], live: false, tabs: HashMap::new(), bars: HashMap::new(), slid: false, quiet: None, fingers: Fingers::default(), on_it: None, rest: (0.0, 0.0), page: (0.0, 0.0), dots: 0.0 } } }
+impl Default for Motion { fn default() -> Motion { let n = Instant::now(); Motion { laid: vec![], flow: None, on: !still(), frame: Duration::from_millis(16), beat: None, moved: false, only: false, moves: false, roll: false, next: n, last: n, show: Show::default(), behind: Behind::default(), glide: None, even: None, ghost: None, half: None, sides: [None, None], peep: None, live: false, tabs: HashMap::new(), bars: HashMap::new(), slid: false, quiet: None, fingers: Fingers::default(), on_it: None, rest: (0.0, 0.0), page: (0.0, 0.0), dots: 0.0 } } }
 
 /// The system was told to keep still.
 fn still() -> bool {
@@ -212,8 +213,14 @@ impl App {
     // ── Sidebars that slide ──
     /// 0: the workspaces', 1: the threads'. Changes it, and lets its width follow.
     pub fn slides(&mut self, i: usize, f: impl FnOnce(&mut App)) { let w = |a: &App| if i == 0 { a.side_px() } else { a.shelf_px() } as f32; let from = w(self); self.motion.sides[i] = None; f(self); let to = w(self); if self.animates() && from != to { self.motion.sides[i] = Some(Slide { from, to, at: Instant::now() }); self.layout(); } }
+    /// The sidebar comes over the rest, or goes: it grows from its strip.
+    pub fn peeps(&mut self, on: bool) {
+        let (small, whole) = (self.z(crate::app::STRIP) as f32, self.z(self.side_w) as f32); let from = self.peep_px().map_or(if on { small } else { whole }, |n| n as f32); self.peek = on; self.all = true;
+        self.motion.peep = self.animates().then(|| Slide { from, to: if on { whole } else { small }, at: Instant::now() });
+    }
+    pub fn peep_px(&self) -> Option<i32> { self.motion.peep.as_ref().map(Slide::now) }
     pub fn sliding(&self) -> bool { self.motion.sides.iter().any(Option::is_some) }
-    pub fn slid_to(&self, i: usize) -> Option<i32> { self.motion.sides[i].as_ref().map(|s| (s.from + (s.to - s.from) * swift(s.at.elapsed().as_secs_f32() / 0.2)).round() as i32) }
+    pub fn slid_to(&self, i: usize) -> Option<i32> { self.motion.sides[i].as_ref().map(Slide::now) }
 
     /// One step of all that moves. When the next one is.
     pub fn motion_tick(&mut self, now: Instant) -> Option<Instant> {
@@ -230,6 +237,7 @@ impl App {
         if let Some(g) = &mut self.motion.ghost { g.y = if (g.to - g.y).abs() < 0.5 { g.to } else { g.y + (g.to - g.y) * near(32.0) }; }
         if let Some(h) = &mut self.motion.half { for i in 0..4 { h.now[i] = if (h.to[i] - h.now[i]).abs() < 0.5 { h.to[i] } else { h.now[i] + (h.to[i] - h.now[i]) * near(45.0) }; } h.a = if h.on { h.a + (1.0 - h.a) * near(45.0) } else { h.a * (1.0 - near(40.0)) }; if h.on && h.a > 0.99 { h.a = 1.0; } if !h.on && h.a < 0.02 { self.motion.half = None; } }
         if self.motion.live { let mut any = false; for t in self.motion.tabs.values_mut() { let d = t.1 - t.0; if d.abs() < 0.5 { t.0 = t.1; } else { t.0 += d * near(48.0); any = true; } } if any { self.all = true; } else if !matches!(self.drag, Some(Drag::Tab(..))) { self.motion.live = false; self.motion.tabs.clear(); } }
+        if let Some(p) = &self.motion.peep { if p.at.elapsed().as_millis() >= 200 { self.motion.peep = None; } self.all = true; }
         if self.sliding() { for s in &mut self.motion.sides { if s.as_ref().is_some_and(|s| s.at.elapsed().as_millis() >= 200) { *s = None; } } self.held(); self.layout(); }
         self.motion.busy(self.drag.is_some()).then_some(self.motion.next)
     }
@@ -268,7 +276,7 @@ pub fn notch() -> f32 {
     #[cfg(not(windows))] 120.0
 }
 impl Motion {
-    pub fn busy(&self, held: bool) -> bool { self.show.fade.is_some() || self.glide.is_some() || self.even.is_some() || self.half.as_ref().is_some_and(|h| !h.on || h.a < 1.0 || h.now != h.to) || self.live && (!held || self.tabs.values().any(|t| t.0 != t.1)) || self.ghost.as_ref().is_some_and(|g| held && g.y != g.to) || self.sides.iter().any(Option::is_some) }
+    pub fn busy(&self, held: bool) -> bool { self.show.fade.is_some() || self.glide.is_some() || self.even.is_some() || self.half.as_ref().is_some_and(|h| !h.on || h.a < 1.0 || h.now != h.to) || self.live && (!held || self.tabs.values().any(|t| t.0 != t.1)) || self.ghost.as_ref().is_some_and(|g| held && g.y != g.to) || self.peep.is_some() || self.sides.iter().any(Option::is_some) }
     /// Where a tab is, on its way to where it belongs.
     pub fn place(&mut self, id: &str, x: i32) -> i32 { if !self.live { return x; } let e = self.tabs.entry(id.to_owned()).or_insert((x as f32, x as f32)); e.1 = x as f32; e.0.round() as i32 }
 }

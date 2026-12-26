@@ -25,7 +25,7 @@ fn paint_(a: &mut App, px: &mut [u32], age: u8) -> (bool, Vec<Rect>) {
     let held = match (&a.drag, &a.hover) { (Some(crate::app::Drag::Rail(r, _)), _) => Some(*r), (None, Hit::Rail(x, y)) => Some((*x, *y)), _ => None }; let dark = !a.blink_on;
     let (w, h) = a.size;
     let whole = Rect::new(0, 0, w, h);
-    let over = a.menu.is_some() || a.dialog.is_some() || a.find.is_some() || a.past.is_some() || a.tip.is_some() || a.refer.is_some() || a.dropped_note.is_some() || a.attach_on.is_some() || a.lift.as_ref().is_some_and(|l| l.1) || a.toasts.any() || a.sheet.is_some() || a.turn_shown() || a.numbers.is_some() || a.peek;
+    let over = a.menu.is_some() || a.dialog.is_some() || a.find.is_some() || a.past.is_some() || a.tip.is_some() || a.refer.is_some() || a.dropped_note.is_some() || a.attach_on.is_some() || a.lift.as_ref().is_some_and(|l| l.1) || a.toasts.any() || a.sheet.is_some() || a.turn_shown() || a.numbers.is_some() || a.peek || a.motion.peep.is_some();
     let mut fonts = std::mem::replace(&mut a.fonts, crate::font::Fonts::none());
     // Only what is over the window changed: the window itself is as it was.
     let quick = a.motion.behind.on && !a.all && !a.near && age == 1 && !a.news() && a.motion.behind.px.len() == px.len(); let near = std::mem::take(&mut a.near); a.top = false;
@@ -540,9 +540,11 @@ fn overlay(a: &mut App, cv: &mut Canvas, frosted: bool) {
         cv.clip = was;
         a.hits.append(&mut hits); a.past.as_mut().unwrap().tall = tall;
     } }
-    if a.peek && !frosted {
-        let r = Rect::new(a.side_x(), z(TITLE), z(a.side_w), h - z(TITLE)); cv.shadow(r, 0.0, 24.0 * k, z(4.0), 0.45); let (mut hits, mut logos, mut pics) = (vec![(r, Hit::Inside)], std::mem::take(&mut a.logos), std::mem::take(&mut a.pics));
-        a.side_tall = crate::side::side(a, cv, &mut hits, &mut logos, &mut pics); if a.side_top > a.side_tall { a.side_top = a.side_tall; a.again = true; } (a.logos, a.pics) = (logos, pics); if a.shelf_left() { crate::shelf::paint(a, cv, &mut hits); } a.hits.append(&mut hits);
+    let px = a.peep_px(); if (a.peek || px.is_some()) && !frosted {
+        // On its way it is painted whole and seen in part. One that goes takes no clicks.
+        let gone = !std::mem::replace(&mut a.peek, true); let kept = (a.side_top, a.side_tall); let was = cv.clip;
+        let r = Rect::new(a.side_x(), z(TITLE), z(a.side_w), h - z(TITLE)); let seen = px.map_or(r, |n| Rect::new(if a.shelf_swap() { r.x + r.w - n } else { r.x }, r.y, n, r.h)); cv.shadow(seen, 0.0, 24.0 * k, z(4.0), 0.45); cv.clip = seen.cut(&was); let (mut hits, mut logos, mut pics) = (vec![(r, Hit::Inside)], std::mem::take(&mut a.logos), std::mem::take(&mut a.pics));
+        a.side_tall = crate::side::side(a, cv, &mut hits, &mut logos, &mut pics); if a.side_top > a.side_tall { a.side_top = a.side_tall; a.again = true; } (a.logos, a.pics) = (logos, pics); if a.shelf_left() { crate::shelf::paint(a, cv, &mut hits); } cv.clip = was; if gone { (a.peek, a.side_top, a.side_tall) = (false, kept.0, kept.1); } else { a.hits.append(&mut hits); }
     }
     let n = a.hits.len(); if let Some(mut s) = a.sheet.take() { s.paint(a, cv); a.sheet = Some(s); } if cv.frosted && !frosted { (a.motion.behind.frost, a.motion.behind.hits) = (true, n); cv.frosted = false; }
     crate::ask::paint(a, cv);

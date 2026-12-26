@@ -268,7 +268,7 @@ mod tests {
         let mut c = std::process::Command::new("sh").args(["-c", "python3 -I -m http.server 0 --bind 127.0.0.1 >/dev/null 2>&1; true"]).env("TERMINALVIBE_PANE_ID", &pane).spawn().unwrap();
         let end = Instant::now() + Duration::from_secs(90); // Python asks for its host's name before it listens, which can take long on a Mac
         // Up to 3 s old is not "left running" yet.
-        let rows = loop { let r = left(&pane, true, true); if !r.is_empty() || Instant::now() > end { break r; } std::thread::sleep(Duration::from_millis(200)); };
+        let rows = loop { let r = left(&pane, true, true); /* Both: the shell and what it runs grow old one after the other. */ if r.first().is_some_and(|r| r.pids.len() > 1) || Instant::now() > end { break r; } std::thread::sleep(Duration::from_millis(200)); };
         assert!(!rows.is_empty(), "not listed; seen: {:?}", scan(&pane).values().filter(|p| p.mine).map(|p| (p.pid, p.args.clone())).collect::<Vec<_>>());
         assert_eq!((rows.len(), rows[0].pid, rows[0].pids.len(), rows[0].urls.len()), (1, c.id() as i32, 2, 1));
         stop(&pane, &c.id().into()).unwrap();

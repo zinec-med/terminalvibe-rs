@@ -235,7 +235,7 @@ impl App {
     pub fn is_chat(&self, id: &str) -> bool { self.tab(id).is_some_and(|t| t.is("threadHistory") || t.is("chat")) }
     /// The chat that is typed in now.
     pub fn chat_active(&self) -> Option<String> { let a = self.active()?; (self.bar.is_none() && self.shelf.typing == 0 && self.past.is_none() && !self.finding() && self.dialog.is_none() && self.menu.is_none() && self.sheet.is_none() && self.chats.contains_key(&a) && self.talks(&a)).then_some(a) }
-    pub fn chat_of(&self, id: &str) -> Value { match self.tab(id) { Some(t) => t.raw.get("chat").cloned(), None => self.closed.iter().find(|t| t["id"] == id).map(|t| t["chat"].clone()) }.filter(Value::is_object).unwrap_or(json!({})) }
+    pub fn chat_of(&self, id: &str) -> Value { let mut c = match self.tab(id) { Some(t) => t.raw.get("chat").cloned(), None => self.closed.iter().find(|t| t["id"] == id).map(|t| t["chat"].clone()) }.filter(Value::is_object).unwrap_or(json!({})); /* A folder made for a chat in no project is no project. */ if !yes(&c["scratch"]) && c["cwd"].as_str().is_some_and(crate::shelf::scratch) { c["scratch"] = json!(true); } c }
     /// Change what is kept of a chat with its tab.
     pub fn chat_set<R>(&mut self, id: &str, f: impl FnOnce(&mut Value) -> R) -> Option<R> {
         let g = self.model.of_tab(id)?.holder(id)?; let t = g.tabs.iter_mut().find(|t| t.id == id)?; let c = t.raw.entry("chat").or_insert(json!({})); if !c.is_object() { *c = json!({}); } if c["createdAt"].is_null() { c["createdAt"] = json!(now()); }

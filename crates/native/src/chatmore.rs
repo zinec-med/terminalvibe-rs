@@ -33,7 +33,9 @@ impl App {
         self.chat_label(&id); self.changed(); id
     }
     pub fn new_chat(&mut self, group: Option<&str>) -> String {
-        let near = group.and_then(|g| self.model.now()?.groups().into_iter().find(|x| x.id == g).map(|g| g.active.clone())).filter(|n| !n.is_empty()); let cwd = self.model.now().and_then(|w| w.raw.get("cwd").and_then(Value::as_str).map(str::to_owned)).filter(|c| !c.is_empty()).or_else(|| { let t = near.as_deref().or(self.current().as_deref()).and_then(|n| self.tab(n))?.id.clone(); if self.is_chat(&t) { return Some(self.chat_cwd(&t)); } tv_core::terms::folder(&t).map(|p| tv_core::util::show(&p)).or(self.tab(&t)?.str("cwd").map(str::to_owned)) }).filter(|c| !c.is_empty());
+        let near = group.and_then(|g| self.model.now()?.groups().into_iter().find(|x| x.id == g).map(|g| g.active.clone())).filter(|n| !n.is_empty());
+        // In no project, unless the settings say the workspace's folder. The folder of a chat in none is its own.
+        let cwd = if crate::settings::value(self, "thread.folder") != "workspace" { None } else { self.model.now().and_then(|w| w.raw.get("cwd").and_then(Value::as_str).map(str::to_owned)).filter(|c| !c.is_empty()).or_else(|| { let t = near.as_deref().or(self.current().as_deref()).and_then(|n| self.tab(n))?.id.clone(); if self.is_chat(&t) { return Some(self.chat_cwd(&t)); } tv_core::terms::folder(&t).map(|p| tv_core::util::show(&p)).or(self.tab(&t)?.str("cwd").map(str::to_owned)) }).filter(|c| !c.is_empty() && !crate::shelf::scratch(c)) };
         let mut c = json!({ "createdAt": now(), "segments": [] }); match cwd { Some(d) => c["cwd"] = json!(d), None => c["scratch"] = json!(true) } self.add_chat(near.as_deref(), c, false)
     }
     /// A new chat in a project's folder, or in none.
