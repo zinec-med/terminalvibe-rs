@@ -33,7 +33,12 @@ fn dollars(n: f64) -> String {
     if n > 0.0 && n < 0.005 { return "<$0.01".into(); } let s = format!("{n:.2}"); let (a, b) = s.split_once('.').unwrap(); let mut o = String::new(); for (i, c) in a.chars().enumerate() { if i > 0 && (a.len() - i) % 3 == 0 { o.push(','); } o.push(c); } format!("${o}.{b}")
 }
 fn share(x: f64) -> String { if x.is_nan() || x <= 0.0 { "0%".into() } else if x < 0.005 { "<1%".into() } else { format!("{}%", (x * 100.0).round()) } }
-fn cells(p: f64, n: i32) -> i32 { if p > 0.0 { ((p / 100.0 * n as f64).round() as i32).clamp(1, n) } else { 0 } }
+/// A thin bar with round ends, with what fills it from its start: how much of it (0 to 1), and its colour.
+pub fn pill(cv: &mut Canvas, r: Rect, parts: &[(f64, Rgb)], empty: Rgb) {
+    let round = r.h as f32 / 2.0; cv.round(r, round, empty, 1.0, 2.0); let mut l = vec![]; let mut at = 0.0; for (n, c) in parts.iter().filter(|p| p.0 > 0.0) { at += n; l.push((at.min(1.0), *c)); }
+    // The furthest first: each has a round end, over the start of the next.
+    for (to, c) in l.into_iter().rev() { let w = ((r.w as f64 * to).round() as i32).clamp(r.h, r.w); cv.round(Rect { w, ..r }, round, c, 1.0, 2.0); }
+}
 fn cap(s: &str) -> String { let mut c = s.chars(); c.next().map_or(String::new(), |f| f.to_uppercase().collect::<String>() + c.as_str()) }
 pub fn heat(used: f64, warn: Rgb, bad: Rgb) -> Option<Rgb> { (used >= 70.0).then(|| mix(warn, bad, ((used - 70.0) / 20.0).clamp(0.0, 1.0) as f32)) }
 /// The steps of an axis: at most five, of 1, 2, 2.5 or 5 times a power of ten.
@@ -75,26 +80,26 @@ impl App {
 pub fn mark(a: &mut App, cv: &mut Canvas, h: &str, x: i32, y: i32, n: i32, c: Rgb) { let c = if a.agents.ink(h, 0) == 0 { a.theme.fg } else { c }; match a.logos.get(a.agents.bin(h), n) { Some(l) => cv.logo(x, y, n, l, c), None => cv.icon(x as f32 + n as f32 / 2.0, y as f32 + n as f32 / 2.0, icon("robot"), n as f32, c, false) } }
 
 // ── The card ──
-pub struct Card { chat: String }
-impl Card { pub fn new(a: &mut App, chat: &str) -> Card { a.ask_limits(false); Card { chat: chat.into() } } }
+pub struct Card { chat: String, /** The button it was opened from. */ from: &'static str }
+impl Card { pub fn new(a: &mut App, chat: &str, from: &'static str) -> Card { a.ask_limits(false); Card { chat: chat.into(), from } } }
 impl Sheet for Card {
-    fn weighs(&self, chat: &str) -> bool { self.chat == chat }
+    fn weighs(&self, chat: &str, from: &str) -> bool { self.chat == chat && self.from == from }
     fn tip(&self, _a: &App, part: u32) -> Option<String> { (part == 1).then(|| "Summarize the earlier messages to free up context".into()) }
     fn paint(&mut self, a: &mut App, cv: &mut Canvas) {
-        let p = Pen::of(a); let (t, k) = (p.t.clone(), p.k); let z = |v: f32| p.z(v); let one = p.one(); let pick = a.pick_of(&self.chat); let ctx = a.chats.get(&self.chat).and_then(|c| c.context()).cloned(); let wins = a.plan_of(&pick.harness, &pick.model); let plan = a.plan(&pick.harness).map_or(String::new(), |u| st(u, "plan").to_owned()); let (sw, sh) = a.size;
-        let chip = a.hits.iter().rev().find(|h| h.1 == Hit::Chat(self.chat.clone(), On::Btn("ring"))).map_or(Rect::new(sw / 2, sh - z(60.0), 0, 0), |h| h.0); a.hits.push((Rect::new(0, 0, sw, sh), Hit::Outside));
+        let p = Pen::of(a); let (t, k) = (p.t.clone(), p.k); let z = |v: f32| p.z(v); let one = p.one(); let pick = a.pick_of(&self.chat); let ctx = a.chats.get(&self.chat).and_then(|c| c.context()).cloned(); let wins = if self.from == "ctx" { vec![] } else { a.plan_of(&pick.harness, &pick.model) }; let plan = a.plan(&pick.harness).map_or(String::new(), |u| st(u, "plan").to_owned()); let (sw, sh) = a.size;
+        let chip = a.hits.iter().rev().find(|h| h.1 == Hit::Chat(self.chat.clone(), On::Btn(self.from))).map_or(Rect::new(sw / 2, sh - z(60.0), 0, 0), |h| h.0); a.hits.push((Rect::new(0, 0, sw, sh), Hit::Outside));
         let compact = ctx.is_some() && ["claude", "codex", "opencode", "antigravity"].contains(&&*pick.harness); let last = ctx.as_ref().map(|c| c["last"].clone()).filter(Value::is_object); let ses = ctx.as_ref().map(|c| c["session"].clone()).filter(Value::is_object); let model = ctx.as_ref().map_or(String::new(), |c| crate::models::clean(st(c, "model"), true));
         let meta = ses.is_some() as i32 + !model.is_empty() as i32; let lh = if let Some(_) = ctx { 14 + 30 + 8 + 10 + (if last.is_some() { 4 } else { 2 }) * 20 + if meta > 0 { 19 + meta * 20 } else { 0 } + if compact { 36 } else { 0 } + 16 } else { 14 + 30 + 8 + 10 + 20 + 16 };
         let tall = |w: &Value| 32 + if w["resetsAt"].is_number() { 24 } else { 0 }; let rh = if wins.is_empty() { 0 } else { 14 + 30 + wins.iter().map(tall).sum::<i32>() + (wins.len() as i32 - 1) * 12 + 16 }; let foot = if wins.is_empty() { 0 } else { 37 }; let cols = if wins.is_empty() { 1 } else { 2 };
         let (w, h) = (z(264.0 * cols as f32) + 2 * one, z((lh.max(rh) + foot) as f32) + 2 * one); let y = chip.y - z(8.0) - h; let r = Rect::new((chip.x + chip.w / 2 - w / 2).min(sw - w - z(8.0)).max(z(8.0)), if y < z(8.0) { chip.y + chip.h + z(8.0) } else { y }, w, h);
         let g = t.surface; let line = mix(g, t.fg, 0.09); cv.shadow(r, 16.0 * k, 32.0 * k, z(12.0), 0.4); cv.round(r, 16.0 * k, g, 1.0, 4.0); a.hits.push((r, Hit::Sheet(0)));
-        let bar = |cv: &mut Canvas, x: i32, y: i32, kinds: &[Rgb]| for i in 0..24 { let c = kinds.get(i).copied().unwrap_or(mix(g, t.fg, 0.12)); let (x0, x1) = (i as f32 * 232.0 / 24.0, (i + 1) as f32 * 232.0 / 24.0 - 2.0); cv.round(Rect::new(x + z(x0), y, z(x1) - z(x0), z(8.0)), k, c, 1.0, 2.0); };
+        let bar = |cv: &mut Canvas, x: i32, y: i32, parts: &[(f64, Rgb)]| pill(cv, Rect::new(x, y + z(1.0), z(232.0), z(5.0)), parts, mix(g, t.fg, 0.12));
         let row = |cv: &mut Canvas, x: i32, y: i32, key: Option<Rgb>, l: &str, v: &str, c: Rgb| { let mut tx = x; if let Some(c) = key { cv.round(Rect::new(x, y + z(6.0), z(8.0), z(8.0)), 2.0 * k, c, 1.0, 2.0); tx += z(16.0); } cv.text(tx, y + z(14.2), l, REGULAR, 12.0 * k, t.muted); p.end(cv, x + z(232.0), y + z(14.2), v, REGULAR, 12.0, c); };
         let x = r.x + one + z(16.0); let mut y = r.y + one + z(14.0); cv.text(x, y + z(14.6), "Context window", SEMIBOLD, 13.0 * k, t.fg);
         if let Some(c) = &ctx {
             let (used, max) = (f(c, "used"), f(c, "max")); p.end(cv, x + z(232.0), y + z(14.4), &format!("{} / {}", short(used), short(max)), REGULAR, 12.0, t.muted); y += z(30.0);
-            let total = cells((used / max * 100.0).min(100.0), 24); let (cc, nc, oc) = (mix(g, t.fg, 0.7), t.accent, t.palette[5]); let mut rest = total; let (mut new, mut out) = (0, 0); if let Some(l) = &last { new = rest.min(cells((f(l, "input") + f(l, "cacheWrite")) / max * 100.0, 24)); rest -= new; out = rest.min(cells(f(l, "output") / max * 100.0, 24)); rest -= out; }
-            let kinds: Vec<Rgb> = std::iter::repeat_n(cc, rest as usize).chain(std::iter::repeat_n(nc, new as usize)).chain(std::iter::repeat_n(oc, out as usize)).collect(); bar(cv, x, y, &kinds); y += z(18.0);
+            let (cc, nc, oc) = (mix(g, t.fg, 0.9), t.accent, t.palette[5]); let all = (used / max).clamp(0.0, 1.0); let mut parts = vec![(all, cc)]; if let Some(l) = &last { let new = ((f(l, "input") + f(l, "cacheWrite")) / max).min(all); let out = (f(l, "output") / max).min(all - new); parts = vec![(all - new - out, cc), (new, nc), (out, oc)]; }
+            bar(cv, x, y, &parts); y += z(18.0);
             let mut l: Vec<(Rgb, &str, f64)> = match &last { Some(l) => vec![(cc, "Cached", f(l, "cacheRead")), (nc, "New", f(l, "input") + f(l, "cacheWrite")), (oc, "Output", f(l, "output"))], None => vec![(cc, "Used", used)] }; l.push((mix(g, t.fg, 0.12), "Free", (max - used).max(0.0)));
             for (c, n, v) in l { row(cv, x, y, Some(c), n, &short(v), t.fg); y += z(20.0); }
             if meta > 0 { y += z(10.0); cv.fill(Rect::new(x, y, z(232.0), one), line); y += z(9.0); if let Some(s) = &ses { let n = ["input", "cacheRead", "cacheWrite", "output"].iter().map(|k| f(s, k)).sum(); row(cv, x, y, None, "Session", &format!("{} tokens{}", short(n), s["cost"].as_f64().map_or(String::new(), |c| format!(" · ${c:.2}"))), t.fg); y += z(20.0); }
@@ -107,8 +112,8 @@ impl Sheet for Card {
             let rem = a.remaining(); let t0 = now();
             for w in &wins {
                 let used = f(w, "used").clamp(0.0, 100.0).round(); let shown = if rem { 100.0 - used } else { used }; let hot = heat(used, crate::flow::warning(&t), t.error); let at = w["resetsAt"].as_i64(); let even = at.filter(|_| f(w, "mins") > 0.0).map(|r| (100.0 - (r - t0) as f64 / (f(w, "mins") * 60000.0) * 100.0).clamp(0.0, 100.0));
-                cv.text(x, y + z(14.2), st(w, "label"), MEDIUM, 12.0 * k, t.fg); p.end(cv, x + z(232.0), y + z(14.2), &format!("{shown}%{}", if rem { " left" } else { "" }), REGULAR, 12.0, hot.unwrap_or(t.fg)); y += z(24.0); bar(cv, x, y, &vec![hot.unwrap_or(t.accent); cells(shown, 24) as usize]);
-                if let Some(e) = even { let e = if rem { 100.0 - e } else { e }; cv.fill(Rect::new(x + (z(232.0) as f64 * e / 100.0) as i32 - one, y - z(3.0), z(2.0), z(14.0)), t.fg); } y += z(8.0);
+                cv.text(x, y + z(14.2), st(w, "label"), MEDIUM, 12.0 * k, t.fg); p.end(cv, x + z(232.0), y + z(14.2), &format!("{shown}%{}", if rem { " left" } else { "" }), REGULAR, 12.0, hot.unwrap_or(t.fg)); y += z(24.0); bar(cv, x, y, &[(shown / 100.0, hot.unwrap_or(t.fg))]);
+                if let Some(e) = even { let e = if rem { 100.0 - e } else { e }; cv.round(Rect::new(x + (z(232.0) as f64 * e / 100.0) as i32 - one, y - z(2.0), z(2.0), z(11.0)), one as f32, mix(g, t.fg, 0.55), 1.0, 2.0); } y += z(8.0);
                 if let Some(at) = at { y += z(4.0); let d = crate::web::tm(at); let same = crate::web::day_start(at) == crate::web::day_start(t0); let l = format!("Resets {}{} · in {}", if same { String::new() } else { format!("{} ", &crate::web::DAYS[d.tm_wday as usize % 7][..3]) }, clock(at), left(at - t0)); cv.text(x, y + z(14.0), &l, REGULAR, 11.0 * k, t.dim); if let Some(e) = even { p.end(cv, x + z(232.0), y + z(14.0), if used > e + 5.0 { "Ahead of pace" } else if used < e - 5.0 { "Under pace" } else { "On pace" }, REGULAR, 11.0, t.muted); } y += z(20.0); } y += z(12.0);
             }
             cv.fill(Rect::new(r.x + one, bottom, r.w - 2 * one, one), line); let b = Rect::new(r.x + z(12.0), bottom + z(6.0), z(24.0), z(24.0)); p.button(a, cv, b, icon("arrows-clockwise"), 2, false); let m = (t0 - a.limits.at) / 60_000; let l = if a.limits.busy { "Updating…".into() } else if a.limits.at == 0 { String::new() } else if m < 1 { "Updated just now".into() } else { format!("Updated {m} min ago") }; cv.text(b.x + z(30.0), b.y + z(15.8), &l, REGULAR, 11.0 * k, t.dim);

@@ -29,7 +29,7 @@ pub trait Sheet {
     /// Its one field looks through the list: what is typed goes there, whatever was clicked in it.
     fn searching(&self) -> bool { false }
     /// Whether it shows how full this chat is.
-    fn weighs(&self, _: &str) -> bool { false }
+    fn weighs(&self, _: &str, _: &str) -> bool { false }
     fn hover(&mut self, _a: &mut App, _part: u32) {}
     /// The mouse went on over the same part. True: that is to be seen.
     fn roams(&mut self, _a: &mut App, _part: u32) -> bool { false }

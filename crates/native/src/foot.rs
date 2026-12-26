@@ -39,7 +39,7 @@ impl App {
             "cwd" => {
                 let cur = crate::shelf::trim(&cwd); let act = |s: String| Act::Chat(id.into(), s); let mut dirs = crate::shelf::projects(self); if !cur.is_empty() && self.chat_of(id)["scratch"] != true { dirs.retain(|d| *d != cur); dirs.insert(0, cur.clone()); } dirs.truncate(12);
                 let mut l = vec![Item::new(icon("selection"), "No project", act("cwd:".into()))]; let home = tv_core::util::home().to_string_lossy().into_owned(); for (i, d) in dirs.into_iter().enumerate() { self.project_icon(&d); let short = d.strip_prefix(&*home).filter(|r| r.is_empty() || r.starts_with(['/', '\\'])).map_or(d.clone(), |r| format!("~{r}")); l.push(Item { sep: i == 0, pic: self.shelf.icon(&d), ..Item::new(icon(if d == cur { "folder-open" } else { "folder" }), short, act(format!("cwd:{d}"))) }); }
-                l.push(Item { sep: true, ..Item::new(icon("folder-plus"), "Choose folder…", act("pickcwd".into())) }); let at = self.foot_at(id, b).map_or(self.pointer(), |r| (r.x, r.y - self.z(6.0))); self.open_items(Menu { up: true, chip: Some((id.into(), "cwd")), ..Menu::new(at, l) });
+                l.push(Item { sep: true, ..Item::new(icon("folder-plus"), "Choose folder…", act("pickcwd".into())) }); let at = self.foot_at(id, b).map_or(self.pointer(), |r| (r.x, r.y + r.h + self.z(4.0))); self.open_items(Menu { chip: Some((id.into(), "cwd")), ..Menu::new(at, l) });
             }
             "branch" => { let d = cwd; self.aloud(id, "branches", move || { let v = api("git:branches", &[json!(d)]).unwrap_or_default(); json!({ "cwd": d, "v": v }) }); }
             _ => if self.pulls.get(&cwd).is_some_and(|p| p.v["pulls"].is_array() && p.at.elapsed() < Duration::from_secs(120)) { self.pulls_menu(id); } else if self.pulls.get(&cwd).is_some_and(|p| p.v["auth"] == true) { let s = crate::pulls::SignIn::new(crate::pulls::Then::Chat(id.into())); self.open_sheet(Box::new(s)); } else { self.look_pulls(id); },
@@ -84,7 +84,7 @@ impl App {
     }
 }
 /// `r`: the row under the composer.
-pub fn paint(a: &mut App, cv: &mut Canvas, id: &str, r: Rect, fresh: bool, chat: &Value, hits: &mut Vec<(Rect, On)>) {
+pub fn paint(a: &mut App, cv: &mut Canvas, id: &str, r: Rect, full: Option<f64>, chat: &Value, hits: &mut Vec<(Rect, On)>) {
     let (t, k) = (a.theme.clone(), a.scale); let z = |v: f32| (v * k).round() as i32; let cwd = a.chat_cwd(id); let none = cwd.is_empty() || chat["scratch"] == true; let is = |b: &'static str| a.hover == Hit::Chat(id.into(), On::Btn(b)) || a.lit_chip(id, b);
     let chip = |cv: &mut Canvas, x: i32, w: i32, ic: &str, l: &str, code: bool, hot: bool, tint: Option<u32>| { let b = Rect::new(x, r.y, w, z(24.0)); if hot { cv.round(b, 10.0 * k, t.hover, 1.0, 4.0); } let c = if hot { t.fg } else { t.muted }; cv.icon(x as f32 + 12.5 * k, r.y as f32 + 12.0 * k, icon(ic), 13.0 * k, tint.unwrap_or(c), false); if code { mono(cv, x + z(25.0), r.y + z(16.0), w - z(28.0), l, 11.5 * k, c); } else { cv.fit(x + z(25.0), r.y + z(16.2), w - z(30.0), l, REGULAR, 12.0 * k, c); } b };
     let mut turns = None; let mut right = r.x + r.w; let cur = a.branch_known(&cwd); let saved = st(chat, "branch"); let shown = if saved.is_empty() { cur.clone().unwrap_or_default() } else { saved.into() };
@@ -94,16 +94,29 @@ pub fn paint(a: &mut App, cv: &mut Canvas, id: &str, r: Rect, fresh: bool, chat:
         let (own, spin) = crate::checks::chip(a, cv, id, &cwd, right, r.x + z(90.0), r.y, hits); turns = spin; if own > 0 { right -= own + z(4.0); } let mine = if own > 0 { a.pr_of(&cwd).map(|p| p.v["number"].clone()) } else { None };
         let p = a.pulls.get(&cwd).filter(|_| cur.is_some()); let n = p.and_then(|p| p.v["pulls"].as_array()).map_or(0, Vec::len); if n > 0 && !(n == 1 && mine.is_some_and(|m| m == p.unwrap().v["pulls"][0]["number"])) || p.is_some_and(|p| p.v["auth"] == true) { let l = match n { 0 => "Pull requests".into(), 1 => format!("PR #{}", p.unwrap().v["pulls"][0]["number"]), n => format!("{n} PRs") }; let w = z(31.0) + cv.width(&l, REGULAR, 12.0 * k); if right - w > r.x + z(90.0) { right -= w; hits.push((chip(cv, right, w, "git-pull-request", &l, false, is("pr"), None), On::Btn("pr"))); right -= z(4.0); } }
     }
-    let l = if none { "No project".into() } else { crate::model::short(&cwd) }; let w = (z(31.0) + cv.width(&l, REGULAR, 12.0 * k)).min(right - r.x - z(8.0)); if w > z(40.0) { let b = chip(cv, r.x, w, if none { "selection" } else { "folder" }, &l, false, fresh && is("cwd"), None); hits.push((b, if fresh { On::Btn("cwd") } else { On::Btn("where") })); }
+    // How full the context is.
+    if let Some(p) = full {
+        let l = format!("{}%", p.round()); let w = z(8.0 + 72.0 + 8.0 + 8.0) + cv.width(&l, REGULAR, 11.5 * k);
+        if r.x + w < right - z(8.0) { let hot = is("ctx") || a.sheet.as_ref().is_some_and(|s| s.weighs(id, "ctx")); let b = Rect::new(r.x, r.y, w, z(24.0)); if hot { cv.round(b, 10.0 * k, t.hover, 1.0, 4.0); } crate::usage::pill(cv, Rect::new(b.x + z(8.0), b.y + z(10.0), z(72.0), z(4.0)), &[(p / 100.0, t.fg)], mix(if hot { t.hover } else { t.bg }, t.fg, 0.16)); cv.text(b.x + z(88.0), b.y + z(16.0), &l, REGULAR, 11.5 * k, if hot { t.fg } else { t.muted }); hits.push((b, On::Btn("ctx"))); }
+    }
     if let Some(s) = turns { a.spins.push(s); }
 }
 /// The top of a chat: its project and name, how much isn't committed, and a menu about its folder.
-pub fn head(a: &mut App, cv: &mut Canvas, id: &str, r: Rect, chat: &Value, top: i32, hits: &mut Vec<(Rect, On)>) {
+pub fn head(a: &mut App, cv: &mut Canvas, id: &str, r: Rect, chat: &Value, top: i32, fresh: bool, hits: &mut Vec<(Rect, On)>) {
     let (t, k) = (a.theme.clone(), a.scale); let z = |v: f32| (v * k).round() as i32; let was = cv.clip; cv.clip = r; let cwd = a.chat_cwd(id); let none = cwd.is_empty() || chat["scratch"] == true; let is = |a: &App, b: &'static str| a.hover == Hit::Chat(id.into(), On::Btn(b)); let mut right = r.x + r.w - z(80.0);
     if !none { let b = Rect::new(right - z(28.0), r.y + z(6.0), z(28.0), z(28.0)); let hot = is(a, "about"); if hot { cv.round(b, 10.0 * k, t.hover, 1.0, 4.0); } cv.icon(b.x as f32 + 14.0 * k, b.y as f32 + 14.0 * k, icon("info"), 15.0 * k, if hot { t.fg } else { t.muted }, false); hits.push((b, On::Btn("about"))); right = b.x - z(2.0);
         if let Some((x, y)) = a.sum_known(&cwd).filter(|_| r.w > z(420.0)) { let (x, y) = (format!("+{x}"), format!("\u{2212}{y}")); let one = 0.6 * 11.5 * k; let (wx, wy) = ((x.len() as f32 * one).ceil() as i32, (y.chars().count() as f32 * one).ceil() as i32); let b = Rect::new(right - wx - wy - z(24.0), r.y + z(6.0), wx + wy + z(24.0), z(28.0)); let hot = is(a, "sum"); if hot { cv.round(b, 10.0 * k, t.hover, 1.0, 4.0); } let y0 = b.y + z(18.0); cv.mono(b.x + z(9.0), y0, wx + 2, &x, 11.5 * k, crate::flow::success(&t)); cv.mono(b.x + z(15.0) + wx, y0, wy + 2, &y, 11.5 * k, t.error); hits.push((b, On::Btn("sum"))); right = b.x - z(2.0); } }
     let mut x = r.x + z(14.0); let base = r.y + z(24.6); let cy = r.y as f32 + 20.0 * k; let title = chat["title"].as_str().filter(|s| !s.is_empty()).unwrap_or("New thread"); let room = right - z(10.0) - x;
-    if room > z(60.0) { if !none { let name = crate::panel::base(&crate::veil::work(&cwd)).to_owned(); let n = cv.width(&name, REGULAR, 13.0 * k).min(room / 2 - z(30.0)); if room > z(200.0) { crate::shelf::project_mark(a, cv, &cwd, false, x as f32 + 8.0 * k, cy, 14.0, 15.0, 1.0, t.bg); x += z(23.0); cv.fit(x, base, n + 1, &name, REGULAR, 13.0 * k, t.muted); x += n + z(8.0); x += cv.text(x, base, "/", REGULAR, 13.0 * k, t.dim) + z(8.0); } } cv.fit(x, base, right - z(10.0) - x, &crate::veil::work(title), MEDIUM, 13.0 * k, t.fg); }
+    // The project, which can be another one until the first message.
+    if room > z(60.0) {
+        if (!none || fresh) && room > z(200.0) {
+            let name = if none { "No project".to_owned() } else { crate::panel::base(&crate::veil::work(&cwd)).to_owned() }; let n = cv.width(&name, REGULAR, 13.0 * k).min(room / 2 - z(30.0)); let b = Rect::new(x - z(6.0), r.y + z(6.0), n + z(if fresh { 51.0 } else { 35.0 }), z(28.0)); let hot = fresh && (is(a, "cwd") || a.lit_chip(id, "cwd"));
+            if hot { cv.round(b, 10.0 * k, t.hover, 1.0, 4.0); } if none { cv.icon(x as f32 + 8.0 * k, cy, icon("selection"), 15.0 * k, t.muted, false); } else { crate::shelf::project_mark(a, cv, &cwd, false, x as f32 + 8.0 * k, cy, 14.0, 15.0, 1.0, if hot { t.hover } else { t.bg }); } x += z(23.0);
+            cv.fit(x, base, n + 1, &name, REGULAR, 13.0 * k, if hot { t.fg } else { t.muted }); x += n; if fresh { cv.icon(x as f32 + 11.0 * k, cy + 0.5 * k, icon("caret-down"), 11.0 * k, t.dim, false); x += z(16.0); }
+            hits.push((b, On::Btn(if fresh { "cwd" } else { "where" }))); x += z(8.0); x += cv.text(x, base, "/", REGULAR, 13.0 * k, t.dim) + z(8.0);
+        }
+        cv.fit(x, base, right - z(10.0) - x, &crate::veil::work(title), MEDIUM, 13.0 * k, t.fg);
+    }
     under(cv, r, top, &t, k);
     cv.clip = was;
 }

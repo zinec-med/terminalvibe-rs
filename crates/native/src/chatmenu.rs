@@ -129,7 +129,7 @@ impl App {
             On::Body => self.body_menu(id),
             On::Input if self.chip_under(id).is_some() => { let m = self.chip_under(id).unwrap(); let Some(f) = self.file_of(id, &m) else { return }; self.ref_menu(id, &f, Some(&m)) }
             On::Input if { let (x, y) = self.pointer(); self.chats.get(id).is_some_and(|c| c.input.has(x, y)) } => { let c = &self.chats[id]; let off = c.edit.sel().is_empty(); let none = c.edit.text.is_empty(); vec![Item { off, keys: "Ctrl+X".into(), ..Item::new(0xe14e, "Cut", act("cut".into())) }, Item { off, keys: "Ctrl+C".into(), ..i("copy", "Copy", "copyin".into()) }, Item { keys: "Ctrl+V".into(), ..i("clipboard-text", "Paste", "paste".into()) }, sep(Item { off: none, keys: "Ctrl+A".into(), ..i("selection-all", "Select all", "all".into()) })] }
-            On::Input | On::Btn("attach" | "genui" | "mode" | "ring" | "mic" | "send" | "model") => { let hid = self.composer_hidden(); PARTS.iter().map(|p| Item { check: Some(!hid.iter().any(|h| h == p.0)), ..i(p.2, p.1, format!("part:{}", p.0)) }).collect() }
+            On::Input | On::Btn("attach" | "genui" | "mode" | "ring" | "ctx" | "mic" | "send" | "model") => { let hid = self.composer_hidden(); PARTS.iter().map(|p| Item { check: Some(!hid.iter().any(|h| h == p.0)), ..i(p.2, p.1, format!("part:{}", p.0)) }).collect() }
             _ => return,
         };
         self.open_items(Menu::new(self.pointer(), l));
