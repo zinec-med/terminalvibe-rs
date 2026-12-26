@@ -306,18 +306,18 @@ impl App {
         if at > now { return Some(at); }
         self.tip_at = None;
         if self.menu.is_some() && !matches!(self.hover, Hit::Item(_)) || self.drag.is_some() || !self.focused { return None; }
-        let key = |t: &str, k: &str| { let l = self.key_label(k); if l.is_empty() { t.to_owned() } else { format!("{t} ({l})") } };
+        let key = |t: &str, k: &str| self.with_key(t, k);
         let (mut tip, mut beside) = (Tip::default(), false);
         if let Hit::Shelf(on) = self.hover.clone() { let t = self.shelf_tip(&on)?; beside = !t.rows.is_empty(); tip = t; }
         else { tip.head = match &self.hover {
-            Hit::Toggle => "Toggle sidebar".into(), Hit::Users => "Profiles".into(), Hit::Tasks => "Task manager".into(), Hit::Threads => "Threads".into(), Hit::Settings => "Settings (Ctrl+,)".into(),
+            Hit::Toggle => key("Toggle sidebar", "toggleSidebar"), Hit::Users => key("Profiles", "profiles"), Hit::Tasks => key("Task manager", "taskManager"), Hit::Threads => key("Threads", "threads"), Hit::Settings => "Settings (Ctrl+,)".into(),
             Hit::Min => "Minimize".into(), Hit::Max => if self.maximized { "Restore" } else { "Maximize" }.into(), Hit::Close => "Close".into(),
             Hit::AddWs => "New workspace".into(), Hit::AddFolder => "New folder".into(), Hit::FolderAdd(_) => "New workspace here".into(), Hit::FolderMore(_) => "Folder actions".into(), Hit::Pins => if self.set["pinnedCollapsed"] == true { "Expand pinned" } else { "Collapse pinned" }.into(), Hit::Ask(p) => self.ask_tip(*p)?,
             Hit::Plus(_) => key("New terminal in this group", "newTerminal"), Hit::Globe(_) => key("New browser tab", "browserTab"), Hit::Right(_) => key("Split horizontal", "splitH"), Hit::Down(_) => key("Split vertical", "splitV"),
             Hit::Full(_) => key(if self.model.now().is_some_and(|w| w.max.is_some()) { "Restore" } else { "Maximize" }, "maximizeTab"), Hit::More(_) => "More actions".into(), Hit::Flip(_) => "Switch between chat and terminal".into(),
             Hit::Tab(t) => crate::veil::tab(self.tab(t)?), Hit::Sound(t) => if self.sounds(t)? { "Unmute tab" } else { "Mute tab" }.into(), Hit::Term(_) if crate::veil::emails() && self.address().is_some() => if self.address()? { "Click to hide" } else { "Click to show" }.into(), Hit::LockShut(_) | Hit::Toast(_, 1) => "Dismiss".into(), Hit::Slide(_, d) => if *d < 0 { "Scroll tabs left" } else { "Scroll tabs right" }.into(), Hit::Dock(_) => "Dock".into(),
             Hit::Lane(b, l) => { let g = self.model.now()?.groups().into_iter().find(|g| g.id == *b)?; let (v, n) = (g.lane(l)?, g.tabs.iter().filter(|t| t.lane() == Some(l)).count()); format!("{} \u{b7} {n} tab{} \u{b7} click to {}", v["name"].as_str().filter(|n| !n.is_empty()).unwrap_or("Group"), if n == 1 { "" } else { "s" }, if v["collapsed"] == true { "expand" } else { "collapse" }) } Hit::TabClose(_) => key("Close", "closeTerminal"),
-            Hit::Web(t, on) => match on { On::Back => "Back".into(), On::Forward => "Forward".into(), On::Reload => if self.web.page(t)?.loading { "Stop" } else { "Reload" }.into(), On::Ask => key("Ask the browser", "askBrowser"), On::Pick => "Pick an element".into(), On::Out => if self.extras.contains_key(t) { "Open as tab" } else { "Open in new tab" }.into(), On::Float => "Float".into(), On::More => "More".into(), On::Zoom => "Reset zoom".into(), On::Url | On::Retry | On::Away | On::Swap | On::Get | On::Halt => return None },
+            Hit::Web(t, on) => match on { On::Back => "Back (Alt+Left)".into(), On::Forward => "Forward (Alt+Right)".into(), On::Reload => if self.web.page(t)?.loading { "Stop" } else { "Reload (Ctrl+R)" }.into(), On::Ask => key("Ask the browser", "askBrowser"), On::Pick => "Pick an element".into(), On::Out => if self.extras.contains_key(t) { "Open as tab" } else { "Open in new tab" }.into(), On::Float => "Float".into(), On::More => "More".into(), On::Zoom => "Reset zoom (Ctrl+0)".into(), On::Url | On::Retry | On::Away | On::Swap | On::Get | On::Halt => return None },
             Hit::Item(n) => { beside = true; self.menu.as_ref()?.item(*n).map(|i| i.tip.clone()).filter(|t| !t.is_empty())? }
             Hit::Past(Past::Close) => "Close".into(), Hit::Past(Past::Del(_)) => "Remove from history".into(),
             Hit::Past(Past::Row(i)) => self.past.as_ref()?.all.get(*i)?["url"].as_str()?.into(),
@@ -332,7 +332,7 @@ impl App {
                 for (n, icon, one, many) in [(terms, TERMINAL, "terminal tab", "terminal tabs"), (tabs.len() - pages - terms, CHAT, "chat tab", "chat tabs"), (pages, GLOBE, "browser tab", "browser tabs")] { if n > 0 { tip.rows.push((icon, format!("{n} {}", if n == 1 { one } else { many }))); } }
                 if tabs.is_empty() { tip.rows.push((0, "No tabs".into())); }
                 tip.programs = tabs.iter().filter_map(|t| self.running.get(&t.id).cloned()).collect();
-                w.label().into()
+                match self.model.shown().iter().position(|w| w.id == *id) { Some(i) if i < 9 => key(w.label(), &format!("switchWs{}", i + 1)), _ => w.label().into() }
             }
             _ => return None,
         }; }
@@ -1159,6 +1159,8 @@ impl App {
     }
     fn copy(&mut self, t: &str, primary: bool) { if let Some(s) = term::get(t).and_then(|v| v.screen.lock().copy_clean()) { set_clip(s, primary); } }
     pub fn key_label(&self, k: &str) -> String { keys::label(&self.bound(k)) }
+    /// What a tooltip says, with the shortcut that does the same, when there is one.
+    pub fn with_key(&self, t: &str, k: &str) -> String { let l = self.key_label(k); if l.is_empty() { t.to_owned() } else { format!("{t} ({l})") } }
     /// Which agents there are, once.
     pub fn know_agents(&mut self) { if !self.agents.asked { self.look_agents(); } }
     /// Looks for them again: one may have been installed or removed since.
