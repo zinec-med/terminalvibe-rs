@@ -32,6 +32,7 @@ pub mod secrets;
 pub mod shells;
 pub mod server;
 pub mod stt;
+pub mod tts;
 pub mod skills;
 pub mod sys;
 pub mod tasks;

@@ -35,6 +35,7 @@ Agents were tried with stand-ins that speak their protocols, not with real accou
 - `/fork` goes on in a copy of the thread: `/fork try it another way`
 - Edit from an earlier message, reply to an answer, suggested next prompt, read replies aloud
 - Threads: pin, unread, snooze (also until the limit resets), move to another project, drop files on them, drop a folder on a sidebar
+- Voices for reading answers aloud: get NeuTTS Mini 1, install eSpeak NG or Speech Dispatcher from the app, hear them, and choose the default one
 - Dictation with a speech model of your choice from Hugging Face (Whisper as ONNX, or Vosk): give its name or link, choose the size
 - Say in your own words how thread titles are written (Settings > Threads)
 - MCP servers in the settings; keys for model and effort; all shortcuts on one page (Ctrl+/)
@@ -66,6 +67,6 @@ None is known. The labels, tooltips and messages in the original's source were s
 
 Not tried yet:
 
-- Real agent accounts, and dictation with a real microphone
+- Real agent accounts, dictation with a real microphone, and NeuTTS with its real model (it is given only to accounts that accepted its licence)
 - Windows with a graphics card. The newest features (progress on tabs and the taskbar, Kitty pictures, Ctrl+Tab by last use, going between messages, changes side by side) ran only on Linux; for Windows and macOS they were only compiled
 - A real Mac: the app was only built and started on GitHub's machines

@@ -32,8 +32,10 @@ fn whole(p: &Path) -> bool {
     go().unwrap_or(false)
 }
 type Got = ureq::http::Response<ureq::Body>;
-fn get(url: &str, range: Option<(u64, u64)>) -> Res<Got> {
+fn get(url: &str, auth: Option<&str>, range: Option<(u64, u64)>) -> Res<Got> {
     let mut q = net::agent().get(url).config().timeout_global(None).timeout_connect(Some(Duration::from_secs(20))).timeout_recv_response(Some(Duration::from_secs(60))).http_status_as_error(false).build();
+    // (It isn't sent on to where the answer points.)
+    if let Some(a) = auth { q = q.header("Authorization", a); }
     if let Some((a, b)) = range { q = q.header("Range", format!("bytes={a}-{b}")); }
     q.call().map_err(|e| e.to_string())
 }
@@ -58,10 +60,12 @@ impl Kept {
 /// `keep`: what came of a big file stays when the rest doesn't, and the next try goes on from there.
 pub(crate) fn fetch(url: &str, part: &Path, keep: bool, right: &dyn Fn(&Path) -> bool, tell: &(dyn Fn(u64, u64) + Sync)) -> Res<()> { fetch_until(&STOP, url, part, keep, right, tell) }
 /// The same, for what isn't a speech model: `stop` ends it.
-pub(crate) fn fetch_until(stop: &AtomicBool, url: &str, part: &Path, keep: bool, right: &dyn Fn(&Path) -> bool, tell: &(dyn Fn(u64, u64) + Sync)) -> Res<()> {
+pub(crate) fn fetch_until(stop: &AtomicBool, url: &str, part: &Path, keep: bool, right: &dyn Fn(&Path) -> bool, tell: &(dyn Fn(u64, u64) + Sync)) -> Res<()> { fetch_as(stop, None, url, part, keep, right, tell) }
+/// The same, for what is given to some only: `auth` says who asks.
+pub(crate) fn fetch_as(stop: &AtomicBool, auth: Option<&str>, url: &str, part: &Path, keep: bool, right: &dyn Fn(&Path) -> bool, tell: &(dyn Fn(u64, u64) + Sync)) -> Res<()> {
     let bad = |r: &Got| format!("Download failed (HTTP {})", r.status().as_u16());
     let io = |e: std::io::Error| e.to_string();
-    let probe = get(url, Some((0, 0)))?;
+    let probe = get(url, auth, Some((0, 0)))?;
     if !probe.status().is_success() { return Err(bad(&probe)); }
     let total: u64 = header(&probe, "content-range").rsplit_once('/').and_then(|t| t.1.parse().ok()).unwrap_or(0);
     let parts = probe.status() == 206 && total > 2 * CHUNK;
@@ -92,7 +96,7 @@ pub(crate) fn fetch_until(stop: &AtomicBool, url: &str, part: &Path, keep: bool,
                 if a >= total || failed.lock().unwrap().is_some() { return; }
                 if have(i) { continue; }
                 let once = || -> Res<()> {
-                    let r = get(url, Some((a, a + size(i) - 1)))?;
+                    let r = get(url, auth, Some((a, a + size(i) - 1)))?;
                     if r.status() != 206 { return Err(bad(&r)); }
                     let (n, e) = copy(r, a, total);
                     if e.is_none() && n == size(i) { return Ok(()); }
@@ -107,7 +111,7 @@ pub(crate) fn fetch_until(stop: &AtomicBool, url: &str, part: &Path, keep: bool,
         if let Some(e) = failed.into_inner().unwrap() { return Err(if stop.load(SeqCst) { STOPPED.into() } else { e }); }
     } else {
         // Parts are refused, so this is all of it; or the file is small: all of it at once.
-        let r = if probe.status() == 206 { get(url, None)? } else { probe };
+        let r = if probe.status() == 206 { get(url, auth, None)? } else { probe };
         if !r.status().is_success() { return Err(bad(&r)); }
         let total = header(&r, "content-length").parse().unwrap_or(0);
         let (n, e) = copy(r, 0, total);

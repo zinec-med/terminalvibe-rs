@@ -4,7 +4,7 @@
 #[cfg(test)] mod speed;
 mod turn; mod keep; mod kitty; mod progress; mod sound; mod snapshot; mod panes; mod alerts; mod says; mod marks; mod review;
 mod app; mod field; mod ask; mod back; mod chat; mod chatmore; mod chatmenu; mod viewer; mod annotate; mod chatview; mod checks; mod schedule; mod snooze; mod speak; mod goals; mod held; mod room; mod skill; mod sources; mod login; mod cli; mod element; 
-mod dictate; mod addmodel; mod getweb; mod hear; mod whisper; mod blocks; mod code; mod driver; mod hands; mod hl; mod remote; mod pointer; mod ask_page; mod pagetalk; mod secret; mod graph; mod refs; mod phone; mod glass; mod reach; mod qr; #[cfg(windows)] mod caption; #[cfg(windows)] mod droptarget; #[cfg(target_os = "linux")] #[path = "dropx.rs"] mod droptarget; 
+mod dictate; mod addmodel; mod getweb; mod hear; mod aloud; mod voices; mod whisper; mod blocks; mod code; mod driver; mod hands; mod hl; mod remote; mod pointer; mod ask_page; mod pagetalk; mod secret; mod graph; mod refs; mod phone; mod glass; mod reach; mod qr; #[cfg(windows)] mod caption; #[cfg(windows)] mod droptarget; #[cfg(target_os = "linux")] #[path = "dropx.rs"] mod droptarget; 
 
 mod tty; mod veil; mod diffs; mod hunks; mod explorer; mod panel; mod edit; mod files; mod flow; mod groups; mod hints; mod keys; mod lay; mod logos; mod md; mod mdin; mod menu; mod model; mod models; mod motion; mod roll; mod palette; mod pics; mod picker; mod profiles; mod sheet;
 mod page; mod shelf; mod pulls; mod foot; mod updates; mod agents; mod notices; mod settings; mod side; mod toasts; mod usage; mod tasks; mod trays; mod term; mod theme; mod thread; mod view; mod web; mod slot; mod drawn; mod embed;
@@ -339,7 +339,7 @@ fn stop_when_told() {
 
 /// What needs no window: the tools a chat's agent starts this program for, and the commands that only print or save.
 fn helper() -> bool {
-    let args: Vec<String> = std::env::args().skip(1).collect(); if args.first().is_some_and(|a| a == tv_core::mcps::WORD) { std::process::exit(tv_core::mcps::run(args.get(1).map_or("", |s| s))); } if args.first().is_some_and(|a| a == tv_core::opens::WORD) { std::process::exit(tv_core::opens::run(&args[1..])); } if args.first().is_some_and(|a| a == tv_core::keeper::WORD) { tv_core::keeper::run(); return true; } if args.first().is_some_and(|a| a == "mcp-tools") { tv_core::mcp::serve(); return true; } if args.first().is_some_and(|a| a == hear::WORD) { hear::run(); return true; }
+    let args: Vec<String> = std::env::args().skip(1).collect(); if args.first().is_some_and(|a| a == tv_core::mcps::WORD) { std::process::exit(tv_core::mcps::run(args.get(1).map_or("", |s| s))); } if args.first().is_some_and(|a| a == tv_core::opens::WORD) { std::process::exit(tv_core::opens::run(&args[1..])); } if args.first().is_some_and(|a| a == tv_core::keeper::WORD) { tv_core::keeper::run(); return true; } if args.first().is_some_and(|a| a == "mcp-tools") { tv_core::mcp::serve(); return true; } if args.first().is_some_and(|a| a == hear::WORD) { hear::run(); return true; } if args.first().is_some_and(|a| a == aloud::WORD) { std::process::exit(aloud::run(args.get(1).map_or("en", |s| s))); }
     let o = tv_core::cli::parse(&args); let what = o.cmd.as_deref().unwrap_or(""); if !matches!(what, "help" | "list" | "close") { return false; }
     #[cfg(windows)] unsafe { windows_sys::Win32::System::Console::AttachConsole(u32::MAX); }
     config::ensure_dirs(); print!("{}", match what { "list" => tv_core::cli::list(&o), "close" => tv_core::cli::close(&o), _ => tv_core::cli::USAGE.to_owned() }); true

@@ -40,6 +40,7 @@ It keeps an agent's chat, a shell and the page you are building in one window, a
 - **Pick the agent for each turn**: Claude Code, Codex, Antigravity CLI, OpenCode, or another one from the ACP registry, with the login you already have. Choose model, effort and what it may do; change the agent in the middle of a thread and it is told what was said so far. Cursor, Copilot, Amp, Qwen and Aider run in a terminal.
 - **Follow the work**: tool calls and details open in place. Answer questions and permission requests in the chat, steer or stop a turn.
 - **Give it what it needs**: images, files, a quoted part of a reply, another thread, `@` for files, `$` for skills, `/` for commands. Dictate with a speech model that works offline.
+- **Have answers read aloud**, offline: with NeuTTS Mini 1 (downloaded from the app with your own Hugging Face account), eSpeak NG, Speech Dispatcher, or the voice of Windows or macOS. Choose, hear and delete voices in *Settings → Threads*.
 - **Replies you can use**: charts, forms, pickers, tables and buttons ([OpenUI](https://github.com/thesysdev/openui)), diagrams and formulas, right in the chat. A form's button sends your answers back.
 - **Subagents** have a row of their own that opens as a thread.
 
