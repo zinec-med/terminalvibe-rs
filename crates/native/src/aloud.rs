@@ -96,7 +96,8 @@ mod out {
         /// The piece at `i` is heard. (One that was never used is.)
         fn free(&mut self, i: usize) -> Result<(), String> { unsafe { let d: *mut WAVEHDR = &mut self.heads[i]; if (*d).lpData.is_null() { return Ok(()); } let mut n = 0; while std::ptr::read_volatile(std::ptr::addr_of!((*d).dwFlags)) & WHDR_DONE == 0 { WaitForSingleObject(self.bell, 100); n += 1; if n > 60 { return Err("The sound output went away.".into()); } } waveOutUnprepareHeader(self.h, d, SIZE); *d = std::mem::zeroed(); Ok(()) } }
         pub fn put(&mut self, b: &[i16]) -> Result<(), String> { let i = self.at; self.free(i)?; self.room[i] = b.to_vec(); let d = &mut self.heads[i]; d.lpData = self.room[i].as_mut_ptr().cast(); d.dwBufferLength = b.len() as u32 * 2; self.at = (i + 1) % N; if unsafe { waveOutPrepareHeader(self.h, d, SIZE) != 0 || waveOutWrite(self.h, d, SIZE) != 0 } { return Err("The sound output went away.".into()); } Ok(()) }
-        pub fn rest(&mut self) { for i in 0..N { let _ = self.free(i); } }
+        /// (What was read from the last piece is still on its way to the loudspeaker for a moment.)
+        pub fn rest(&mut self) { for i in 0..N { let _ = self.free(i); } std::thread::sleep(std::time::Duration::from_millis(200)); }
     }
 }
 /// macOS: an audio queue, which gives each piece back once it was heard.
