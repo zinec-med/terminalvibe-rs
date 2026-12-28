@@ -137,7 +137,7 @@ impl App {
         for (h, s) in l { self.sides(&h); let b = self.beside.entry(h.clone()).or_default(); b.away.remove(&s); let i = b.pages.iter().position(|p| matches!(&p.kind, Kind::Side(t) if *t == s)).unwrap_or_else(|| { b.pages.push(Page { key: format!("s:{s}"), kind: Kind::Side(s.clone()) }); b.pages.len() - 1 }); (b.at, b.open, b.see) = (i, true, true); if self.owner().as_deref() == Some(&h) { self.inner = Some((h, s)); } }
     }
     /// The side chats of a thread have a tab each in its panel.
-    fn sides(&mut self, h: &str) {
+    pub fn sides(&mut self, h: &str) {
         let Some(g) = self.model.ws.iter().flat_map(|w| w.groups()).find(|g| g.tabs.iter().any(|t| t.id == h)) else { return };
         let l: Vec<String> = g.tabs.iter().filter(|t| g.host(t) == Some(h)).map(|t| t.id.clone()).collect(); if l.is_empty() && !self.beside.contains_key(h) { return; }
         let b = self.beside.entry(h.into()).or_default(); let on = b.pages.get(b.at).map(|p| p.key.clone()); let n = b.pages.len(); b.pages.retain(|p| !matches!(&p.kind, Kind::Side(t) if !l.contains(t)));
@@ -146,7 +146,9 @@ impl App {
     }
     /// The panes of what is beside and under the chats that show, after those of the workspace.
     pub fn place_beside(&mut self) {
-        self.cuts.clear(); let l: Vec<(String, String, Rect)> = self.panes.iter().filter_map(|p| Some((p.group.clone(), p.tab.clone().filter(|t| self.talks(t))?, p.area))).collect();
+        self.cuts.clear(); let head = self.z(crate::app::HEAD);
+        // A chat turned to its terminal keeps its panel: the terminal has the chat's part, cut from the whole pane.
+        let l: Vec<(String, String, Rect)> = self.panes.iter().filter_map(|p| { let t = p.tab.clone().filter(|t| self.talks(t) || !p.float && self.cli.contains_key(t))?; let area = if self.cli.contains_key(&t) && !p.float { Rect { y: p.rect.y + head, h: (p.rect.h - head).max(0), ..p.rect } } else { p.area }; Some((p.group.clone(), t, area)) }).collect();
         for (group, h, area) in l {
             self.unpack(&h); self.sides(&h); let c = self.cut(&h, area); self.cuts.insert(h.clone(), c); let Some(b) = self.beside.get(&h) else { continue };
             let mut l = vec![]; let r = self.page_room(c.side, !b.pages.is_empty());
@@ -261,7 +263,7 @@ impl App {
     }
     pub fn panel_moved(&mut self, tab: &str) { if let Some(h) = self.host_of(tab) { self.keep_panel(&h); } }
     /// What stood beside a chat when the app was closed, when it is first shown.
-    fn unpack(&mut self, h: &str) {
+    pub fn unpack(&mut self, h: &str) {
         if !self.unpacked.insert(h.to_owned()) { return; } let v = self.chat_of(h)["panelTabs"].clone(); let Some(l) = v["tabs"].as_array().filter(|l| !l.is_empty()) else { return };
         let cwd = self.chat_cwd(h); let mut pages = vec![]; let mut at = 0; let mut last = None;
         for (i, x) in l.iter().enumerate().take(MOST) { if v["active"].as_u64() == Some(i as u64) { at = pages.len(); } match st(x, "kind") {

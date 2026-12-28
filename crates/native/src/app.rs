@@ -231,6 +231,7 @@ impl App {
         self.sashes = sashes;
         self.panes = spots.into_iter().map(|(group, tab, rect)| {
             let area = Rect { y: rect.y + head, h: (rect.h - head).max(0), ..rect };
+            let area = match tab.as_ref().filter(|t| self.cli.contains_key(&t.id)) { Some(t) => { self.unpack(&t.id); self.sides(&t.id); self.cut(&t.id, area).chat } None => area };
             let size = self.grid(area, tab.as_ref().map_or(self.ty, |t| self.ty_of(&t.id))); let size = tab.as_ref().filter(|_| self.sliding()).and_then(|t| term::get(&t.id)).map_or(size, |v| v.screen.lock().size);
             let tv = tab.as_ref().filter(|t| t.plain() || self.cli.contains_key(&t.id)).map(|t| self.show(t, size));
             Pane { sub: false, float: false, group, tab: tab.map(|t| t.id), rect, area, tv, rows: vec![], last: vec![] }

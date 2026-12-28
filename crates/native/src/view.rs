@@ -99,6 +99,7 @@ pub fn pane(a: &mut App, cv: &mut Canvas, i: usize, all: bool, age: u8, act: &Op
         let p = &a.panes[i];
         let (area, tab, tv) = (p.area, p.tab.clone(), p.tv.clone());
         let Some(tv) = tv else { if tab.as_ref().is_some_and(|t| a.is_chat(t)) { let id = tab.unwrap(); let n = done.len(); crate::chatview::paint(a, cv, a.cuts.get(&id).map_or(area, |c| c.chat), &id, all, age, done); let news = done.len() > n; crate::panel::paint(a, cv, &id, all, news, age, act, done); } else if tab.as_ref().is_some_and(|t| a.web.page(t).is_some()) { web(a, cv, area, &tab.unwrap(), all, age, done); } else if all { other(a, cv, area, tab); } return };
+        if let Some(id) = tab.as_ref().filter(|t| a.cli.contains_key(*t) && a.cuts.contains_key(*t)) { crate::panel::paint(a, cv, id, all, false, age, act, done); }
         let focused = act.is_some() && tab == *act;
         let (x, y) = a.grid_origin(area);
         if all { cv.fill(area, a.theme.bg); a.hits.insert(0, (area, Hit::Term(tab.clone().unwrap()))); }
