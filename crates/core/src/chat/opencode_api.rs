@@ -14,7 +14,8 @@ type Asks = Mutex<HashMap<String, (String, Vec<Value>)>>;
 pub struct Client { base: String, auth: String, pub v2: bool, cwd: String, http: ureq::Agent, asks: Asks, agents: Mutex<HashMap<String, String>> }
 impl Client {
     pub fn new(base: &str, password: &str, v2: bool, cwd: &str) -> Client {
-        let http = ureq::Agent::config_builder().proxy(None).http_status_as_error(false).build().new_agent();
+        // No connection is kept for the next request: one sent on a kept one was left unanswered for minutes by opencode.
+        let http = ureq::Agent::config_builder().proxy(None).http_status_as_error(false).max_idle_connections(0).max_idle_connections_per_host(0).build().new_agent();
         Client { base: base.into(), auth: format!("Basic {}", b64(format!("opencode:{password}").as_bytes())), v2, cwd: cwd.into(), http, asks: Default::default(), agents: Default::default() }
     }
     fn url(&self, route: &str, dir: bool) -> String { if dir { format!("{}{route}?{}={}", self.base, if self.v2 { "location%5Bdirectory%5D" } else { "directory" }, enc(&self.cwd)) } else { format!("{}{route}", self.base) } }
@@ -86,7 +87,8 @@ impl Client {
         self.api("POST", &self.at(id, "/summarize"), true, model.map(|(p, m)| json!({ "providerID": p, "modelID": m })), None)
     }
     pub fn context_limit(&self, id: &str, model: (&str, &str)) -> f64 {
-        if self.v2 { return self.api("GET", &format!("/api/experimental/session/{}/context/usage", enc(id)), false, None, Some(30)).map_or(0.0, |v| v["data"]["window"]["limit"].as_f64().unwrap_or(0.0)); }
+        // The newer server tells the session's own window; where it says none, the model list has the model's.
+        if self.v2 { if let Some(n) = self.api("GET", &format!("/api/experimental/session/{}/context/usage", enc(id)), false, None, Some(30)).ok().and_then(|v| v["data"]["window"]["limit"].as_f64()).filter(|n| *n > 0.0) { return n; } }
         self.providers(30).ok().and_then(|(all, _)| all.iter().find(|p| p["id"] == model.0)?["models"][model.1]["limit"]["context"].as_f64()).unwrap_or(0.0)
     }
     fn asked(&self, id: &str) -> (String, Vec<Value>) { self.asks.lock().unwrap().remove(id).unwrap_or_default() }

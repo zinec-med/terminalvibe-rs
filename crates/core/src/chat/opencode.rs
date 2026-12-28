@@ -288,7 +288,7 @@ fn usage(c: &mut Core, t: &Value, cost: Option<f64>, model: Option<String>) {
     match (known, me, cl) {
         (Some(max), ..) => put(c, max),
         // The model's context window, asked once.
-        (_, Some(s), Some(cl)) => { std::thread::spawn(move || { let max = cl.context_limit(&id, m.split_once('/').unwrap_or(("", &m))); let mut c = lock(&s); c.oc.limits.insert(m, max); put(&mut c, max); }); }
+        (_, Some(s), Some(cl)) => { std::thread::spawn(move || { let max = cl.context_limit(&id, m.split_once('/').unwrap_or(("", &m))); let mut c = lock(&s); if max > 0.0 { c.oc.limits.insert(m, max); } put(&mut c, max); }); }
         _ => put(c, 0.0),
     }
 }

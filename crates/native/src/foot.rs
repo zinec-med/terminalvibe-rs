@@ -84,7 +84,7 @@ impl App {
     }
 }
 /// `r`: the row under the composer.
-pub fn paint(a: &mut App, cv: &mut Canvas, id: &str, r: Rect, full: Option<f64>, chat: &Value, hits: &mut Vec<(Rect, On)>) {
+pub fn paint(a: &mut App, cv: &mut Canvas, id: &str, r: Rect, full: Option<f64>, loose: Option<f64>, chat: &Value, hits: &mut Vec<(Rect, On)>) {
     let (t, k) = (a.theme.clone(), a.scale); let z = |v: f32| (v * k).round() as i32; let cwd = a.chat_cwd(id); let none = cwd.is_empty() || chat["scratch"] == true; let is = |b: &'static str| a.hover == Hit::Chat(id.into(), On::Btn(b)) || a.lit_chip(id, b);
     let chip = |cv: &mut Canvas, x: i32, w: i32, ic: &str, l: &str, code: bool, hot: bool, tint: Option<u32>| { let b = Rect::new(x, r.y, w, z(24.0)); if hot { cv.round(b, 10.0 * k, t.hover, 1.0, 4.0); } let c = if hot { t.fg } else { t.muted }; cv.icon(x as f32 + 12.5 * k, r.y as f32 + 12.0 * k, icon(ic), 13.0 * k, tint.unwrap_or(c), false); if code { mono(cv, x + z(25.0), r.y + z(16.0), w - z(28.0), l, 11.5 * k, c); } else { cv.fit(x + z(25.0), r.y + z(16.2), w - z(30.0), l, REGULAR, 12.0 * k, c); } b };
     let mut turns = None; let mut right = r.x + r.w; let cur = a.branch_known(&cwd); let saved = st(chat, "branch"); let shown = if saved.is_empty() { cur.clone().unwrap_or_default() } else { saved.into() };
@@ -95,7 +95,10 @@ pub fn paint(a: &mut App, cv: &mut Canvas, id: &str, r: Rect, full: Option<f64>,
         let p = a.pulls.get(&cwd).filter(|_| cur.is_some()); let n = p.and_then(|p| p.v["pulls"].as_array()).map_or(0, Vec::len); if n > 0 && !(n == 1 && mine.is_some_and(|m| m == p.unwrap().v["pulls"][0]["number"])) || p.is_some_and(|p| p.v["auth"] == true) { let l = match n { 0 => "Pull requests".into(), 1 => format!("PR #{}", p.unwrap().v["pulls"][0]["number"]), n => format!("{n} PRs") }; let w = z(31.0) + cv.width(&l, REGULAR, 12.0 * k); if right - w > r.x + z(90.0) { right -= w; hits.push((chip(cv, right, w, "git-pull-request", &l, false, is("pr"), None), On::Btn("pr"))); right -= z(4.0); } }
     }
     // How full the context is.
-    if let Some(p) = full {
+    if let Some(n) = full.and(loose) {
+        let l = format!("{} tokens", crate::usage::short(n)); let w = z(16.0) + cv.width(&l, REGULAR, 11.5 * k);
+        if r.x + w < right - z(8.0) { let hot = is("ctx") || a.sheet.as_ref().is_some_and(|s| s.weighs(id, "ctx")); let b = Rect::new(r.x, r.y, w, z(24.0)); if hot { cv.round(b, 10.0 * k, t.hover, 1.0, 4.0); } cv.text(b.x + z(8.0), b.y + z(16.0), &l, REGULAR, 11.5 * k, if hot { t.fg } else { t.muted }); hits.push((b, On::Btn("ctx"))); }
+    } else if let Some(p) = full {
         let l = format!("{}%", p.round()); let w = z(8.0 + 72.0 + 8.0 + 8.0) + cv.width(&l, REGULAR, 11.5 * k);
         if r.x + w < right - z(8.0) { let hot = is("ctx") || a.sheet.as_ref().is_some_and(|s| s.weighs(id, "ctx")); let b = Rect::new(r.x, r.y, w, z(24.0)); if hot { cv.round(b, 10.0 * k, t.hover, 1.0, 4.0); } crate::usage::pill(cv, Rect::new(b.x + z(8.0), b.y + z(10.0), z(72.0), z(4.0)), &[(p / 100.0, t.fg)], mix(if hot { t.hover } else { t.bg }, t.fg, 0.16)); cv.text(b.x + z(88.0), b.y + z(16.0), &l, REGULAR, 11.5 * k, if hot { t.fg } else { t.muted }); hits.push((b, On::Btn("ctx"))); }
     }

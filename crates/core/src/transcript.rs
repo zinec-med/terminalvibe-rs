@@ -517,6 +517,8 @@ impl Parser for Acp {
     fn row(&mut self, r: Value) {
         match r["role"].as_str().unwrap_or("") {
             "usage" => {
+                // Another model has its own window: the last one's says nothing about it.
+                if r["model"].as_str().is_some_and(|m| !m.is_empty() && !self.model.is_empty() && m != self.model) { self.max = 0.0; }
                 if f(&r["max"]) > 0.0 { self.max = f(&r["max"]); }
                 if f(&r["used"]) > 0.0 { self.used = f(&r["used"]); self.last = None; }
                 if let Some(m) = r["model"].as_str().filter(|m| !m.is_empty()) { self.model = m.into(); }
@@ -543,8 +545,9 @@ impl Parser for Acp {
     }
     fn out(&self) -> Out {
         let items = self.items.iter().flatten().filter(|i| i["role"] == "tool" || i["role"] == "event" || i["text"] != "" || i.get("interrupted").is_some()).cloned().collect();
-        let ctx = (self.used > 0.0 && self.max > 0.0).then(|| {
-            let mut c = json!({ "used": num(self.used), "max": num(self.max) });
+        let ctx = (self.used > 0.0).then(|| {
+            let mut c = json!({ "used": num(self.used) });
+            if self.max > 0.0 { c["max"] = num(self.max); }
             if !self.model.is_empty() { c["model"] = json!(self.model); }
             if let Some(l) = &self.last { c["last"] = counts(l); }
             if let Some(s) = &self.session { let mut s = counts(s); s["cost"] = self.cost.map_or(Value::Null, num); c["session"] = s; }

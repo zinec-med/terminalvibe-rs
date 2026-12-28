@@ -147,6 +147,8 @@ impl Chat {
     }
     pub fn turns(&self) -> impl Iterator<Item = &(String, Rc<flow::Part>, i32)> { self.laid.chunks.iter().filter(|k| k.0.starts_with(|c: char| c.is_ascii_digit()) && !k.0.ends_with(":pre") && k.1.asks) }
     /// How full the agent's memory of the chat is: tokens, and how many fit.
+    /// Tokens in use where the model's window is not known: there is no percentage to tell, only the count.
+    pub fn unbounded(&self) -> Option<f64> { self.segs.iter().rev().find(|s| !s.items.is_empty()).map(|s| &s.meta["ctx"]).filter(|c| !c["max"].as_f64().is_some_and(|m| m > 0.0)).and_then(|c| c["used"].as_f64()).filter(|u| *u > 0.0) }
     pub fn context(&self) -> Option<&Value> { self.segs.iter().rev().find(|s| !s.items.is_empty()).map(|s| &s.meta["ctx"]).filter(|c| c["max"].as_f64().is_some_and(|m| m > 0.0)) }
     /// What to offer as the next message, while nothing else is going on in the composer.
     pub fn idea(&self) -> Option<&str> { self.idea.as_deref().filter(|_| self.edit.text.is_empty() && self.files.is_empty() && self.editing.is_none() && self.turn.is_none() && !self.live.as_ref().is_some_and(|l| l.busy || l.ask.is_some())) }

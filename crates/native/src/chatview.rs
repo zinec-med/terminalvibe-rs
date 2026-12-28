@@ -198,7 +198,7 @@ pub fn paint(a: &mut App, cv: &mut Canvas, area: Rect, id: &str, all: bool, age:
     if tops { crate::foot::head(a, cv, id, Rect { h: area.y - whole.y, ..whole }.cut(&was), &chat, c.top, fresh, &mut hits); }
     // Where it works.
     let ring = c.context().and_then(|x| Some((x["used"].as_f64()? / x["max"].as_f64()? * 100.0).clamp(0.0, 100.0))).or((!c.segs.last().is_some_and(|s| s.meta["unsupported"] == true)).then_some(0.0));
-    crate::foot::paint(a, cv, id, Rect::new(bx.x + z(6.0), bx.y + ch + z(4.0), w - z(12.0), z(24.0)), if hid("ctx") { None } else { ring }, &chat, &mut hits);
+    crate::foot::paint(a, cv, id, Rect::new(bx.x + z(6.0), bx.y + ch + z(4.0), w - z(12.0), z(24.0)), if hid("ctx") { None } else { ring }, c.unbounded(), &chat, &mut hits);
     if let Some((i, y)) = card { prompt_card(cv, &c, i, y, area, &t, k, &mut hits); }
     crate::chatmenu::cite_button(a, cv, &c, id, area, top, &t, &mut hits);
     if let Some(b) = head { cv.clip = whole.cut(&was); crate::trays::bar(a, cv, &mut c, id, b, Rect { h: area.y - whole.y, ..whole }, &t, &mut hits); }
