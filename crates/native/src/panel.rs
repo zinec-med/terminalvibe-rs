@@ -456,7 +456,9 @@ pub fn paint(a: &mut App, cv: &mut Canvas, h: &str, all: bool, news: bool, age: 
     }
     if all || news {
         // Two buttons over the chat's corner, and a third one for a side chat that has a tab.
-        let back = a.side_home(h).is_some(); if a.host_of(h).is_some() { return; } let n = 2 + back as i32; let w = z(28.0) * n + z(2.0) * (n - 1) + z(4.0); let r = Rect::new(c.chat.x + c.chat.w - z(12.0) - w, c.chat.y + z(if a.parent_bar(h).is_some() { 2.0 } else { 4.0 }), w, z(32.0)); cv.clip = c.chat.cut(&was); cv.round(r, 13.0 * k, t.bg, 1.0, 4.0); let mut x = r.x + z(2.0); let kept = a.hits.len();
+        let back = a.side_home(h).is_some(); if a.host_of(h).is_some() { return; }
+        // Open, the panel holds them: in its strip, or in its corner while it has no page. Closed, they are the chat's; a terminal has none to lie on.
+        if open && a.beside.get(h).is_some_and(|b| !b.pages.is_empty()) || !open && a.cli.contains_key(h) { return; } let at = if open { c.side } else { c.chat }; let n = 2 + back as i32; let w = z(28.0) * n + z(2.0) * (n - 1) + z(4.0); let r = Rect::new(at.x + at.w - z(12.0) - w, at.y + z(if !open && a.parent_bar(h).is_some() { 2.0 } else { 4.0 }), w, z(32.0)); cv.clip = at.cut(&was); cv.round(r, 13.0 * k, t.bg, 1.0, 4.0); let mut x = r.x + z(2.0); let kept = a.hits.len();
         for (ic, p, on) in [("arrow-square-in", Part::Back, false), ("panel-bottom", Part::Low, low), (if open { "panel-right-close" } else { "panel-right-open" }, Part::Open, false)].into_iter().skip(!back as usize) { let b = Rect::new(x, r.y + z(2.0), z(28.0), z(28.0)); u.button(a, cv, b, ic, p, on); x += z(30.0); } if !all { a.hits.truncate(kept); done.push(r); } cv.clip = was;
     }
 }
@@ -472,7 +474,9 @@ fn tab(a: &mut App, cv: &mut Canvas, u: &Ui, r: Rect, on: bool, ic: (u32, Rgb), 
 }
 fn strip(a: &mut App, cv: &mut Canvas, u: &Ui, r: Rect) {
     let (t, k) = (u.t.clone(), u.k); let was = cv.clip; cv.clip = r.cut(&was); cv.fill(r, t.bg); cv.fill(Rect { y: r.y + r.h - u.one(), h: u.one(), ..r }, t.line); u.hit(a, cv, r, Part::Strip);
-    let wide_on = a.beside[&u.host].wide; let mut end = r.x + r.w - u.z(6.0); for (ic, p) in [(if wide_on { "corners-in" } else { "corners-out" }, Part::Wide), ("panel-right-close", Part::Open)].into_iter().take(1 + wide_on as usize) { end -= u.z(28.0); u.button(a, cv, Rect::new(end, r.y + u.z(4.0) - u.one() / 2, u.z(28.0), u.z(28.0)), ic, p, false); } let whole = r; let r = Rect { w: end - u.z(30.0) - r.x, ..r };
+    let wide_on = a.beside[&u.host].wide; let low_on = { let b = &a.beside[&u.host]; b.low && !b.terms.is_empty() }; let back = a.side_home(&u.host).is_some(); let mut end = r.x + r.w - u.z(6.0);
+    // From the right: the whole place, then what the chat's corner holds while the panel is closed.
+    for (ic, p, on) in [(if wide_on { "corners-in" } else { "corners-out" }, Part::Wide, false), ("panel-right-close", Part::Open, false), ("panel-bottom", Part::Low, low_on), ("arrow-square-in", Part::Back, false)].into_iter().take(3 + back as usize) { end -= u.z(28.0); u.button(a, cv, Rect::new(end, r.y + u.z(4.0) - u.one() / 2, u.z(28.0), u.z(28.0)), ic, p, on); end -= u.z(2.0); } let whole = r; let r = Rect { w: end - u.z(30.0) - r.x, ..r };
     let b = &a.beside[&u.host]; let (n, at, see) = (b.pages.len(), b.at, b.see); let dark = crate::theme::dark(t.bg); let names: Vec<String> = (0..n).map(|i| a.page_name(&u.host, i).unwrap_or_default()).collect();
     let wide: Vec<i32> = names.iter().map(|l| (cv.width(l, REGULAR, 12.0 * k) + u.z(60.0)).clamp(u.z(72.0), u.z(180.0))).collect(); let gap = u.z(2.0);
     let kind: Vec<(u32, Rgb, bool)> = b.pages.iter().map(|p| match &p.kind { Kind::Files(f) => { let (i, c) = flow::file_icon(f.file.as_deref().unwrap_or("/"), dark); (icon(i), c, false) } Kind::Diff(_) => (icon("file-diff"), 0, false), Kind::Web(_) => (icon("globe"), 0, false), Kind::Side(_) => (icon("chat-circle-dots"), 0, true) }).collect();
