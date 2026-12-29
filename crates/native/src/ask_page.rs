@@ -51,11 +51,12 @@ impl App {
     fn ask_place(&self, key: &str, r: Rect, f: &mut Fonts) -> Option<Place> {
         let b = self.asks.get(key).filter(|b| b.open)?; let k = self.scale; let z = |v: f32| (v * k).round() as i32; let w = z(600.0).min(r.w - z(24.0)); if w < z(120.0) { return None; } let one = z(1.0).max(1);
         // As high as what is written, six lines at most.
-        let rows = rows(f, &b.field.text, SIZE * k, (w - z(26.0)) as f32); let most = 6.min(((r.h as f32 / k * 0.35) / LINE) as usize).max(1); let shown = rows.len().min(most); let first = (row_of(&rows, b.field.cur.min(b.field.text.len())) + 1).saturating_sub(shown).min(rows.len() - shown);
-        let high = z(shown as f32 * LINE).max(if self.mic_on(&format!("ask:{key}")) == 2 { z(34.0) } else { 0 });
+        let mic_id = format!("ask:{key}"); let mic = self.mic_on(&mic_id); let streaming = mic == 2 && self.mic_streams(&mic_id); let wave_w = if streaming && w - z(26.0) > z(160.0) { z(76.0) } else { 0 };
+        let rows = rows(f, &b.field.text, SIZE * k, (w - z(26.0) - wave_w) as f32); let most = 6.min(((r.h as f32 / k * 0.35) / LINE) as usize).max(1); let shown = rows.len().min(most); let first = (row_of(&rows, b.field.cur.min(b.field.text.len())) + 1).saturating_sub(shown).min(rows.len() - shown);
+        let high = z(shown as f32 * LINE).max(if mic == 2 { z(34.0) } else { 0 });
         // What goes along, in rows over the words.
         let mut chips = vec![]; let (mut cx, mut cy) = (0, 0); for t in self.ask_chips(b) { let n = (f.line(&t.0, REGULAR, 12.0 * k).1.ceil() as i32).min(z(150.0)) + z(54.0); let n = n.min(w - z(20.0)); if cx > 0 && cx + n > w - z(20.0) { cx = 0; cy += z(32.0); } chips.push((cx, cy, n)); cx += n + z(6.0); } let above = if chips.is_empty() { 0 } else { cy + z(36.0) };
-        let ch = 2 * one + z(10.0) + above + high + z(6.0) + z(28.0) + z(6.0); let all = Rect::new(r.x + (r.w - w) / 2, r.y + r.h - z(14.0) - ch, w, ch); let text = Rect::new(all.x + one + z(12.0), all.y + one + z(10.0) + above, w - z(26.0), high); let chips: Vec<(Rect, Rect)> = chips.into_iter().map(|(x, y, n)| { let r = Rect::new(all.x + z(10.0) + x, all.y + z(9.0) + y, n, z(28.0)); (r, Rect::new(r.x + r.w - z(23.0), r.y + z(4.0), z(20.0), z(20.0))) }).collect();
+        let ch = 2 * one + z(10.0) + above + high + z(6.0) + z(28.0) + z(6.0); let all = Rect::new(r.x + (r.w - w) / 2, r.y + r.h - z(14.0) - ch, w, ch); let text = Rect::new(all.x + one + z(12.0), all.y + one + z(10.0) + above, w - z(26.0) - wave_w, high); let chips: Vec<(Rect, Rect)> = chips.into_iter().map(|(x, y, n)| { let r = Rect::new(all.x + z(10.0) + x, all.y + z(9.0) + y, n, z(28.0)); (r, Rect::new(r.x + r.w - z(23.0), r.y + z(4.0), z(20.0), z(20.0))) }).collect();
         let y = all.y + ch - one - z(6.0) - z(28.0); let send = Rect::new(all.x + w - one - z(6.0) - z(28.0), y, z(28.0), z(28.0)); let attach = Rect::new(all.x + z(7.0), y, z(28.0), z(28.0)); let past = Rect { x: attach.x + z(30.0), ..attach }; let mic = if w < z(280.0) { Rect { x: send.x, w: 0, ..send } } else { Rect { x: send.x - z(32.0), ..send } }; let hide = if b.past || b.talk { Rect { x: past.x + z(30.0), ..past } } else { Rect::default() }; let left = past.x.max(hide.x) + past.w;
         let by = self.pick_of(crate::picker::PAGES); let mut name = self.agents.model_name(&by, true); let mut effort = self.agents.effort_of(&by.harness, &by.model, &by.effort); if w < z(300.0) { name.clear(); } if w < z(400.0) { effort.clear(); }
         let mut wide = |t: &str, w: usize| if t.is_empty() { 0 } else { z(7.0) + f.line(t, w, 13.0 * k).1.ceil() as i32 }; let n = (z(33.0) + wide(&name, MEDIUM) + wide(&effort, REGULAR)).min(mic.x - left - z(8.0)); let who = Rect::new(mic.x - z(4.0) - n, y, n, z(28.0)); let ring = if b.quota.is_some() && who.x - left > z(68.0) { Rect::new(who.x - z(60.0), y, z(56.0), z(28.0)) } else { Rect::default() };
@@ -311,9 +312,13 @@ impl App {
         } else if let Some(r) = p.tray { self.pilot_tray(cv, key, &p, r); }
         cv.round(p.all, rad, self.theme.surface, 1.0, 4.0); cv.frame(p.all, rad, k, self.theme.border); for (i, (r, x)) in p.chips.iter().enumerate() { self.ask_chip(cv, key, i, *r, *x); }
         let (t, b) = (&self.theme, &self.asks[key]); let hot = |n: u8| self.hover == Hit::Pilot(key.into(), n);
-         if self.mic_on(&format!("ask:{key}")) == 2 { self.mic_wave(cv, p.text); } else { self.pilot_words(cv, b, &p, on); }
+        let mic_id = format!("ask:{key}"); let mic = self.mic_on(&mic_id); let streaming = mic == 2 && self.mic_streams(&mic_id);
+        if mic == 2 && !streaming { self.mic_wave(cv, p.text); } else {
+            self.pilot_words(cv, b, &p, on, streaming);
+            if streaming && p.all.w - z(26.0) > z(160.0) { let ph = z(26.0).min(p.text.h); let pw = z(68.0); let py = p.text.y + ((p.text.h - ph) / 2).min(z(8.0)).max(0); self.mic_wave_compact(cv, Rect::new(p.text.x + p.text.w + z(8.0), py, pw, ph)); }
+        }
         if hot(ATTACH) { cv.round(p.attach, 13.0 * k, t.hover, 1.0, 4.0); } cv.icon(p.attach.x as f32 + 14.0 * k, p.attach.y as f32 + 14.0 * k, icon("paperclip"), 16.0 * k, if hot(ATTACH) { t.fg } else { t.muted }, false);
-        if p.mic.w > 0 { let live = self.mic_on(&format!("ask:{key}")) > 0; if hot(MIC) || live { cv.round(p.mic, 13.0 * k, t.hover, 1.0, 4.0); } cv.icon(p.mic.x as f32 + 14.0 * k, p.mic.y as f32 + 14.0 * k, icon("microphone"), 16.0 * k, if live { t.error } else if hot(MIC) { t.fg } else { t.muted }, false); }
+        if p.mic.w > 0 { let live = mic > 0; if hot(MIC) || live { cv.round(p.mic, 13.0 * k, t.hover, 1.0, 4.0); } cv.icon(p.mic.x as f32 + 14.0 * k, p.mic.y as f32 + 14.0 * k, icon("microphone"), 16.0 * k, if live { t.error } else if hot(MIC) { t.fg } else { t.muted }, false); }
         if let Some(q) = b.quota.filter(|_| p.ring.w > 0) { if hot(RING) { cv.round(p.ring, 13.0 * k, t.hover, 1.0, 4.0); } let c = crate::usage::heat(q, crate::flow::warning(t), t.error).unwrap_or(t.fg); crate::usage::pill(cv, Rect::new(p.ring.x + z(8.0), p.ring.y + z(12.0), p.ring.w - z(16.0), z(4.0)), &[(self.shown_use(q) / 100.0, c)], mix(t.surface, t.fg, 0.16)); }
         // The buttons, as a chat has them.
         let past = b.past && !b.hid; if hot(PAST) || past { cv.round(p.past, 13.0 * k, t.hover, 1.0, 4.0); } cv.icon(p.past.x as f32 + 14.0 * k, p.past.y as f32 + 14.0 * k, icon("clock-counter-clockwise"), 16.0 * k, if hot(PAST) || past { t.fg } else { t.muted }, false);
@@ -328,9 +333,9 @@ impl App {
         (cv.clip, cv.reach) = (was, None);
     }
     /// What is written, in lines, with what is marked and the caret.
-    fn pilot_words(&self, cv: &mut Canvas, b: &Bar, p: &Place, on: bool) {
+    fn pilot_words(&self, cv: &mut Canvas, b: &Bar, p: &Place, on: bool, streaming: bool) {
         let (t, k) = (&self.theme, self.scale); let z = |v: f32| (v * k).round() as i32; let (lh, size) = (LINE * k, SIZE * k); let clip = cv.clip; cv.clip = p.text.inset(-z(2.0)).cut(&clip); let up = |y: i32| y + ((lh - 1.14 * size) / 2.0).floor() as i32 + (0.92 * size).round() as i32; let (f, w) = (&b.field, &b.field.text);
-        if w.is_empty() { let say = if b.busy { "Say what it should do instead" } else if p.all.w < z(420.0) { "Ask the browser" } else { "Ask the browser. @ files, $ skills" }; cv.fit(p.text.x, up(p.text.y), p.text.w, say, REGULAR, size, t.dim); }
+        if w.is_empty() { let say = if streaming { "Listening…" } else if b.busy { "Say what it should do instead" } else if p.all.w < z(420.0) { "Ask the browser" } else { "Ask the browser. @ files, $ skills" }; cv.fit(p.text.x, up(p.text.y), p.text.w, say, REGULAR, size, t.dim); }
         let cur = f.cur.min(w.len()); let marked = f.span().filter(|_| on); let here = row_of(&p.rows, cur);
         for (n, &(from, to)) in p.rows.iter().enumerate().skip(p.first) {
             let y = p.text.y + ((n - p.first) as f32 * lh).round() as i32; if y >= p.text.y + p.text.h { break; } let line = &w[from..to];

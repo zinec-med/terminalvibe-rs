@@ -85,6 +85,8 @@ impl App {
     }
     /// Whether it is a Whisper: those write down what was said between two pauses.
     fn mic_writes(&self, n: &str) -> bool { n == WHISPER || self.dictate.one(n).is_some_and(|m| m.kind == Sort::Whisper) }
+    /// Whether the active dictation in `id` streams live text as you speak (TinyASR, Vosk).
+    pub fn mic_streams(&self, id: &str) -> bool { self.dictate.run.as_ref().is_some_and(|r| r.chat == id && r.at == At::Live && streams_kind(&r.name, self.mic_writes(&r.name))) }
     /// Tell the listener, started with the first word to it.
     fn mic_do(&mut self, v: Value) -> Result<(), String> {
         use std::io::Write; if self.dictate.ear.is_none() { self.dictate.ear = Some(Ear::open()?); } let e = self.dictate.ear.as_mut().unwrap(); writeln!(e.to, "{v}").and_then(|_| e.to.flush()).map_err(|e| { self.dictate.ear = None; e.to_string() })
@@ -160,6 +162,24 @@ impl App {
     pub fn mic_wave(&self, cv: &mut Canvas, r: Rect) {
         let Some(run) = &self.dictate.run else { return }; let k = self.scale; let z = |v: f32| (v * k).round() as i32; let n = (((r.w - z(12.0)) as f32 / (5.0 * k)) as usize).max(8); let c = mix(self.theme.surface, self.theme.fg, 0.58); let skip = run.past.len().saturating_sub(n);
         for i in 0..n { let v = if run.past.is_empty() { run.shown * (0.7 + 0.3 * (i as f32 / 2.3).sin()) } else { run.past.get(skip + i).copied().unwrap_or(0.0) }; let h = z((3.0 + v * 29.0).clamp(3.0, 32.0)); cv.round(Rect::new(r.x + z(6.0) + (i as f32 * 5.0 * k).round() as i32, r.y + (r.h - h) / 2, z(3.0).max(1), h), 1.5 * k, c, 1.0, 2.0); }
+    }
+    /// Compact Codex/Claude Code-style voice wave pill rendered beside live streaming dictation text.
+    pub fn mic_wave_compact(&self, cv: &mut Canvas, r: Rect) {
+        let Some(run) = &self.dictate.run else { return }; let t = &self.theme; let k = self.scale; let z = |v: f32| (v * k).round() as i32;
+        let rad = r.h as f32 / 2.0; cv.round(r, rad, mix(t.surface, t.fg, 0.06), 1.0, 4.0); cv.frame(r, rad, k, mix(t.surface, t.border, 0.75));
+        let dot = z(6.0).max(4); let pulse = 0.65 + 0.35 * run.shown.clamp(0.0, 1.0);
+        cv.round(Rect::new(r.x + z(8.0), r.y + (r.h - dot) / 2, dot, dot), dot as f32 / 2.0, t.error, pulse, 2.0);
+        let x0 = r.x + z(8.0) + dot + z(6.0); let avail = (r.x + r.w - z(8.0) - x0).max(0); let pitch = 4.0 * k; let bw = z(2.0).max(1);
+        let n = ((avail as f32 + 2.0 * k) / pitch).floor().max(0.0) as usize; if n == 0 { return; }
+        let step = 2usize; let max_h = (r.h - z(8.0)).max(z(6.0)) as f32 / k;
+        for i in 0..n {
+            let v = if run.past.is_empty() { run.shown * (0.55 + 0.45 * (i as f32 * 0.9).sin().abs()) } else {
+                let back = (n - 1 - i) * step; run.past.len().checked_sub(1 + back).and_then(|idx| run.past.get(idx).copied()).unwrap_or(0.0)
+            };
+            let h = z((3.0 + v * (max_h - 3.0).max(0.0)).clamp(3.0, max_h));
+            let c = mix(t.muted, t.fg, 0.35 + 0.65 * v.clamp(0.0, 1.0));
+            cv.round(Rect::new(x0 + (i as f32 * pitch).round() as i32, r.y + (r.h - h) / 2, bw, h), bw as f32 / 2.0, c, 1.0, 2.0);
+        }
     }
 
     // ── The models ──
@@ -248,7 +268,16 @@ impl Sheet for Models {
         if let Some(m) = a.dictate.one(&n) { return Some(format!("Use {} · {} · version {}", a.mic_name(&n), m.about, m.rev.get(..7).unwrap_or(""))); } Some(format!("{} {}", if n == VOICE || self.have.contains(&n) { "Use" } else { "Download" }, label(&n)))
     }
 }
+fn streams_kind(n: &str, whisper: bool) -> bool { !whisper && n != VOICE }
 #[cfg(test)] mod tests {
     use super::*;
     #[test] fn models() { assert_eq!(label("vosk-model-small-fr-0.22"), "French"); assert_eq!(label("tinyasr-en"), "TinyASR · English (Fast)"); assert!(MODELS.iter().skip(1).all(|m| tv_core::stt::file(m.0).is_some())); assert!(tv_core::stt::TINYASR_PACKS.iter().all(|p| tv_core::stt::tinyasr_files(p.id).is_some())); }
+    #[test] fn streaming_models() {
+        assert!(streams_kind("tinyasr-en", false));
+        assert!(streams_kind("tinyasr-ar", false));
+        assert!(streams_kind(FIRST, false));
+        assert!(!streams_kind(WHISPER, true));
+        assert!(!streams_kind("hf:org/whisper-small", true));
+        assert!(!streams_kind(VOICE, false));
+    }
 }
