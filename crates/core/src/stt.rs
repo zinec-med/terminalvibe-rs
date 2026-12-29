@@ -164,6 +164,99 @@ pub fn whisper(tell: &(dyn Fn(u64, u64) + Sync)) -> Res<()> {
     Ok(())
 }
 
+// ── TinyASR (TelegramMessenger/TinyASR, Apache-2.0, downloaded on demand) ──
+const TINYASR_REV: &str = "0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239";
+const TINYASR_VAD_GZ: &str = "silero_vad.onnx.gz";
+const TINYASR_VAD: &str = "silero_vad.onnx";
+const TINYASR_VAD_MIN: u64 = 500 << 10;
+const TINYASR_MODEL_MIN: u64 = 20 << 20;
+
+pub struct TinyAsrPack {
+    pub id: &'static str,
+    pub lang: &'static str,
+    pub label: &'static str,
+    pub file: &'static str,
+    pub mb: u32,
+}
+/// Quantized INT4 TinyASR language packs on Hugging Face. Multiple languages can share one `.tzf` file on disk.
+pub const TINYASR_PACKS: &[TinyAsrPack] = &[
+    TinyAsrPack { id: "tinyasr-en", lang: "en", label: "TinyASR · English (Fast)", file: "en-ru-uk.tzf", mb: 34 },
+    TinyAsrPack { id: "tinyasr-ar", lang: "ar", label: "TinyASR · Arabic (Fast)", file: "ar.tzf", mb: 32 },
+    TinyAsrPack { id: "tinyasr-fr", lang: "fr", label: "TinyASR · French (Fast)", file: "fr-de.tzf", mb: 33 },
+    TinyAsrPack { id: "tinyasr-es", lang: "es", label: "TinyASR · Spanish (Fast)", file: "en-es-it-pt.tzf", mb: 33 },
+    TinyAsrPack { id: "tinyasr-de", lang: "de", label: "TinyASR · German (Fast)", file: "fr-de.tzf", mb: 33 },
+    TinyAsrPack { id: "tinyasr-pt", lang: "pt", label: "TinyASR · Portuguese (Fast)", file: "en-es-it-pt.tzf", mb: 33 },
+    TinyAsrPack { id: "tinyasr-it", lang: "it", label: "TinyASR · Italian (Fast)", file: "en-es-it-pt.tzf", mb: 33 },
+    TinyAsrPack { id: "tinyasr-ru", lang: "ru", label: "TinyASR · Russian (Fast)", file: "en-ru-uk.tzf", mb: 34 },
+    TinyAsrPack { id: "tinyasr-uk", lang: "uk", label: "TinyASR · Ukrainian (Fast)", file: "en-ru-uk.tzf", mb: 34 },
+    TinyAsrPack { id: "tinyasr-zh", lang: "zh", label: "TinyASR · Chinese (Fast)", file: "zh.tzf", mb: 38 },
+    TinyAsrPack { id: "tinyasr-ja", lang: "ja", label: "TinyASR · Japanese (Fast)", file: "ja.tzf", mb: 39 },
+    TinyAsrPack { id: "tinyasr-ko", lang: "ko", label: "TinyASR · Korean (Fast)", file: "ko.tzf", mb: 38 },
+    TinyAsrPack { id: "tinyasr-hi", lang: "hi", label: "TinyASR · Hindi (Fast)", file: "hi-mr-ur.tzf", mb: 32 },
+    TinyAsrPack { id: "tinyasr-tr", lang: "tr", label: "TinyASR · Turkish (Fast)", file: "tr-az.tzf", mb: 32 },
+    TinyAsrPack { id: "tinyasr-pl", lang: "pl", label: "TinyASR · Polish (Fast)", file: "pl-cs-sk.tzf", mb: 32 },
+    TinyAsrPack { id: "tinyasr-nl", lang: "nl", label: "TinyASR · Dutch (Fast)", file: "nl-sv-no-da-is-af.tzf", mb: 39 },
+    TinyAsrPack { id: "tinyasr-vi", lang: "vi", label: "TinyASR · Vietnamese (Fast)", file: "vi.tzf", mb: 37 },
+    TinyAsrPack { id: "tinyasr-id", lang: "id", label: "TinyASR · Indonesian (Fast)", file: "id-ms.tzf", mb: 32 },
+    TinyAsrPack { id: "tinyasr-fa", lang: "fa", label: "TinyASR · Persian (Fast)", file: "fa.tzf", mb: 36 },
+    TinyAsrPack { id: "tinyasr-th", lang: "th", label: "TinyASR · Thai (Fast)", file: "th-lo.tzf", mb: 37 },
+];
+pub fn tinyasr_pack(id: &str) -> Option<&'static TinyAsrPack> { TINYASR_PACKS.iter().find(|p| p.id == id) }
+pub fn is_tinyasr(id: &str) -> bool { tinyasr_pack(id).is_some() }
+pub fn tinyasr_dir() -> PathBuf { dir().join("tinyasr") }
+pub fn tinyasr_files(id: &str) -> Option<(PathBuf, PathBuf, &'static str)> {
+    let p = tinyasr_pack(id)?;
+    let d = tinyasr_dir();
+    Some((d.join(p.file), d.join(TINYASR_VAD), p.lang))
+}
+pub fn tinyasr_here(id: &str) -> bool {
+    let Some((asr, vad, _)) = tinyasr_files(id) else { return false };
+    asr.metadata().is_ok_and(|m| m.len() >= TINYASR_MODEL_MIN) && vad.metadata().is_ok_and(|m| m.len() >= TINYASR_VAD_MIN)
+}
+fn gunzip_file(src: &Path, dst: &Path) -> Res<u64> {
+    let tmp = dst.with_file_name(format!("{}.tmp-{}", dst.file_name().and_then(|n| n.to_str()).unwrap_or("x"), random36(6)));
+    let r = (|| -> std::io::Result<u64> {
+        let mut gz = flate2::read::GzDecoder::new(File::open(src)?);
+        let mut out = File::create(&tmp)?;
+        let n = std::io::copy(&mut gz, &mut out)?;
+        out.flush()?;
+        Ok(n)
+    })();
+    match r {
+        Ok(n) => {
+            std::fs::rename(&tmp, dst).map_err(|e| { let _ = std::fs::remove_file(&tmp); e.to_string() })?;
+            Ok(n)
+        }
+        Err(e) => { let _ = std::fs::remove_file(&tmp); Err(format!("Could not unpack model: {e}")) }
+    }
+}
+/// Download a TinyASR language pack (and shared Silero VAD) on demand from Hugging Face.
+pub fn tinyasr(id: &str, tell: &(dyn Fn(u64, u64) + Sync)) -> Res<()> {
+    let p = tinyasr_pack(id).ok_or("Unknown TinyASR speech model.")?;
+    let d = tinyasr_dir();
+    std::fs::create_dir_all(&d).map_err(|e| e.to_string())?;
+    let total = (p.mb as u64) << 20;
+    let had = AtomicU64::new(0);
+    let items: [(String, &str, u64); 2] = [
+        (TINYASR_VAD_GZ.to_owned(), TINYASR_VAD, TINYASR_VAD_MIN),
+        (format!("{}.gz", p.file), p.file, TINYASR_MODEL_MIN),
+    ];
+    for (remote, local, least) in items {
+        let dst = d.join(local);
+        if dst.metadata().is_ok_and(|m| m.len() >= least) { continue; }
+        let gz = d.join(format!("{remote}.part"));
+        let url = format!("https://huggingface.co/TelegramMessenger/TinyASR/resolve/{TINYASR_REV}/models/{remote}");
+        fetch(&url, &gz, false, &|f: &Path| f.metadata().is_ok_and(|m| m.len() > 0), &|got, _| tell(had.load(SeqCst) + got, total)).inspect_err(|_| { let _ = std::fs::remove_file(&gz); })?;
+        let compressed = gz.metadata().map(|m| m.len()).unwrap_or(0);
+        let unpacked = gunzip_file(&gz, &dst);
+        let _ = std::fs::remove_file(&gz);
+        let n = unpacked?;
+        if n < least { let _ = std::fs::remove_file(&dst); return Err(SHORT.into()); }
+        had.fetch_add(compressed, SeqCst);
+    }
+    Ok(())
+}
+
 /// Everything in a zip that `want` gives a name to, into a folder. It is there whole or not at all.
 pub(crate) fn unpack(b: &[u8], to: &Path, want: impl Fn(&str) -> Option<String>) -> Res<()> {
     let go = |tmp: &Path| -> Option<usize> {
@@ -276,5 +369,22 @@ mod tests {
         unpack(&zip("am/final.mdl", b"hello"), &d.join("m"), all).unwrap(); assert_eq!(std::fs::read(d.join("m/am/final.mdl")).unwrap(), b"hello");
         for bad in ["../x", "a/../../x", "/x", "C:x", "a\\x"] { assert!(unpack(&zip(bad, b"no"), &d.join("b"), all).is_err(), "{bad}"); } assert!(unpack(b"nothing", &d.join("b"), all).is_err());
         assert_eq!(std::fs::read_dir(&d).unwrap().count(), 1); let _ = std::fs::remove_dir_all(d);
+    }
+    #[test]
+    fn tinyasr_packs_and_gunzip() {
+        use flate2::{write::GzEncoder, Compression};
+        assert!(is_tinyasr("tinyasr-en") && is_tinyasr("tinyasr-ar") && !is_tinyasr("vosk-model-small-en-us-0.15"));
+        let (asr, vad, lang) = tinyasr_files("tinyasr-en").unwrap();
+        assert_eq!((asr.file_name().unwrap(), vad.file_name().unwrap(), lang), (std::ffi::OsStr::new("en-ru-uk.tzf"), std::ffi::OsStr::new("silero_vad.onnx"), "en"));
+        let d = std::env::temp_dir().join(format!("tv-tinyasr-{}", random36(8)));
+        std::fs::create_dir_all(&d).unwrap();
+        let gz = d.join("sample.tzf.gz");
+        let dst = d.join("sample.tzf");
+        let mut enc = GzEncoder::new(File::create(&gz).unwrap(), Compression::fast());
+        enc.write_all(b"tinyasr-payload-12345").unwrap();
+        enc.finish().unwrap();
+        assert_eq!(gunzip_file(&gz, &dst).unwrap(), 21);
+        assert_eq!(std::fs::read(&dst).unwrap(), b"tinyasr-payload-12345");
+        let _ = std::fs::remove_dir_all(d);
     }
 }

@@ -24,10 +24,11 @@ regress = "0.12"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif", "bmp", "ico"] }
 rquickjs = { version = "0.9", default-features = false }
 url = "2"
-# Dictation: Vosk is a library beside the speech models, Whisper runs in here.
+# Dictation: Vosk is a library beside the speech models, Whisper and TinyASR run in here (models downloaded on demand).
 libloading = "0.8"
 rten = "0.28"
 rten-tensor = "0.28"
+tinyasr = { git = "https://github.com/dkaraush/tinyasr.git", rev = "c2e03f26442ab2e4b9e14c3919a85eede2f86d84" }
 arboard = { version = "3", default-features = false, features = ["wayland-data-control", "image-data"] }
 
 [dev-dependencies]

@@ -22,10 +22,10 @@ fn say(n: u64, mut v: Value) { v["n"] = json!(n); let mut o = std::io::stdout().
 pub fn run() {
     let (tx, rx) = channel();
     let t = tx.clone(); std::thread::spawn(move || { for l in std::io::stdin().lock().lines().map_while(Result::ok) { if let Ok(v) = serde_json::from_str(&l) { let _ = t.send(In::Do(v)); } } tv_core::sys::leave(); /* an engine at work would fall over an orderly end */ });
-    Hear { tx, rx, later: Default::default(), vosk: None, whisper: None, run: None }.go();
+    Hear { tx, rx, later: Default::default(), vosk: None, whisper: None, tiny: None, run: None }.go();
 }
 
-enum Kind { Vosk(vosk::Rec), /** `voiced`: how many of the pieces somebody speaks in. */ Whisper { parts: Vec<f32>, quiet: f32, voiced: u32 }, Level }
+enum Kind { Vosk(vosk::Rec), /** `voiced`: how many of the pieces somebody speaks in. */ Whisper { parts: Vec<f32>, quiet: f32, voiced: u32 }, Tiny(tiny::Rec), Level }
 /// How loud a quiet microphone would be if it were a good one, as browsers make it: by what is spoken, never by the noise between.
 /// The engines get the sound as it is: that they understand better.
 struct Gain { by: f32, floor: f32 }
@@ -41,7 +41,7 @@ impl Gain {
     fn speaks(&self, s: &[i16]) -> bool { loud(s) > self.hush() }
 }
 struct Run { n: u64, kind: Kind, stop: Arc<AtomicBool>, done: String, told: (String, String) }
-struct Hear { tx: Sender<In>, rx: Receiver<In>, later: std::collections::VecDeque<In>, vosk: Option<(String, vosk::Model)>, whisper: Option<(String, crate::whisper::Whisper)>, run: Option<Run> }
+struct Hear { tx: Sender<In>, rx: Receiver<In>, later: std::collections::VecDeque<In>, vosk: Option<(String, vosk::Model)>, whisper: Option<(String, crate::whisper::Whisper)>, tiny: Option<(String, tiny::Model)>, run: Option<Run> }
 fn loud(s: &[i16]) -> f32 { (s.iter().map(|v| (*v as f32 / 32768.0).powi(2)).sum::<f32>() / s.len().max(1) as f32).sqrt() }
 fn join(a: &mut String, b: &str) { let b = b.trim(); if b.is_empty() { return; } if !a.is_empty() { a.push(' '); } a.push_str(b); }
 impl Run { fn tell(&mut self, part: &str) { if self.told.0 != self.done || self.told.1 != part { self.told = (self.done.clone(), part.into()); say(self.n, json!({ "is": "text", "done": self.done, "part": part })); } } }
@@ -66,10 +66,15 @@ impl Hear {
         // One model at a time is in memory.
         let kind = match v["kind"].as_str().unwrap_or("") {
             "vosk" => {
-                self.whisper = None; if self.vosk.as_ref().is_none_or(|m| m.0 != name) { self.vosk = None; self.vosk = Some((name.into(), vosk::Model::load(name).map_err(|e| (false, if e.is_empty() { format!("The {label} speech model failed to load.") } else { e }))?)); }
+                self.whisper = None; self.tiny = None; if self.vosk.as_ref().is_none_or(|m| m.0 != name) { self.vosk = None; self.vosk = Some((name.into(), vosk::Model::load(name).map_err(|e| (false, if e.is_empty() { format!("The {label} speech model failed to load.") } else { e }))?)); }
                 Kind::Vosk(self.vosk.as_ref().unwrap().1.listen().ok_or((false, "The speech engine failed to start.".to_owned()))?)
             }
-            "whisper" => { self.vosk = None; if self.whisper.as_ref().is_none_or(|m| m.0 != name) { self.whisper = None; self.whisper = Some((name.into(), crate::whisper::Whisper::load(name).map_err(|e| (false, e))?)); } self.whisper.as_mut().unwrap().1.fresh(); Kind::Whisper { parts: vec![], quiet: 0.0, voiced: 0 } }
+            "whisper" => { self.vosk = None; self.tiny = None; if self.whisper.as_ref().is_none_or(|m| m.0 != name) { self.whisper = None; self.whisper = Some((name.into(), crate::whisper::Whisper::load(name).map_err(|e| (false, e))?)); } self.whisper.as_mut().unwrap().1.fresh(); Kind::Whisper { parts: vec![], quiet: 0.0, voiced: 0 } }
+            "tinyasr" => {
+                self.vosk = None; self.whisper = None;
+                if self.tiny.as_ref().is_none_or(|m| m.0 != name) { self.tiny = None; self.tiny = Some((name.into(), tiny::Model::load(name).map_err(|e| (false, e))?)); }
+                Kind::Tiny(self.tiny.as_ref().unwrap().1.listen(n).map_err(|e| (false, e))?)
+            }
             _ => Kind::Level,
         };
         // Loading takes a while: it may not be wanted any more.
@@ -89,6 +94,7 @@ impl Hear {
             Kind::Whisper { parts, quiet, voiced } => { parts.extend(s.iter().map(|v| *v as f32 / 32768.0)); let ms = s.len() as f32 * 1000.0 / RATE as f32; *quiet = if on { 0.0 } else { *quiet + ms }; *voiced += on as u32;
                 // Of the time before the first word only its last half second is kept: from silence it makes words up.
                 if *voiced == 0 { let n = parts.len().saturating_sub(RATE as usize / 2); parts.drain(..n); return; } if *quiet >= 700.0 && parts.len() >= RATE as usize || parts.len() >= 15 * RATE as usize { self.part(); } }
+            Kind::Tiny(t) => t.take(s),
             Kind::Level => {}
         }
     }
@@ -99,7 +105,92 @@ impl Hear {
     }
     fn over(&mut self, bad: Option<String>) {
         if self.run.as_ref().is_some_and(|r| matches!(r.kind, Kind::Whisper { .. })) { self.part(); } let Some(mut r) = self.run.take() else { return };
-        if let Kind::Vosk(v) = &mut r.kind { let t = v.last(); join(&mut r.done, &t); r.tell(""); } if let Some(e) = bad { say(r.n, json!({ "is": "failed", "denied": false, "error": e })); } say(r.n, json!({ "is": "end" }));
+        if let Kind::Vosk(v) = &mut r.kind { let t = v.last(); join(&mut r.done, &t); r.tell(""); }
+        if let Kind::Tiny(t) = &mut r.kind { t.finish(); }
+        if let Some(e) = bad { say(r.n, json!({ "is": "failed", "denied": false, "error": e })); } say(r.n, json!({ "is": "end" }));
+    }
+}
+
+/// TinyASR (TelegramMessenger/TinyASR): pure-Rust INT4 streaming + second-pass ASR with built-in Silero VAD.
+mod tiny {
+    use super::say;
+    use serde_json::json;
+    use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+    use std::sync::mpsc::{channel, Sender};
+    use std::sync::Arc;
+    use std::time::Instant;
+
+    pub(super) fn append_words(out: &mut String, words: &[tinyasr::Word]) {
+        for w in words {
+            let t = w.text.trim();
+            if t.is_empty() { continue; }
+            if !out.is_empty() && !w.join && !out.ends_with(char::is_whitespace) { out.push(' '); }
+            out.push_str(t);
+        }
+    }
+    fn apply(events: Vec<tinyasr::Event>, done: &mut String, part: &mut String) {
+        for e in events {
+            match e {
+                tinyasr::Event::Commit(words) => { append_words(done, &words); part.clear(); }
+                tinyasr::Event::Replace(words) => { done.clear(); append_words(done, &words); part.clear(); }
+                tinyasr::Event::Partial { open, tail } => { part.clear(); append_words(part, &open); append_words(part, &tail); }
+                tinyasr::Event::Eou { .. } => {}
+            }
+        }
+    }
+
+    pub struct Model { models: Arc<tinyasr::Models>, lang: String, threads: usize }
+    impl Model {
+        pub fn load(id: &str) -> Result<Model, String> {
+            let (asr, vad, lang) = tv_core::stt::tinyasr_files(id).ok_or("Unknown TinyASR speech model.")?;
+            if !tv_core::stt::tinyasr_here(id) { return Err("That speech model isn't downloaded.".into()); }
+            let mut models = tinyasr::Models::load_file(&asr, &vad).map_err(|e| format!("Could not load TinyASR model: {e}"))?;
+            let threads = std::thread::available_parallelism().map_or(2, |n| n.get().clamp(1, 4));
+            models.set_threads(threads);
+            Ok(Model { models: Arc::new(models), lang: lang.into(), threads })
+        }
+        pub fn listen(&self, n: u64) -> Result<Rec, String> {
+            let (tx, rx) = channel::<Vec<f32>>();
+            let (ready_tx, ready_rx) = channel::<Result<(), String>>();
+            let abort = Arc::new(AtomicBool::new(false));
+            let (models, lang, threads, abort_w) = (self.models.clone(), self.lang.clone(), self.threads, abort.clone());
+            let join = std::thread::spawn(move || {
+                let started = Instant::now();
+                let opts = tinyasr::Options { clock: Some(Box::new(move || started.elapsed().as_secs_f64())), low_cpu: threads <= 4, ..Default::default() };
+                let mut session = match tinyasr::Session::new(&models, &lang, opts) {
+                    Ok(s) => { let _ = ready_tx.send(Ok(())); s }
+                    Err(e) => { let _ = ready_tx.send(Err(e)); return; }
+                };
+                let (mut done, mut part, mut told) = (String::new(), String::new(), (String::new(), String::new()));
+                for chunk in rx {
+                    if abort_w.load(SeqCst) { return; }
+                    apply(session.push(&chunk), &mut done, &mut part);
+                    if told.0 != done || told.1 != part { told = (done.clone(), part.clone()); say(n, json!({ "is": "text", "done": done, "part": part })); }
+                }
+                if abort_w.load(SeqCst) { return; }
+                apply(session.finish(), &mut done, &mut part);
+                part.clear();
+                if told.0 != done || !told.1.is_empty() { say(n, json!({ "is": "text", "done": done, "part": "" })); }
+            });
+            ready_rx.recv().map_err(|_| "TinyASR failed to start.".to_owned())??;
+            Ok(Rec { tx: Some(tx), abort, join: Some(join) })
+        }
+    }
+    pub struct Rec { tx: Option<Sender<Vec<f32>>>, abort: Arc<AtomicBool>, join: Option<std::thread::JoinHandle<()>> }
+    impl Rec {
+        pub fn take(&mut self, s: &[i16]) {
+            if let Some(tx) = &self.tx { let _ = tx.send(s.iter().map(|v| *v as f32 / 32768.0).collect()); }
+        }
+        pub fn finish(&mut self) {
+            self.tx = None;
+            if let Some(j) = self.join.take() { let _ = j.join(); }
+        }
+    }
+    impl Drop for Rec {
+        fn drop(&mut self) {
+            self.abort.store(true, SeqCst);
+            self.tx = None;
+        }
     }
 }
 
@@ -244,5 +335,14 @@ mod mic {
         let tone = |a: f32| (0..PART).map(|i| (a * 1.4142 * (i as f32 * 0.2).sin() * 32768.0) as i16).collect::<Vec<_>>(); let mut g = Gain::new(); let mut run = |a: f32, n: usize| { let mut l = 0.0; for _ in 0..n { l = g.on(&tone(a)); } (l, g.speaks(&tone(a))) };
         // A quiet voice gets as loud as one should be, the noise between stays noise, and a shout is let down at once.
         assert!(!run(0.001, 40).1); let (l, on) = run(0.02, 60); assert!(on && (0.1..0.13).contains(&l), "{l}"); let (l, on) = run(0.001, 40); assert!(!on && l < 0.015, "{l}"); let (l, _) = run(0.3, 6); assert!((0.28..0.36).contains(&l), "{l}");
+    }
+    #[test] fn tiny_words() {
+        let w = |text: &str, join: bool| tinyasr::Word { text: text.into(), start: 0.0, end: 0.1, join };
+        let mut s = String::new();
+        tiny::append_words(&mut s, &[w("Hello,", false), w("world!", false)]);
+        assert_eq!(s, "Hello, world!");
+        let mut cjk = String::new();
+        tiny::append_words(&mut cjk, &[w("你", true), w("好", true)]);
+        assert_eq!(cjk, "你好");
     }
 }

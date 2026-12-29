@@ -5,6 +5,17 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+gzip_cmd=gzip; command -v pigz >/dev/null 2>&1 && gzip_cmd=pigz
+if [ "${1:-}" = --light ]; then
+  [ "${2:-}" = --no-build ] || cargo build --release -p tv-native --bin terminalvibe-native
+  work=target/pack-linux-light; rm -rf "$work"; mkdir -p release "$work"
+  light=TerminalVibe-$version-linux-x64-light; mkdir "$work/$light"
+  cp target/release/terminalvibe-native ui/icon.png "$work/$light/"
+  chmod 755 "$work/$light/terminalvibe-native"
+  tar -C "$work" --owner=0 --group=0 -I "$gzip_cmd" -cf "release/$light.tar.gz" "$light"
+  rm -rf "$work"; ls -la "release/$light.tar.gz"
+  exit 0
+fi
 [ "${1:-}" = --no-build ] || cargo build --release -p tv-native -p tv-web --bins
 cef=${CEF_PATH:-$(dirname "$(find target/release/build -name libcef.so -print -quit)")}
 [ -f "$cef/libcef.so" ] || { echo "libcef.so not found: set CEF_PATH" >&2; exit 1; }
@@ -18,11 +29,12 @@ strip --strip-unneeded "$app/libcef.so"
 cp -L "$cef"/locales/*.pak "$app/locales/"; rm -f "$app"/locales/*_{FEMININE,MASCULINE,NEUTER}.pak
 [ ! -f "$cef/LICENSE.txt" ] || cp "$cef/LICENSE.txt" "$app/LICENSE.chromium.txt"
 chmod 755 "$app"/terminalvibe-* "$app/chrome-sandbox"
-tar -C "$work" --owner=0 --group=0 -czf "release/$name.tar.gz" "$name"
+gzip_cmd=gzip; command -v pigz >/dev/null 2>&1 && gzip_cmd=pigz
+tar -C "$work" --owner=0 --group=0 -I "$gzip_cmd" -cf "release/$name.tar.gz" "$name"
 
 # ── The program alone ──
 light=TerminalVibe-$version-linux-x64-light; mkdir "$work/$light"; cp "$app/terminalvibe-native" "$app/icon.png" "$work/$light/"
-tar -C "$work" --owner=0 --group=0 -czf "release/$light.tar.gz" "$light"
+tar -C "$work" --owner=0 --group=0 -I "$gzip_cmd" -cf "release/$light.tar.gz" "$light"
 
 # ── AppImage: a small starter by the AppImage project, and the files packed behind it ──
 runtime=$work/runtime; curl -fsSL --retry 3 -o "$runtime" https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-x86_64
@@ -48,5 +60,5 @@ Priority: optional
 Depends: libc6, libxkbcommon0, libxkbcommon-x11-0, libx11-6, libasound2 | libasound2t64, libatk-bridge2.0-0 | libatk-bridge2.0-0t64, libcups2 | libcups2t64, libgbm1, libgtk-3-0 | libgtk-3-0t64, libnss3
 Description: Terminals, agent chats and web pages in one fast window
 C
-dpkg-deb --root-owner-group -Zxz --build "$deb" "release/terminalvibe_${version}_amd64.deb" >/dev/null
+dpkg-deb --root-owner-group -Zzstd --build "$deb" "release/terminalvibe_${version}_amd64.deb" >/dev/null
 rm -rf "$work"; ls -la release | grep -i "$version"

@@ -27,8 +27,8 @@ const WHISPER: &str = "whisper-tiny-multilingual"; const VOICE: &str = "claude-v
 const MODELS: [(&str, &str, u32); 21] = [(WHISPER, "Auto · Whisper (99 languages)", 42), (FIRST, "English (US)", 40), ("vosk-model-small-en-in-0.4", "English (India)", 36), ("vosk-model-small-ar-0.3", "Arabic", 100), ("vosk-model-small-ar-tn-0.1-linto", "Arabic (Tunisian)", 158),
     ("vosk-model-small-fr-0.22", "French", 40), ("vosk-model-small-es-0.42", "Spanish", 38), ("vosk-model-small-de-0.15", "German", 44), ("vosk-model-small-it-0.22", "Italian", 47), ("vosk-model-small-pt-0.3", "Portuguese", 31), ("vosk-model-small-nl-0.22", "Dutch", 39), ("vosk-model-small-ru-0.22", "Russian", 44),
     ("vosk-model-small-uk-v3-small", "Ukrainian", 137), ("vosk-model-small-pl-0.22", "Polish", 51), ("vosk-model-small-tr-0.3", "Turkish", 35), ("vosk-model-small-fa-0.42", "Persian", 51), ("vosk-model-small-hi-0.22", "Hindi", 42), ("vosk-model-small-cn-0.22", "Chinese", 42), ("vosk-model-small-ja-0.22", "Japanese", 47), ("vosk-model-small-ko-0.22", "Korean", 83), ("vosk-model-small-vn-0.4", "Vietnamese", 32)];
-fn label(n: &str) -> &str { if n == VOICE { "Claude Code voice" } else { MODELS.iter().find(|m| m.0 == n).map_or(n, |m| m.1) } }
-fn title(n: &str) -> &str { match n { WHISPER => "onnx-community/whisper-tiny", VOICE => "Claude Code voice", n => n } }
+fn label(n: &str) -> &str { if n == VOICE { "Claude Code voice" } else if let Some(p) = tv_core::stt::tinyasr_pack(n) { p.label } else { MODELS.iter().find(|m| m.0 == n).map_or(n, |m| m.1) } }
+fn title(n: &str) -> &str { if let Some(p) = tv_core::stt::tinyasr_pack(n) { p.label } else { match n { WHISPER => "onnx-community/whisper-tiny", VOICE => "Claude Code voice", n => n } } }
 fn st<'v>(v: &'v Value, k: &str) -> &'v str { v[k].as_str().unwrap_or("") }
 
 #[derive(PartialEq, Clone, Copy)] enum At { Opening, Live, Stopping }
@@ -52,22 +52,22 @@ impl Ear {
         std::thread::spawn(move || { for l in std::io::BufReader::new(from).lines().map_while(Result::ok) { if let Ok(v) = serde_json::from_str::<Value>(&l) { tell(Ev::Chat(String::new(), "mic", v)); } } tell(Ev::Chat(String::new(), "mic", json!({ "is": "gone", "id": id }))); }); Ok(Ear { child, to })
     }
 }
-fn here() -> HashSet<String> { let mut l: HashSet<String> = tv_core::stt::list().as_array().into_iter().flatten().filter_map(|n| n.as_str().map(Into::into)).collect(); if tv_core::stt::whisper_here() { l.insert(WHISPER.into()); } l.extend(hub::list().into_iter().map(|m| m.id)); l }
+fn here() -> HashSet<String> { let mut l: HashSet<String> = tv_core::stt::list().as_array().into_iter().flatten().filter_map(|n| n.as_str().map(Into::into)).collect(); if tv_core::stt::whisper_here() { l.insert(WHISPER.into()); } l.extend(tv_core::stt::TINYASR_PACKS.iter().filter(|p| tv_core::stt::tinyasr_here(p.id)).map(|p| p.id.to_owned())); l.extend(hub::list().into_iter().map(|m| m.id)); l }
 impl Dictate { pub fn busy(&self) -> bool { self.down.is_some() } fn own(&self) -> &[Own] { self.own.get_or_init(hub::list) } fn one(&self, id: &str) -> Option<&Own> { if hub::is_own(id) { self.own().iter().find(|m| m.id == id) } else { None } } }
 /// Which size of a model it is, where that is worth a word.
 fn sort(m: &Own) -> &str { if m.kind == Sort::Vosk || m.choice == "quantized" { "" } else { &m.choice } }
 
 impl App {
-    fn voice_can(&self, id: Option<&str>) -> bool { id.is_some_and(|i| self.pick_of(i).harness == "claude") && self.agents.found.as_ref().is_none_or(|f| f.get("claude").is_some_and(Option::is_some)) }
+    fn voice_can(&self, _id: Option<&str>) -> bool { false }
     fn mic_model(&self, id: Option<&str>) -> String { let s = &self.set["threadSettings"]; if s["claudeVoice"] == true && self.voice_can(id) { VOICE.into() } else { let n = s["dictation"].as_str().filter(|n| !n.is_empty()).unwrap_or(FIRST); if hub::is_own(n) && self.dictate.one(n).is_none() { self.mic_spare() } else { n.into() } } }
     /// What listens where a model that was chosen isn't here any more: one that is here, if there is any.
-    fn mic_spare(&self) -> String { let here = |n: &str| tv_core::stt::file(n).is_some_and(|f| f.is_file()); if tv_core::stt::whisper_here() { WHISPER.into() } else if here(FIRST) { FIRST.into() } else { self.dictate.own().first().map(|m| m.id.clone()).or(MODELS.iter().map(|m| m.0).find(|n| here(n)).map(Into::into)).unwrap_or(FIRST.into()) } }
+    fn mic_spare(&self) -> String { let here = |n: &str| tv_core::stt::file(n).is_some_and(|f| f.is_file()); if let Some(p) = tv_core::stt::TINYASR_PACKS.iter().find(|p| tv_core::stt::tinyasr_here(p.id)) { p.id.into() } else if tv_core::stt::whisper_here() { WHISPER.into() } else if here(FIRST) { FIRST.into() } else { self.dictate.own().first().map(|m| m.id.clone()).or(MODELS.iter().map(|m| m.0).find(|n| here(n)).map(Into::into)).unwrap_or(FIRST.into()) } }
     /// What a model is called: those from Hugging Face by their repository.
     fn mic_name(&self, n: &str) -> String { match self.dictate.one(n) { Some(m) => { let s = sort(m); if s.is_empty() { m.name().into() } else { format!("{} · {s}", m.name()) } } None => self.dictate.down.as_ref().filter(|d| d.name == n).map_or_else(|| label(n).into(), |d| d.label.clone()) } }
     pub fn mic_label(&self) -> String { let n = self.mic_model(self.chat_active().as_deref()); match self.dictate.one(&n) { Some(m) => format!("{} · {}", self.mic_name(&n), crate::tasks::memory(m.size)), None => self.mic_name(&n) } }
     fn mic_choices(&self, id: Option<&str>) -> Vec<String> {
         let own = self.dictate.own(); let coming = self.dictate.down.as_ref().filter(|d| hub::is_own(&d.name) && !own.iter().any(|m| m.id == d.name)).map(|d| d.name.clone());
-        self.voice_can(id).then(|| VOICE.to_owned()).into_iter().chain(coming).chain(own.iter().map(|m| m.id.clone())).chain(MODELS.iter().map(|m| m.0.to_owned())).collect()
+        self.voice_can(id).then(|| VOICE.to_owned()).into_iter().chain(coming).chain(own.iter().map(|m| m.id.clone())).chain(tv_core::stt::TINYASR_PACKS.iter().map(|p| p.id.to_owned())).chain(MODELS.iter().map(|m| m.0.to_owned())).collect()
     }
     fn mic_choose(&mut self, n: &str) { let v = n == VOICE; if !v { crate::settings::put(self, "thread.dictation", json!(n)); } crate::settings::put(self, "thread.claudeVoice", json!(v)); }
     /// What a chat's composer shows: 1 it opens the microphone, 2 it listens, 3 it writes down the rest.
@@ -81,7 +81,7 @@ impl App {
         // The one that was chosen lost its files: say so once, and go on with what there is.
         if name != VOICE && hub::is_own(&was) && was != name { let l = self.mic_name(&name); self.mic_choose(&name); self.toast(Toast::new(Kind::Plain, "The speech model you chose isn't here any more").more(&format!("Dictation uses {l} instead."))); } if name != VOICE && !here().contains(&name) { return self.mic_models(Some(id)); }
         let d = &mut self.dictate; d.n += 1; d.rest = None; d.run = Some(Run { chat: id.into(), at: At::Opening, name: name.clone(), before: String::new(), after: String::new(), wrote: false, level: 0.0, shown: 0.0, past: vec![], peak: 0.0, until: None, then: None });
-        let v = json!({ "do": "start", "n": d.n, "name": name, "label": self.mic_name(&name), "kind": match &*name { VOICE => "claude", n if self.mic_writes(n) => "whisper", _ => "vosk" } }); if let Err(e) = self.mic_do(v) { self.mic_failed(false, &e); } self.redraw_chat(id);
+        let v = json!({ "do": "start", "n": d.n, "name": name, "label": self.mic_name(&name), "kind": match &*name { VOICE => "claude", n if tv_core::stt::is_tinyasr(n) => "tinyasr", n if self.mic_writes(n) => "whisper", _ => "vosk" } }); if let Err(e) = self.mic_do(v) { self.mic_failed(false, &e); } self.redraw_chat(id);
     }
     /// Whether it is a Whisper: those write down what was said between two pauses.
     fn mic_writes(&self, n: &str) -> bool { n == WHISPER || self.dictate.one(n).is_some_and(|m| m.kind == Sort::Whisper) }
@@ -95,7 +95,7 @@ impl App {
         let Some(r) = &mut self.dictate.run else { return }; if r.at == At::Stopping { return; } let name = r.name.clone(); let voice = name == VOICE; let was = r.at; r.at = At::Stopping; let id = r.chat.clone(); let rest = rest && was == At::Live; let n = self.dictate.n;
         self.mic_quit(rest);
         if voice && was == At::Live { std::thread::spawn(move || { let v = api("claude-voice:stop", &[json!(rest)]).unwrap_or_else(|e| json!({ "error": e })); if rest { tell(Ev::Chat(String::new(), "mic", json!({ "is": "heard", "n": n, "v": v }))); } }); }
-        if rest { let work = self.dictate.run.as_ref().and_then(|r| self.dictate.one(&r.name)).map_or(1.0, |m| m.work); let long = match &*name { VOICE => 12, n if self.mic_writes(n) => (60.0 * work.clamp(1.0, 10.0)) as u64, _ => 30 }; if let Some(r) = &mut self.dictate.run { r.until = Some(Instant::now() + Duration::from_secs(long)); } } else { self.mic_over(); } self.redraw_chat(&id); self.caret();
+        if rest { let work = self.dictate.run.as_ref().and_then(|r| self.dictate.one(&r.name)).map_or(1.0, |m| m.work); let long = match &*name { VOICE => 12, n if tv_core::stt::is_tinyasr(n) => 15, n if self.mic_writes(n) => (60.0 * work.clamp(1.0, 10.0)) as u64, _ => 30 }; if let Some(r) = &mut self.dictate.run { r.until = Some(Instant::now() + Duration::from_secs(long)); } } else { self.mic_over(); } self.redraw_chat(&id); self.caret();
     }
     /// Stop, and go on with this once all is written.
     pub fn mic_then(&mut self, t: Then) { if let Some(r) = &mut self.dictate.run { if r.at == At::Opening { return; } r.then = Some(t); if r.at == At::Live { self.mic_stop(true); } } }
@@ -184,6 +184,7 @@ impl App {
         let n = n.to_owned(); std::thread::spawn(move || {
             let said = |v: Value| tell(Ev::Chat(String::new(), "mic", v));
             let e = if n == WHISPER { tv_core::stt::whisper(&telling(WHISPER.into())).err() }
+                else if tv_core::stt::is_tinyasr(&n) { tv_core::stt::tinyasr(&n, &telling(n.clone())).err() }
                 // What reads the model is fetched with the first one.
                 else { match tv_core::stt::model(&json!(n))["error"].as_str() { Some(e) => Some(e.to_owned()), None => tv_core::stt::engine().err() } }; said(json!({ "is": "got", "error": e }));
         });
@@ -220,7 +221,7 @@ impl Sheet for Models {
         let list = Rect::new(r.x, y, r.w, self.room); cv.fill(Rect::new(x, y, w, one), t.line); let was = cv.clip; cv.clip = list.cut(&was); let busy = a.dictate.down.as_ref().map(|d| d.name.clone());
         for (i, n) in l.iter().enumerate() {
             let y = y + i as i32 * row - self.top; if y + row < list.y || y > list.y + list.h { continue; } if i > 0 { cv.fill(Rect::new(x, y, w, one), t.line); } let y = y + one; let voice = n == VOICE; let own = a.dictate.one(n).cloned(); let (dl, cur, me) = (voice || self.have.contains(n), *n == now, busy.as_deref() == Some(n)); let b = Rect::new(x + w - z(30.0), y + z(2.0), z(28.0), z(28.0));
-            let meta = if me { let d = a.dictate.down.as_ref().unwrap(); let s = d.since.elapsed().as_secs(); let mb = |v: f64| if v < 10_485_760.0 { format!("{:.1} MB", v / 1_048_576.0) } else { format!("{:.0} MB", v / 1_048_576.0) }; if d.stop { "Stopping…".to_owned() } else { let mut l = vec!["Downloading".to_owned()]; if d.total > 0.0 { l.push(format!("{:.0}%", d.got / d.total * 100.0)); } if d.got > 0.0 { l.push(if d.speed >= 1_048_576.0 { format!("{}/s", mb(d.speed)) } else { format!("{:.0} KB/s", d.speed / 1024.0) }); } l.push(format!("{}:{:02}", s / 60, s % 60)); l.join(" · ") } } else if let Some(m) = &own { format!("{}{}", crate::tasks::memory(m.size), if cur { " · Current" } else { "" }) } else { let size = MODELS.iter().find(|m| m.0 == n).map_or("Audio to Anthropic".into(), |m| format!("{} MB", m.2)); format!("{size}{}", if cur && dl { " · Current" } else if dl && !voice { " · Downloaded" } else { "" }) };
+            let meta = if me { let d = a.dictate.down.as_ref().unwrap(); let s = d.since.elapsed().as_secs(); let mb = |v: f64| if v < 10_485_760.0 { format!("{:.1} MB", v / 1_048_576.0) } else { format!("{:.0} MB", v / 1_048_576.0) }; if d.stop { "Stopping…".to_owned() } else { let mut l = vec!["Downloading".to_owned()]; if d.total > 0.0 { l.push(format!("{:.0}%", d.got / d.total * 100.0)); } if d.got > 0.0 { l.push(if d.speed >= 1_048_576.0 { format!("{}/s", mb(d.speed)) } else { format!("{:.0} KB/s", d.speed / 1024.0) }); } l.push(format!("{}:{:02}", s / 60, s % 60)); l.join(" · ") } } else if let Some(m) = &own { format!("{}{}", crate::tasks::memory(m.size), if cur { " · Current" } else { "" }) } else { let size = tv_core::stt::tinyasr_pack(n).map(|p| format!("{} MB", p.mb)).unwrap_or_else(|| MODELS.iter().find(|m| m.0 == n).map_or("Audio to Anthropic".into(), |m| format!("{} MB", m.2))); format!("{size}{}", if cur && dl { " · Current" } else if dl && !voice { " · Downloaded" } else { "" }) };
             let mw = (meta.chars().count() as f32 * 6.6 * k).ceil() as i32; let mx = b.x - z(8.0) - mw - if own.is_some() { z(30.0) } else { 0 }; mono(cv, mx, y + z(20.0), mw + one, &meta, 11.0 * k, if me { t.fg } else { t.muted }); let (name, more) = match &own { Some(m) => (if m.kind == Sort::Vosk { m.choice.clone() } else { m.repo.clone() }, sort(m).to_owned()), None => (if me && hub::is_own(n) { a.dictate.down.as_ref().unwrap().label.clone() } else { title(n).to_owned() }, String::new()) }; let left = mx - x - z(10.0) - if me { z(22.0) } else { 0 };
             cv.fit(x + z(2.0), y + z(20.6), left, &name, MEDIUM, 13.0 * k, if voice { t.error } else { t.fg }); if !more.is_empty() { let nw = cv.width(&name, MEDIUM, 13.0 * k) + z(10.0); if nw + z(40.0) < left { mono(cv, x + nw, y + z(20.0), left - nw, &more, 11.0 * k, t.dim); } } if me { crate::shelf::spinner(cv, Rect::new(mx - z(22.0), y + z(9.0), z(14.0), z(14.0)), t.muted, crate::shelf::turn()); }
             if voice { let bx = x + z(2.0) + cv.width(title(n), MEDIUM, 13.0 * k) + z(8.0); let bw = cv.width("Risk", MEDIUM, 11.0 * k) + z(12.0); cv.round(Rect::new(bx, y + z(8.0), bw, z(16.0)), 6.0 * k, mix(t.bg, t.error, 0.16), 1.0, 4.0); cv.text(bx + z(6.0), y + z(19.8), "Risk", MEDIUM, 11.0 * k, t.error); }
@@ -249,5 +250,5 @@ impl Sheet for Models {
 }
 #[cfg(test)] mod tests {
     use super::*;
-    #[test] fn models() { assert_eq!(label("vosk-model-small-fr-0.22"), "French"); assert!(MODELS.iter().skip(1).all(|m| tv_core::stt::file(m.0).is_some())); }
+    #[test] fn models() { assert_eq!(label("vosk-model-small-fr-0.22"), "French"); assert_eq!(label("tinyasr-en"), "TinyASR · English (Fast)"); assert!(MODELS.iter().skip(1).all(|m| tv_core::stt::file(m.0).is_some())); assert!(tv_core::stt::TINYASR_PACKS.iter().all(|p| tv_core::stt::tinyasr_files(p.id).is_some())); }
 }

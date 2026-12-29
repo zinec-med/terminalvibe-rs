@@ -7,6 +7,15 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 target=x86_64-pc-windows-gnu cefversion=152.0.6 tmp=$PWD/target/cef-windows
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+if [ "${1:-}" = --light ]; then
+  bin=${TV_BIN:-target/$target/release}
+  [ "${2:-}" = --no-build ] || cargo build --release --target $target -p tv-native --bin terminalvibe-native
+  need=$(x86_64-w64-mingw32-objdump -p "$bin/terminalvibe-native.exe" | grep -E 'DLL Name: lib(gcc|stdc\+\+|winpthread)' || true); [ -z "$need" ] || { echo "$need" >&2; exit 1; }
+  mkdir -p release; out=$PWD/release/TerminalVibe-$version-windows-x64-light.zip; rm -f "$out"
+  zip -q -j "$out" "$bin/terminalvibe-native.exe"
+  ls -la "$out"
+  exit 0
+fi
 mkdir -p "$tmp"
 if [ -z "${CEF_WIN:-}" ]; then
   CEF_WIN=$tmp/files

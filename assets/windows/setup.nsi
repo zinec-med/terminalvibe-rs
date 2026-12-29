@@ -9,8 +9,7 @@ OutFile "${OUT}"
 InstallDir "$LOCALAPPDATA\Programs\TerminalVibe"
 InstallDirRegKey HKCU "Software\TerminalVibe" "Folder"
 RequestExecutionLevel user
-SetCompressor /SOLID lzma
-SetCompressorDictSize 64
+SetCompressor zlib
 VIProductVersion "${VERSION}.0"
 VIAddVersionKey "ProductName" "TerminalVibe"
 VIAddVersionKey "FileDescription" "TerminalVibe setup"

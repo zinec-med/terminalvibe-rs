@@ -184,28 +184,20 @@ fn agy_tier_of(r: &Value) -> Option<String> {
     if let Some(i) = t["id"].as_str().and_then(some) { let i = i.strip_prefix("g1-").unwrap_or(&i); return some(&re!(r"[-_]+").replace_all(i.strip_suffix("-tier").unwrap_or(i), " ")); }
     [&r["plan_tier"], &r["command"]["data"]["plan_tier"]].into_iter().find(|v| !v.is_null()).and_then(|v| some(v.as_str()?))
 }
-/// A home of its own for each question to agy, so that it starts no MCP server, no updater and saves no session: only
-/// the sign-in kept in a file is copied into it (as a file only the user can read).
-struct TempHome(std::path::PathBuf);
-impl Drop for TempHome { fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); } }
-fn agy_token(env: &Env) -> std::path::PathBuf { env.get("HOME").filter(|h| !h.is_empty()).map(Into::into).unwrap_or_else(home).join(".gemini/antigravity-cli/antigravity-oauth-token") }
-fn agy_home(env: &Env) -> std::io::Result<(TempHome, Env)> {
-    use crate::sys::fs::{DirBuilderExt, OpenOptionsExt};
-    let h = TempHome(std::env::temp_dir().join(format!("tv-agy-usage-{}", random36(12))));
-    let d = h.0.join(".gemini/antigravity-cli");
+/// A temporary working directory for one-off `agy` usage/tier probes, without touching Antigravity's own credentials.
+struct TempDir(std::path::PathBuf);
+impl Drop for TempDir { fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); } }
+fn agy_workdir() -> std::io::Result<TempDir> {
+    use crate::sys::fs::DirBuilderExt;
+    let h = TempDir(std::env::temp_dir().join(format!("tv-agy-usage-{}", random36(12))));
     std::fs::DirBuilder::new().mode(0o700).create(&h.0)?;
-    std::fs::create_dir_all(&d)?;
-    std::fs::write(d.join("last_check.timestamp"), "")?;
-    if let Ok(t) = std::fs::read(agy_token(env)) { std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(d.join("antigravity-oauth-token"))?.write_all(&t)?; }
-    let mut e = env.clone();
-    e.insert("HOME".into(), show(&h.0));
-    Ok((h, e))
+    Ok(h)
 }
 fn agy_tier(bin: &str, env: &Env) -> Option<String> {
-    let (h, env) = agy_home(env).ok()?;
+    let h = agy_workdir().ok()?;
     let mut tier = None;
     let first = [json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "protocolVersion": 1, "clientCapabilities": { "fs": { "readTextFile": false, "writeTextFile": false }, "terminal": false } } })];
-    ask(bin, &["acp"], &env, Some(&h.0), &first, 15, |j, i| {
+    ask(bin, &["acp"], env, Some(&h.0), &first, 15, |j, i| {
         let mut say = |v: Value| { let _ = writeln!(i, "{v}"); None };
         match j["id"].as_i64() {
             Some(1) if truthy(&j["error"]) || !truthy(&j["result"]["agentCapabilities"]["_meta"]["antigravity"]["tier"]) => Some(Value::Null),
@@ -224,9 +216,9 @@ fn log_email(log: &str) -> Option<String> {
 fn agy_usage(bin: &str, env: &Env) -> Option<Value> {
     std::thread::scope(|s| {
         let tier = s.spawn(|| agy_tier(bin, env));
-        let (h, own) = agy_home(env).ok()?;
+        let h = agy_workdir().ok()?;
         let log = show(&h.0.join("usage.log"));
-        let ask = |more: &[&str]| run(bin, &[&["-p", "/usage", "--output-format", "json"], more].concat(), Some(&h.0), Some(&own), Duration::from_secs(20));
+        let ask = |more: &[&str]| run(bin, &[&["-p", "/usage", "--output-format", "json"], more].concat(), Some(&h.0), Some(env), Duration::from_secs(20));
         let mut o = ask(&["--log-file", &log]);
         if !o.ok && o.err.to_lowercase().contains("log-file") { o = ask(&[]); }
         let out = o.text();
@@ -234,7 +226,7 @@ fn agy_usage(bin: &str, env: &Env) -> Option<Value> {
         let usage = parse_agy(&r);
         let signed_in = o.ok && (r["status"] == "SUCCESS" || usage.is_some());
         let refused = !o.ok && re!(r"(?i)auth|logged in|login").is_match(&o.err);
-        let email = log_email(&std::fs::read_to_string(&log).unwrap_or_default()).or_else(|| if refused { None } else { config::read_json(&agy_token(env))?["id_token_email"].as_str().filter(|e| e.contains('@')).map(Into::into) });
+        let email = log_email(&std::fs::read_to_string(&log).unwrap_or_default());
         if usage.is_none() && email.is_none() && !signed_in { return None; }
         let mut u = usage.unwrap_or_else(|| json!({ "windows": [] }));
         if !truthy(&u["plan"]) { u["plan"] = if refused { Value::Null } else { json!(tier.join().ok().flatten()) }; }
@@ -397,15 +389,10 @@ mod tests {
         assert_eq!(log_email("applyAuthResult: email=, authMethod=consumer"), None);
     }
     #[test]
-    fn agy_gets_only_its_token() {
-        let real = TempHome(std::env::temp_dir().join(format!("tv-ul-{}", random36(8))));
-        std::fs::create_dir_all(real.0.join(".gemini/antigravity-cli")).unwrap();
-        std::fs::create_dir_all(real.0.join(".gemini/config/plugins/x")).unwrap();
-        std::fs::write(real.0.join(".gemini/antigravity-cli/antigravity-oauth-token"), "{}").unwrap();
-        let (h, e) = agy_home(&Env::from([("HOME".into(), show(&real.0))])).unwrap();
-        let d = h.0.join(".gemini");
-        assert_eq!(e["HOME"], show(&h.0));
-        assert!(d.join("antigravity-cli/last_check.timestamp").exists() && d.join("antigravity-cli/antigravity-oauth-token").exists() && !d.join("config").exists());
+    fn agy_workdir_is_clean() {
+        let h = agy_workdir().unwrap();
+        assert!(h.0.is_dir());
+        assert!(!h.0.join(".gemini").exists());
         let p = h.0.clone(); drop(h); assert!(!p.exists());
     }
     #[test]
@@ -429,7 +416,7 @@ mod tests {
     #[test]
     fn signing_in() {
         // A stand-in: prints the page, then takes or refuses the pasted code.
-        let d = TempHome(std::env::temp_dir().join(format!("tv-login-{}", random36(8))));
+        let d = TempDir(std::env::temp_dir().join(format!("tv-login-{}", random36(8))));
         std::fs::create_dir_all(&d.0).unwrap();
         let bin = d.0.join("cli");
         std::fs::write(&bin, "#!/bin/sh\nprintf 'visit:\\nhttps://x.test/oauth/authorize?a=1\\nPaste code here if prompted > '\nread c\n[ \"$c\" = good ] || { echo \"Couldn't log in: bad code\"; exit 1; }\n").unwrap();
