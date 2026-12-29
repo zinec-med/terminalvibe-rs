@@ -604,7 +604,7 @@ impl App {
                 Key::Character(k) if m.control_key() && !m.alt_key() && k.eq_ignore_ascii_case("c") => { if let Some(t) = self.chat_selected(id) { set_clip(t, false); } return; }
                 Key::Named(NamedKey::Escape | NamedKey::PageUp | NamedKey::PageDown) => {} Key::Character(k) if m.control_key() && !m.alt_key() && matches!(&*k.to_lowercase(), "f" | "s") => {} _ => return }
         }
-        let mic = self.mic_on(id); if mic == 3 { return; } if mic == 2 { match &e.logical_key { Key::Named(NamedKey::Escape) => return self.mic_stop(true), Key::Named(NamedKey::Enter) if !self.mods.shift_key() => {} Key::Named(NamedKey::Shift | NamedKey::Control | NamedKey::Alt | NamedKey::Super | NamedKey::ArrowUp | NamedKey::ArrowDown | NamedKey::ArrowLeft | NamedKey::ArrowRight | NamedKey::Home | NamedKey::End | NamedKey::PageUp | NamedKey::PageDown) => {} _ => self.mic_stop(false) } }
+        let mic = self.mic_on(id); if mic == 3 { return; } if mic == 2 { match &e.logical_key { Key::Named(NamedKey::Escape) => return self.mic_stop(true), Key::Named(NamedKey::Enter) if !self.mods.shift_key() => {} Key::Named(NamedKey::Shift | NamedKey::Control | NamedKey::Alt | NamedKey::Super | NamedKey::ArrowUp | NamedKey::ArrowDown | NamedKey::ArrowLeft | NamedKey::ArrowRight | NamedKey::Home | NamedKey::End | NamedKey::PageUp | NamedKey::PageDown) => {} _ if !self.mic_streams(id) => self.mic_stop(false), _ => {} } }
         if self.hint_key(id, e) { return; }
         let m = self.mods; let (ctrl, shift, alt) = (m.control_key(), m.shift_key(), m.alt_key()); let page = self.chats.get(id).map_or(0, |c| c.body.h - self.z(120.0));
         match &e.logical_key {

@@ -22,10 +22,12 @@ fn say(n: u64, mut v: Value) { v["n"] = json!(n); let mut o = std::io::stdout().
 pub fn run() {
     let (tx, rx) = channel();
     let t = tx.clone(); std::thread::spawn(move || { for l in std::io::stdin().lock().lines().map_while(Result::ok) { if let Ok(v) = serde_json::from_str(&l) { let _ = t.send(In::Do(v)); } } tv_core::sys::leave(); /* an engine at work would fall over an orderly end */ });
-    Hear { tx, rx, later: Default::default(), vosk: None, whisper: None, tiny: None, run: None }.go();
+    Hear { tx, rx, later: Default::default(), vosk: None, whisper: None, tiny: None, lid: None, run: None }.go();
 }
 
-enum Kind { Vosk(vosk::Rec), /** `voiced`: how many of the pieces somebody speaks in. */ Whisper { parts: Vec<f32>, quiet: f32, voiced: u32 }, Tiny(tiny::Rec), Level }
+#[derive(Clone)]
+struct PoolEntry { id: String, kind: String, label: String, lang: Option<String> }
+enum Kind { Vosk(vosk::Rec), /** `voiced`: how many of the pieces somebody speaks in. */ Whisper { parts: Vec<f32>, quiet: f32, voiced: u32 }, Tiny(tiny::Rec), Auto { pool: Vec<PoolEntry>, pcm: Vec<i16>, voiced: u32 }, Level }
 /// How loud a quiet microphone would be if it were a good one, as browsers make it: by what is spoken, never by the noise between.
 /// The engines get the sound as it is: that they understand better.
 struct Gain { by: f32, floor: f32 }
@@ -41,10 +43,22 @@ impl Gain {
     fn speaks(&self, s: &[i16]) -> bool { loud(s) > self.hush() }
 }
 struct Run { n: u64, kind: Kind, stop: Arc<AtomicBool>, done: String, told: (String, String) }
-struct Hear { tx: Sender<In>, rx: Receiver<In>, later: std::collections::VecDeque<In>, vosk: Option<(String, vosk::Model)>, whisper: Option<(String, crate::whisper::Whisper)>, tiny: Option<(String, tiny::Model)>, run: Option<Run> }
+struct Hear { tx: Sender<In>, rx: Receiver<In>, later: std::collections::VecDeque<In>, vosk: Option<(String, vosk::Model)>, whisper: Option<(String, crate::whisper::Whisper)>, tiny: Option<(String, tiny::Model)>, lid: Option<tinyasr::lid::Model>, run: Option<Run> }
 fn loud(s: &[i16]) -> f32 { (s.iter().map(|v| (*v as f32 / 32768.0).powi(2)).sum::<f32>() / s.len().max(1) as f32).sqrt() }
 fn join(a: &mut String, b: &str) { let b = b.trim(); if b.is_empty() { return; } if !a.is_empty() { a.push(' '); } a.push_str(b); }
 impl Run { fn tell(&mut self, part: &str) { if self.told.0 != self.done || self.told.1 != part { self.told = (self.done.clone(), part.into()); say(self.n, json!({ "is": "text", "done": self.done, "part": part })); } } }
+
+/// Choose the best model from `pool` given TinyLID's `(lang, prob)` prediction.
+/// Prefers TinyASR over Vosk for the same language; falls back to Whisper if confidence is low.
+fn pick_pool<'a>(pool: &'a [PoolEntry], detected: Option<(&str, f32)>) -> &'a PoolEntry {
+    if let Some((lang, prob)) = detected {
+        if prob >= 0.30 || !pool.iter().any(|p| p.kind == "whisper") {
+            if let Some(m) = pool.iter().find(|p| p.kind == "tinyasr" && p.lang.as_deref() == Some(lang)) { return m; }
+            if let Some(m) = pool.iter().find(|p| p.lang.as_deref() == Some(lang)) { return m; }
+        }
+    }
+    pool.iter().find(|p| p.kind == "whisper").unwrap_or(&pool[0])
+}
 
 impl Hear {
     fn go(mut self) {
@@ -60,22 +74,50 @@ impl Hear {
         }
     }
     fn drop_run(&mut self) { if let Some(r) = self.run.take() { r.stop.store(true, SeqCst); } }
-    /// Err: whether there is no microphone to be had, and why it failed.
-    fn start(&mut self, n: u64, v: &Value) -> Result<(), (bool, String)> {
-        let (name, label) = (v["name"].as_str().unwrap_or(""), v["label"].as_str().unwrap_or("")); let mut mic = mic::Mic::open().map_err(|e| (true, e))?;
-        // One model at a time is in memory.
-        let kind = match v["kind"].as_str().unwrap_or("") {
+    fn load_lid(&mut self) -> Result<(), (bool, String)> {
+        if self.lid.is_some() { return Ok(()); }
+        if !tv_core::stt::tinylid_here() { return Err((false, "TinyLID language detector isn't downloaded.".into())); }
+        let (lid_path, vad_path) = tv_core::stt::tinylid_files();
+        let mut m = tinyasr::lid::Model::from_file(&lid_path).map_err(|e| (false, format!("Could not load TinyLID: {e}")))?;
+        if let Ok(vad) = std::fs::read(&vad_path) { let _ = m.set_vad(&vad); }
+        let threads = std::thread::available_parallelism().map_or(2, |n| n.get().clamp(1, 4));
+        m.set_threads(threads);
+        self.lid = Some(m);
+        Ok(())
+    }
+    fn open_engine(&mut self, n: u64, kind: &str, name: &str, label: &str) -> Result<Kind, (bool, String)> {
+        match kind {
             "vosk" => {
                 self.whisper = None; self.tiny = None; if self.vosk.as_ref().is_none_or(|m| m.0 != name) { self.vosk = None; self.vosk = Some((name.into(), vosk::Model::load(name).map_err(|e| (false, if e.is_empty() { format!("The {label} speech model failed to load.") } else { e }))?)); }
-                Kind::Vosk(self.vosk.as_ref().unwrap().1.listen().ok_or((false, "The speech engine failed to start.".to_owned()))?)
+                Ok(Kind::Vosk(self.vosk.as_ref().unwrap().1.listen().ok_or((false, "The speech engine failed to start.".to_owned()))?))
             }
-            "whisper" => { self.vosk = None; self.tiny = None; if self.whisper.as_ref().is_none_or(|m| m.0 != name) { self.whisper = None; self.whisper = Some((name.into(), crate::whisper::Whisper::load(name).map_err(|e| (false, e))?)); } self.whisper.as_mut().unwrap().1.fresh(); Kind::Whisper { parts: vec![], quiet: 0.0, voiced: 0 } }
+            "whisper" => { self.vosk = None; self.tiny = None; if self.whisper.as_ref().is_none_or(|m| m.0 != name) { self.whisper = None; self.whisper = Some((name.into(), crate::whisper::Whisper::load(name).map_err(|e| (false, e))?)); } self.whisper.as_mut().unwrap().1.fresh(); Ok(Kind::Whisper { parts: vec![], quiet: 0.0, voiced: 0 }) }
             "tinyasr" => {
                 self.vosk = None; self.whisper = None;
                 if self.tiny.as_ref().is_none_or(|m| m.0 != name) { self.tiny = None; self.tiny = Some((name.into(), tiny::Model::load(name).map_err(|e| (false, e))?)); }
-                Kind::Tiny(self.tiny.as_ref().unwrap().1.listen(n).map_err(|e| (false, e))?)
+                Ok(Kind::Tiny(self.tiny.as_ref().unwrap().1.listen(n).map_err(|e| (false, e))?))
             }
-            _ => Kind::Level,
+            _ => Ok(Kind::Level),
+        }
+    }
+    /// Err: whether there is no microphone to be had, and why it failed.
+    fn start(&mut self, n: u64, v: &Value) -> Result<(), (bool, String)> {
+        let (name, label, k) = (v["name"].as_str().unwrap_or(""), v["label"].as_str().unwrap_or(""), v["kind"].as_str().unwrap_or("")); let mut mic = mic::Mic::open().map_err(|e| (true, e))?;
+        let kind = if k == "auto" {
+            let pool: Vec<PoolEntry> = v["pool"].as_array().into_iter().flatten().filter_map(|p| Some(PoolEntry {
+                id: p["id"].as_str()?.into(), kind: p["kind"].as_str()?.into(), label: p["label"].as_str().unwrap_or("").into(), lang: p["lang"].as_str().filter(|s| !s.is_empty()).map(Into::into),
+            })).collect();
+            if pool.is_empty() { return Err((false, "No speech models are selected for Auto (TinyLID).".into())); }
+            if pool.len() == 1 {
+                let p = &pool[0];
+                say(n, json!({ "is": "lang", "lang": p.lang.as_deref().unwrap_or("auto"), "model": p.id, "label": p.label }));
+                self.open_engine(n, &p.kind, &p.id, &p.label)?
+            } else {
+                self.load_lid()?;
+                Kind::Auto { pool, pcm: vec![], voiced: 0 }
+            }
+        } else {
+            self.open_engine(n, k, name, label)?
         };
         // Loading takes a while: it may not be wanted any more.
         let mut off = false; while let Ok(i) = self.rx.try_recv() { off |= matches!(&i, In::Do(v) if v["do"] == "stop"); self.later.push_back(i); } if off { return Ok(()); }
@@ -85,9 +127,33 @@ impl Hear {
             drop(mic); let _ = tx.send(In::Over(n, bad)); });
         say(n, json!({ "is": "live" })); Ok(())
     }
+    fn resolve_auto(&mut self) {
+        let (n, pool, pcm) = {
+            let Some(r) = &mut self.run else { return };
+            let Kind::Auto { pool, pcm, .. } = std::mem::replace(&mut r.kind, Kind::Level) else { return };
+            (r.n, pool, pcm)
+        };
+        let mut cands: Vec<&str> = vec![];
+        for p in &pool { if let Some(l) = p.lang.as_deref() { if !cands.contains(&l) { cands.push(l); } } }
+        let detected = if let (Some(lid), false) = (&self.lid, cands.is_empty()) {
+            let f32_buf: Vec<f32> = pcm.iter().map(|v| *v as f32 / 32768.0).collect();
+            lid.detect(&f32_buf, &cands)
+        } else { None };
+        let chosen = pick_pool(&pool, detected.as_ref().map(|(l, p)| (l.as_str(), *p))).clone();
+        let lang_code = detected.as_ref().map(|(l, _)| l.as_str()).or(chosen.lang.as_deref()).unwrap_or("auto");
+        say(n, json!({ "is": "lang", "lang": lang_code, "model": chosen.id, "label": chosen.label }));
+        match self.open_engine(n, &chosen.kind, &chosen.id, &chosen.label) {
+            Ok(kind) => {
+                if let Some(r) = &mut self.run { r.kind = kind; }
+                for chunk in pcm.chunks(PART) { self.sound(chunk, true); }
+            }
+            Err((_, e)) => say(n, json!({ "is": "failed", "denied": false, "error": e })),
+        }
+    }
     /// `on`: somebody speaks in it.
     fn sound(&mut self, s: &[i16], on: bool) {
         let Some(r) = &mut self.run else { return };
+        let mut ready = false;
         match &mut r.kind {
             Kind::Vosk(v) => if v.take(s) { let t = v.result(); join(&mut r.done, &t); r.tell(""); } else { let t = v.partial(); r.tell(&t); },
             // Whisper writes down what was said between two pauses.
@@ -95,8 +161,15 @@ impl Hear {
                 // Of the time before the first word only its last half second is kept: from silence it makes words up.
                 if *voiced == 0 { let n = parts.len().saturating_sub(RATE as usize / 2); parts.drain(..n); return; } if *quiet >= 700.0 && parts.len() >= RATE as usize || parts.len() >= 15 * RATE as usize { self.part(); } }
             Kind::Tiny(t) => t.take(s),
+            Kind::Auto { pcm, voiced, .. } => {
+                pcm.extend_from_slice(s);
+                *voiced += on as u32;
+                if *voiced == 0 { let n = pcm.len().saturating_sub(RATE as usize / 2); pcm.drain(..n); return; }
+                if *voiced >= 14 || (*voiced >= 3 && pcm.len() >= RATE as usize * 3) { ready = true; }
+            }
             Kind::Level => {}
         }
+        if ready { self.resolve_auto(); }
     }
     fn part(&mut self) {
         let (Some(r), Some(w)) = (&mut self.run, &mut self.whisper) else { return }; let Kind::Whisper { parts, quiet, voiced } = &mut r.kind else { return }; let all = std::mem::take(parts); *quiet = 0.0;
@@ -104,6 +177,7 @@ impl Hear {
         if std::mem::take(voiced) < 3 || all.len() < 6400 { return; } if let Ok(t) = w.1.write_down(&all) { join(&mut r.done, &t); r.tell(""); }
     }
     fn over(&mut self, bad: Option<String>) {
+        if self.run.as_ref().is_some_and(|r| matches!(r.kind, Kind::Auto { voiced, .. } if voiced >= 2)) { self.resolve_auto(); }
         if self.run.as_ref().is_some_and(|r| matches!(r.kind, Kind::Whisper { .. })) { self.part(); } let Some(mut r) = self.run.take() else { return };
         if let Kind::Vosk(v) = &mut r.kind { let t = v.last(); join(&mut r.done, &t); r.tell(""); }
         if let Kind::Tiny(t) = &mut r.kind { t.finish(); }
@@ -344,5 +418,21 @@ mod mic {
         let mut cjk = String::new();
         tiny::append_words(&mut cjk, &[w("你", true), w("好", true)]);
         assert_eq!(cjk, "你好");
+    }
+    #[test] fn auto_pool_routing() {
+        let e = |id: &str, kind: &str, lang: Option<&str>| PoolEntry { id: id.into(), kind: kind.into(), label: id.into(), lang: lang.map(Into::into) };
+        let pool = vec![
+            e("vosk-model-small-en-us-0.15", "vosk", Some("en")),
+            e("tinyasr-en", "tinyasr", Some("en")),
+            e("vosk-model-small-fr-0.22", "vosk", Some("fr")),
+            e("whisper-tiny-multilingual", "whisper", None),
+        ];
+        // Prefers TinyASR over Vosk for the same language
+        assert_eq!(pick_pool(&pool, Some(("en", 0.92))).id, "tinyasr-en");
+        // Routes to Vosk when Vosk is the installed model for that language
+        assert_eq!(pick_pool(&pool, Some(("fr", 0.88))).id, "vosk-model-small-fr-0.22");
+        // Falls back to Whisper on low confidence or unmatched language
+        assert_eq!(pick_pool(&pool, Some(("ja", 0.95))).id, "whisper-tiny-multilingual");
+        assert_eq!(pick_pool(&pool, Some(("en", 0.15))).id, "whisper-tiny-multilingual");
     }
 }

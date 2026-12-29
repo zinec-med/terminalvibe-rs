@@ -257,6 +257,70 @@ pub fn tinyasr(id: &str, tell: &(dyn Fn(u64, u64) + Sync)) -> Res<()> {
     Ok(())
 }
 
+pub const TINYLID: &str = "tinylid";
+const TINYLID_FILE: &str = "tinylid.bin";
+const TINYLID_GZ: &str = "tinylid.bin.gz";
+const TINYLID_MIN: u64 = 1 << 20;
+
+pub fn tinylid_files() -> (PathBuf, PathBuf) {
+    let d = tinyasr_dir();
+    (d.join(TINYLID_FILE), d.join(TINYASR_VAD))
+}
+pub fn tinylid_here() -> bool {
+    let (lid, vad) = tinylid_files();
+    lid.metadata().is_ok_and(|m| m.len() >= TINYLID_MIN) && vad.metadata().is_ok_and(|m| m.len() >= TINYASR_VAD_MIN)
+}
+/// Download TinyLID (~4 MiB, 78 languages) and shared Silero VAD on demand from Hugging Face.
+pub fn tinylid(tell: &(dyn Fn(u64, u64) + Sync)) -> Res<()> {
+    let d = tinyasr_dir();
+    std::fs::create_dir_all(&d).map_err(|e| e.to_string())?;
+    let total = 5u64 << 20;
+    let had = AtomicU64::new(0);
+    let items: [(&str, &str, u64); 2] = [
+        (TINYASR_VAD_GZ, TINYASR_VAD, TINYASR_VAD_MIN),
+        (TINYLID_GZ, TINYLID_FILE, TINYLID_MIN),
+    ];
+    for (remote, local, least) in items {
+        let dst = d.join(local);
+        if dst.metadata().is_ok_and(|m| m.len() >= least) { continue; }
+        let gz = d.join(format!("{remote}.part"));
+        let url = format!("https://huggingface.co/TelegramMessenger/TinyASR/resolve/{TINYASR_REV}/models/{remote}");
+        fetch(&url, &gz, false, &|f: &Path| f.metadata().is_ok_and(|m| m.len() > 0), &|got, _| tell(had.load(SeqCst) + got, total)).inspect_err(|_| { let _ = std::fs::remove_file(&gz); })?;
+        let compressed = gz.metadata().map(|m| m.len()).unwrap_or(0);
+        let unpacked = gunzip_file(&gz, &dst);
+        let _ = std::fs::remove_file(&gz);
+        let n = unpacked?;
+        if n < least { let _ = std::fs::remove_file(&dst); return Err(SHORT.into()); }
+        had.fetch_add(compressed, SeqCst);
+    }
+    Ok(())
+}
+/// ISO 639-1 language code for built-in TinyASR and Vosk speech models (for TinyLID auto-routing).
+pub fn model_lang(id: &str) -> Option<&'static str> {
+    if let Some(p) = tinyasr_pack(id) { return Some(p.lang); }
+    match id {
+        "vosk-model-small-en-us-0.15" | "vosk-model-small-en-in-0.4" => Some("en"),
+        "vosk-model-small-ar-0.3" | "vosk-model-small-ar-tn-0.1-linto" => Some("ar"),
+        "vosk-model-small-fr-0.22" => Some("fr"),
+        "vosk-model-small-es-0.42" => Some("es"),
+        "vosk-model-small-de-0.15" => Some("de"),
+        "vosk-model-small-it-0.22" => Some("it"),
+        "vosk-model-small-pt-0.3" => Some("pt"),
+        "vosk-model-small-nl-0.22" => Some("nl"),
+        "vosk-model-small-ru-0.22" => Some("ru"),
+        "vosk-model-small-uk-v3-small" => Some("uk"),
+        "vosk-model-small-pl-0.22" => Some("pl"),
+        "vosk-model-small-tr-0.3" => Some("tr"),
+        "vosk-model-small-fa-0.42" => Some("fa"),
+        "vosk-model-small-hi-0.22" => Some("hi"),
+        "vosk-model-small-cn-0.22" => Some("zh"),
+        "vosk-model-small-ja-0.22" => Some("ja"),
+        "vosk-model-small-ko-0.22" => Some("ko"),
+        "vosk-model-small-vn-0.4" => Some("vi"),
+        _ => None,
+    }
+}
+
 /// Everything in a zip that `want` gives a name to, into a folder. It is there whole or not at all.
 pub(crate) fn unpack(b: &[u8], to: &Path, want: impl Fn(&str) -> Option<String>) -> Res<()> {
     let go = |tmp: &Path| -> Option<usize> {
@@ -386,5 +450,15 @@ mod tests {
         assert_eq!(gunzip_file(&gz, &dst).unwrap(), 21);
         assert_eq!(std::fs::read(&dst).unwrap(), b"tinyasr-payload-12345");
         let _ = std::fs::remove_dir_all(d);
+    }
+    #[test]
+    fn tinylid_and_model_lang() {
+        let (lid, vad) = tinylid_files();
+        assert_eq!(lid.file_name().unwrap(), std::ffi::OsStr::new("tinylid.bin"));
+        assert_eq!(vad.file_name().unwrap(), std::ffi::OsStr::new("silero_vad.onnx"));
+        assert_eq!(model_lang("tinyasr-ar"), Some("ar"));
+        assert_eq!(model_lang("vosk-model-small-fr-0.22"), Some("fr"));
+        assert_eq!(model_lang("vosk-model-small-cn-0.22"), Some("zh"));
+        assert_eq!(model_lang("whisper-tiny-multilingual"), None);
     }
 }
