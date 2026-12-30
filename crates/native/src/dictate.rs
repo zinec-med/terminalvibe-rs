@@ -27,8 +27,8 @@ const WHISPER: &str = "whisper-tiny-multilingual"; const VOICE: &str = "claude-v
 const MODELS: [(&str, &str, u32); 21] = [(WHISPER, "Auto · Whisper (99 languages)", 42), (FIRST, "English (US)", 40), ("vosk-model-small-en-in-0.4", "English (India)", 36), ("vosk-model-small-ar-0.3", "Arabic", 100), ("vosk-model-small-ar-tn-0.1-linto", "Arabic (Tunisian)", 158),
     ("vosk-model-small-fr-0.22", "French", 40), ("vosk-model-small-es-0.42", "Spanish", 38), ("vosk-model-small-de-0.15", "German", 44), ("vosk-model-small-it-0.22", "Italian", 47), ("vosk-model-small-pt-0.3", "Portuguese", 31), ("vosk-model-small-nl-0.22", "Dutch", 39), ("vosk-model-small-ru-0.22", "Russian", 44),
     ("vosk-model-small-uk-v3-small", "Ukrainian", 137), ("vosk-model-small-pl-0.22", "Polish", 51), ("vosk-model-small-tr-0.3", "Turkish", 35), ("vosk-model-small-fa-0.42", "Persian", 51), ("vosk-model-small-hi-0.22", "Hindi", 42), ("vosk-model-small-cn-0.22", "Chinese", 42), ("vosk-model-small-ja-0.22", "Japanese", 47), ("vosk-model-small-ko-0.22", "Korean", 83), ("vosk-model-small-vn-0.4", "Vietnamese", 32)];
-fn label(n: &str) -> &str { if n == VOICE { "Claude Code voice" } else if n == tv_core::stt::TINYLID { "Auto · TinyLID" } else if let Some(p) = tv_core::stt::tinyasr_pack(n) { p.label } else { MODELS.iter().find(|m| m.0 == n).map_or(n, |m| m.1) } }
-fn title(n: &str) -> &str { if n == tv_core::stt::TINYLID { "TinyLID language detector" } else if let Some(p) = tv_core::stt::tinyasr_pack(n) { p.label } else { match n { WHISPER => "onnx-community/whisper-tiny", VOICE => "Claude Code voice", n => n } } }
+fn label(n: &str) -> &str { if n == VOICE { "Claude Code voice" } else if n == tv_core::stt::TINYLID { "Auto-detect" } else if let Some(p) = tv_core::stt::tinyasr_pack(n) { p.label } else { MODELS.iter().find(|m| m.0 == n).map_or(n, |m| m.1) } }
+fn title(n: &str) -> &str { if n == tv_core::stt::TINYLID { "Auto-detect language" } else if let Some(p) = tv_core::stt::tinyasr_pack(n) { p.label } else { match n { WHISPER => "onnx-community/whisper-tiny", VOICE => "Claude Code voice", n => n } } }
 fn st<'v>(v: &'v Value, k: &str) -> &'v str { v[k].as_str().unwrap_or("") }
 
 #[derive(PartialEq, Clone, Copy)] enum At { Opening, Live, Stopping }
@@ -87,7 +87,7 @@ impl App {
     fn mic_spare(&self) -> String { let here = |n: &str| tv_core::stt::file(n).is_some_and(|f| f.is_file()); if let Some(p) = tv_core::stt::TINYASR_PACKS.iter().find(|p| tv_core::stt::tinyasr_here(p.id)) { p.id.into() } else if tv_core::stt::whisper_here() { WHISPER.into() } else if here(FIRST) { FIRST.into() } else { self.dictate.own().first().map(|m| m.id.clone()).or(MODELS.iter().map(|m| m.0).find(|n| here(n)).map(Into::into)).unwrap_or(FIRST.into()) } }
     /// What a model is called: those from Hugging Face by their repository.
     fn mic_name(&self, n: &str) -> String { match self.dictate.one(n) { Some(m) => { let s = sort(m); if s.is_empty() { m.name().into() } else { format!("{} · {s}", m.name()) } } None => self.dictate.down.as_ref().filter(|d| d.name == n).map_or_else(|| label(n).into(), |d| d.label.clone()) } }
-    pub fn mic_label(&self) -> String { if self.mic_auto() { return "Auto · TinyLID".into(); } let n = self.mic_model(self.chat_active().as_deref()); match self.dictate.one(&n) { Some(m) => format!("{} · {}", self.mic_name(&n), crate::tasks::memory(m.size)), None => self.mic_name(&n) } }
+    pub fn mic_label(&self) -> String { if self.mic_auto() { return "Auto-detect".into(); } let n = self.mic_model(self.chat_active().as_deref()); match self.dictate.one(&n) { Some(m) => format!("{} · {}", self.mic_name(&n), crate::tasks::memory(m.size)), None => self.mic_name(&n) } }
     fn mic_choices(&self, id: Option<&str>) -> Vec<String> {
         let own = self.dictate.own(); let coming = self.dictate.down.as_ref().filter(|d| hub::is_own(&d.name) && !own.iter().any(|m| m.id == d.name)).map(|d| d.name.clone());
         self.voice_can(id).then(|| VOICE.to_owned()).into_iter().chain(coming).chain(own.iter().map(|m| m.id.clone())).chain(tv_core::stt::TINYASR_PACKS.iter().map(|p| p.id.to_owned())).chain(MODELS.iter().map(|m| m.0.to_owned())).collect()
@@ -103,9 +103,12 @@ impl App {
         self.know_agents(); self.dictate.own = OnceCell::new(); let have = here();
         if self.mic_auto() {
             let pool = self.mic_pool(&have);
-            if !tv_core::stt::tinylid_here() || pool.is_empty() { return self.mic_models(Some(id)); }
+            if !tv_core::stt::tinylid_here() || pool.is_empty() {
+                if !tv_core::stt::tinylid_here() && self.dictate.down.is_none() { self.mic_fetch(tv_core::stt::TINYLID); }
+                return self.mic_models(Some(id));
+            }
             let d = &mut self.dictate; d.n += 1; d.rest = None; d.run = Some(Run { chat: id.into(), at: At::Opening, name: tv_core::stt::TINYLID.into(), auto: true, lang: "AUTO".into(), before: String::new(), after: String::new(), last_all: String::new(), last_cur: 0, last_raw: String::new(), skip: String::new(), wrote: false, level: 0.0, shown: 0.0, past: vec![], peak: 0.0, until: None, then: None });
-            let v = json!({ "do": "start", "n": d.n, "name": tv_core::stt::TINYLID, "label": "Auto · TinyLID", "kind": "auto", "pool": pool });
+            let v = json!({ "do": "start", "n": d.n, "name": tv_core::stt::TINYLID, "label": "Auto-detect", "kind": "auto", "pool": pool });
             if let Err(e) = self.mic_do(v) { self.mic_failed(false, &e); } self.redraw_chat(id); return;
         }
         let name = self.mic_model(Some(id)); let was = st(&self.set["threadSettings"], "dictation").to_owned();
@@ -229,28 +232,31 @@ impl App {
     pub fn mic_menu(&mut self, id: &str, at: (i32, i32)) {
         self.dictate.own = OnceCell::new(); let (have, now, auto) = (here(), self.mic_model(Some(id)), self.mic_auto()); let act = |s: String| Act::Chat(id.into(), s);
         let pool_n = self.mic_pool(&have).len();
-        let lid_meta = if !tv_core::stt::tinylid_here() { "4 MB".into() } else { format!("{pool_n} models") };
-        let mut l: Vec<Item> = vec![Item { picked: auto, keys: lid_meta, ..Item::new(icon("sparkle"), "Auto (TinyLID)", act(format!("micuse:{}", tv_core::stt::TINYLID))) }];
+        let lid_meta = if !tv_core::stt::tinylid_here() { "4 MB".into() } else { format!("{pool_n} active") };
+        let mut l: Vec<Item> = vec![Item { picked: auto, keys: lid_meta, ..Item::new(icon("sparkle"), "Auto-detect", act(format!("micuse:{}", tv_core::stt::TINYLID))) }];
         let mut sep = true;
         for n in self.mic_choices(Some(id)).into_iter().filter(|n| *n == VOICE || have.contains(n)) {
             l.push(Item { sep: std::mem::take(&mut sep), picked: !auto && n == now, danger: n == VOICE, keys: if n == VOICE { "Risk".into() } else { self.dictate.one(&n).map(|m| crate::tasks::memory(m.size)).unwrap_or_default() }, ..Item::new(icon("microphone"), self.mic_name(&n), act(format!("micuse:{n}"))) });
         }
         if l.len() == 1 { l.push(Item { sep: true, off: true, ..Item::new(icon("microphone"), "No models downloaded", act("micuse:".into())) }); }
-        l.push(Item { sep: true, ..Item::new(icon("sliders-horizontal"), "Configure Auto / Download models…", act("micget:".into())) });
+        l.push(Item { sep: true, ..Item::new(icon("sliders-horizontal"), "Manage models…", act("micget:".into())) });
         self.open_items(Menu { right: true, up: true, ..Menu::new(at, l) });
     }
     pub fn mic_use(&mut self, id: &str, n: &str) {
         if n == tv_core::stt::TINYLID {
             if self.dictate.run.is_some() && !self.mic_auto() { self.mic_stop(false); }
             self.mic_set_auto(true);
-            if !tv_core::stt::tinylid_here() { self.mic_models(None); }
+            if !tv_core::stt::tinylid_here() {
+                if self.dictate.down.is_none() { self.mic_fetch(tv_core::stt::TINYLID); }
+                self.mic_models(None);
+            }
             return;
         }
         if self.dictate.run.is_some() && (self.mic_auto() || n != self.mic_model(Some(id))) { self.mic_stop(false); }
         self.mic_choose(n);
     }
     /// `start`: the chat that wants to be dictated to as soon as there is one.
-    pub fn mic_models(&mut self, start: Option<&str>) { self.dictate.own = OnceCell::new(); self.dictate.notice.clear(); let chat = start.map(str::to_owned).or(self.chat_active()); self.open_sheet(Box::new(Models { chat, start: start.is_some(), have: here(), top: 0, tall: 0, room: 0, add: None })); }
+    pub fn mic_models(&mut self, start: Option<&str>) { self.dictate.own = OnceCell::new(); self.dictate.notice.clear(); let chat = start.map(str::to_owned).or(self.chat_active()); self.open_sheet(Box::new(Models { chat, start: start.is_some(), have: here(), query: Default::default(), top: 0, tall: 0, room: 0, add: None })); }
     /// A download begins, if none is under way.
     fn mic_down(&mut self, n: &str, label: String) -> bool { if self.dictate.down.is_some() { return false; } STOP.store(false, std::sync::atomic::Ordering::SeqCst); self.dictate.notice.clear(); self.dictate.down = Some(Down { name: n.into(), label, stop: false, got: 0.0, total: 0.0, speed: 0.0, last: None, since: Instant::now() }); self.all = true; true }
     /// One from Hugging Face, in the size `i` of it.
@@ -285,111 +291,187 @@ impl App {
 }
 /// Says how a download goes, a few times a second.
 fn telling(name: String) -> impl Fn(u64, u64) + Sync { let last = std::sync::Mutex::new(None::<Instant>); move |got, all| { let Ok(mut l) = last.try_lock() else { return }; if l.is_none_or(|t| t.elapsed().as_millis() > 200) { *l = Some(Instant::now()); tell(Ev::Chat(String::new(), "mic", json!({ "is": "progress", "name": name, "received": got, "total": all }))); } } }
-const ADD: u32 = 2; const TAB_SINGLE: u32 = 3; const TAB_AUTO: u32 = 4; const GET_LID: u32 = 5; const ROW: u32 = 10; const DROP: u32 = 500;
+const ADD: u32 = 2; const SEARCH: u32 = 3; const AUTO_BTN: u32 = 4; const GET_LID: u32 = 5; const ROW: u32 = 10; const DROP: u32 = 500;
+fn lang_code(n: &str) -> &'static str {
+    if n == WHISPER { return "99"; }
+    match tv_core::stt::model_lang(n) {
+        Some("en") => "EN", Some("ar") => "AR", Some("fr") => "FR", Some("es") => "ES",
+        Some("de") => "DE", Some("pt") => "PT", Some("it") => "IT", Some("ru") => "RU",
+        Some("uk") => "UK", Some("zh") => "ZH", Some("ja") => "JA", Some("ko") => "KO",
+        Some("hi") => "HI", Some("tr") => "TR", Some("pl") => "PL", Some("nl") => "NL",
+        Some("vi") => "VI", Some("id") => "ID", Some("fa") => "FA", Some("th") => "TH",
+        _ => "HF",
+    }
+}
+fn clean_label(a: &App, n: &str) -> String {
+    if let Some(m) = a.dictate.one(n) { return if m.kind == Sort::Vosk { m.choice.clone() } else { m.repo.clone() }; }
+    if n == WHISPER { return "Whisper (99 languages)".into(); }
+    if let Some(p) = tv_core::stt::tinyasr_pack(n) {
+        return p.label.trim_start_matches("TinyASR · ").trim_end_matches(" (Fast)").to_owned();
+    }
+    if let Some(m) = MODELS.iter().find(|m| m.0 == n) { return format!("{} · Vosk", m.1); }
+    title(n).to_owned()
+}
 /// `add`: the page to add one from Hugging Face stands in its place.
-struct Models { chat: Option<String>, start: bool, have: HashSet<String>, top: i32, tall: i32, room: i32, add: Option<Add> }
+struct Models { chat: Option<String>, start: bool, have: HashSet<String>, query: crate::app::Field, top: i32, tall: i32, room: i32, add: Option<Add> }
 impl Models {
     fn take(&mut self, a: &mut App, n: &str) { a.mic_choose(n); if self.start { if let Some(c) = &self.chat { a.mic_start(c); } } }
-    fn row(&self, a: &App, part: u32, from: u32) -> Option<String> { a.mic_choices(self.chat.as_deref()).get(part.checked_sub(from)? as usize).cloned() }
+    fn items(&self, a: &App) -> Vec<String> {
+        let q = self.query.text.trim().to_lowercase();
+        let mut installed = vec![];
+        let mut avail = vec![];
+        for n in a.mic_choices(self.chat.as_deref()) {
+            if !q.is_empty() {
+                let name = clean_label(a, &n).to_lowercase();
+                let code = lang_code(&n).to_lowercase();
+                if !name.contains(&q) && !code.contains(&q) && !n.to_lowercase().contains(&q) { continue; }
+            }
+            if n == VOICE || self.have.contains(&n) { installed.push(n); } else { avail.push(n); }
+        }
+        installed.extend(avail);
+        installed
+    }
+    fn row(&self, a: &App, part: u32, from: u32) -> Option<String> { self.items(a).get(part.checked_sub(from)? as usize).cloned() }
     fn then(&mut self, a: &mut App, t: Next) -> bool { match t { Next::Stay => {} Next::Shut => return false, Next::Back => self.add = None, Next::Fetch(f, i) => { self.add = None; self.top = 0; a.mic_fetch_own(*f, i); } } true }
 }
 impl Sheet for Models {
     fn paint(&mut self, a: &mut App, cv: &mut Canvas) {
         if let Some(d) = &mut self.add { return d.paint(a, cv, &self.have); }
         let p = Pen::of(a); let (t, k) = (p.t.clone(), p.k); let z = |v: f32| p.z(v); let one = p.one();
-        let l = a.mic_choices(self.chat.as_deref()); let now = a.mic_model(self.chat.as_deref()); let auto = a.mic_auto();
+        let l = self.items(a); let now = a.mic_model(self.chat.as_deref()); let auto = a.mic_auto();
+        let busy = a.dictate.down.as_ref().map(|d| d.name.clone());
+        let lid_busy = busy.as_deref() == Some(tv_core::stt::TINYLID);
         let w = z(460.0).min(a.size.0 - z(32.0)); let notice = a.dictate.notice.clone(); let lines = if notice.is_empty() { vec![] } else { crate::view::wrap(cv, &notice, w - z(66.0), 13.0 * k) };
         let said = if lines.is_empty() { 0 } else { z(16.0) + lines.len() as i32 * z(18.2) };
-        let tabs_h = z(42.0); let lid_h = if auto { z(40.0) } else { 0 };
-        let row = z(32.0) + one; self.tall = l.len() as i32 * row; self.room = self.tall.min(z(420.0).min(a.size.1 * 54 / 100)); self.top = self.top.clamp(0, (self.tall - self.room).max(0));
-        let h = z(61.0) + tabs_h + lid_h + said + self.room + z(46.0); let r = p.page(a, cv, 460.0, h as f32 / k, 16.0); let (x, w) = (r.x + z(21.0), r.w - z(42.0));
-        cv.text(x, r.y + z(40.2), "Dictation models", SEMIBOLD, 15.0 * k, t.fg); p.button(a, cv, Rect::new(x + w - z(28.0), r.y + z(21.0), z(28.0), z(28.0)), icon("x"), 1, false);
-        let mut y = r.y + z(57.0);
-        // Style 4 Segmented Mode Tabs: Single Model | Auto (TinyLID)
-        let seg = Rect::new(x, y, w, z(32.0));
-        cv.round(seg, 10.0 * k, mix(t.surface, t.fg, 0.06), 1.0, 4.0); cv.frame(seg, 10.0 * k, k, t.line);
-        let pad = z(3.0); let tw = (seg.w - pad * 3) / 2;
-        for (i, (label_txt, part, active)) in [("Single Model", TAB_SINGLE, !auto), ("Auto (TinyLID)", TAB_AUTO, auto)].into_iter().enumerate() {
-            let tr = Rect::new(seg.x + pad + i as i32 * (tw + pad), seg.y + pad, tw, seg.h - pad * 2);
-            let hot = p.on(part);
-            if active { cv.round(tr, 8.0 * k, t.surface, 1.0, 4.0); cv.frame(tr, 8.0 * k, k, t.border); }
-            else if hot { cv.round(tr, 8.0 * k, t.hover, 1.0, 4.0); }
-            let lw = cv.width(label_txt, MEDIUM, 12.5 * k);
-            cv.text(tr.x + (tr.w - lw) / 2, tr.y + z(17.5), label_txt, MEDIUM, 12.5 * k, if active { t.fg } else if hot { t.fg } else { t.muted });
-            a.hits.push((tr, crate::app::Hit::Sheet(part)));
-        }
-        y += tabs_h;
-        // TinyLID status & on-demand download banner in Auto mode
-        let busy = a.dictate.down.as_ref().map(|d| d.name.clone());
+        let bar_h = z(42.0); let lid_h = if lid_busy { z(36.0) } else { 0 };
+        let row = z(36.0);
+        let installed_n = l.iter().filter(|n| *n == VOICE || self.have.contains(*n)).count();
+        let has_sep = installed_n > 0 && installed_n < l.len();
+        let sep_h = if has_sep { z(12.0) } else { 0 };
+        self.tall = (l.len() as i32 * row + sep_h).max(row);
+        self.room = self.tall.min(z(410.0).min(a.size.1 * 55 / 100));
+        self.top = self.top.clamp(0, (self.tall - self.room).max(0));
+        let h = z(60.0) + bar_h + lid_h + said + self.room + z(46.0);
+        let r = p.page(a, cv, 460.0, h as f32 / k, 16.0); let (x, w) = (r.x + z(21.0), r.w - z(42.0));
+        // Header (clean, no TinyLID badge)
+        cv.text(x, r.y + z(39.0), "Dictation models", SEMIBOLD, 15.0 * k, t.fg);
+        p.button(a, cv, Rect::new(x + w - z(28.0), r.y + z(20.0), z(28.0), z(28.0)), icon("x"), 1, false);
+        let mut y = r.y + z(56.0);
+        // Style 3 Search + Auto ON/OFF button row
+        let btn_w = z(84.0);
+        let sr = Rect::new(x, y, w - btn_w - z(8.0), z(32.0));
+        p.search(a, cv, sr, &self.query, "Search languages…", SEARCH);
+        let ab = Rect::new(x + w - btn_w, y, btn_w, z(32.0));
+        let a_hot = p.on(AUTO_BTN);
         if auto {
-            let lid_ready = tv_core::stt::tinylid_here();
-            let lid_busy = busy.as_deref() == Some(tv_core::stt::TINYLID);
-            let br = Rect::new(x, y, w, z(32.0));
-            cv.round(br, 9.0 * k, mix(t.surface, if lid_ready { t.fg } else { t.accent }, if lid_ready { 0.04 } else { 0.10 }), 1.0, 4.0);
-            cv.frame(br, 9.0 * k, k, if lid_ready { t.line } else { mix(t.border, t.accent, 0.45) });
-            if lid_busy {
-                let d = a.dictate.down.as_ref().unwrap();
-                let pct = if d.total > 0.0 { format!(" · {:.0}%", (d.got / d.total * 100.0).min(100.0)) } else { String::new() };
-                crate::shelf::spinner(cv, Rect::new(br.x + z(9.0), br.y + z(9.0), z(14.0), z(14.0)), t.accent, crate::shelf::turn());
-                cv.fit(br.x + z(28.0), br.y + z(20.4), br.w - z(64.0), &format!("Downloading TinyLID (4 MB){pct}"), MEDIUM, 12.0 * k, t.fg);
-                p.button(a, cv, Rect::new(br.x + br.w - z(28.0), br.y + z(2.0), z(28.0), z(28.0)), icon("x"), GET_LID, true);
-            } else if lid_ready {
-                let active_n = a.mic_pool(&self.have).len();
-                cv.icon(br.x as f32 + 15.0 * k, br.y as f32 + 16.0 * k, icon("check-circle"), 14.0 * k, crate::flow::success(&t), false);
-                let right_txt = format!("{active_n} active");
-                let rw = cv.width(&right_txt, MEDIUM, 11.5 * k);
-                cv.fit(br.x + z(28.0), br.y + z(20.4), br.w - rw - z(44.0), "TinyLID ready · Check models to auto-switch", REGULAR, 12.0 * k, t.muted);
-                cv.text(br.x + br.w - rw - z(10.0), br.y + z(20.4), &right_txt, MEDIUM, 11.5 * k, t.accent);
-            } else {
-                let btn_txt = "Download 4 MB"; let bw = cv.width(btn_txt, MEDIUM, 11.5 * k) + z(16.0);
-                let btn = Rect::new(br.x + br.w - bw - z(5.0), br.y + z(4.0), bw, z(24.0));
-                let hot = p.on(GET_LID);
-                cv.round(btn, 7.0 * k, if hot { mix(t.accent, t.fg, 0.12) } else { t.accent }, 1.0, 4.0);
-                cv.text(btn.x + z(8.0), btn.y + z(16.0), btn_txt, MEDIUM, 11.5 * k, t.bg);
-                if busy.is_none() { a.hits.push((btn, crate::app::Hit::Sheet(GET_LID))); }
-                cv.fit(br.x + z(10.0), br.y + z(20.4), btn.x - br.x - z(16.0), "TinyLID detector required for Auto mode", MEDIUM, 12.0 * k, t.fg);
-            }
+            cv.round(ab, 9.0 * k, mix(t.surface, t.accent, if a_hot { 0.18 } else { 0.11 }), 1.0, 4.0);
+            cv.frame(ab, 9.0 * k, k, t.accent);
+        } else {
+            cv.round(ab, 9.0 * k, if a_hot { t.hover } else { mix(t.surface, t.fg, 0.04) }, 1.0, 4.0);
+            cv.frame(ab, 9.0 * k, k, if a_hot { t.muted } else { t.border });
+        }
+        let al = if auto { "Auto ON" } else { "Auto OFF" };
+        let aw = cv.width(al, MEDIUM, 12.5 * k);
+        cv.text(ab.x + (ab.w - aw) / 2, ab.y + z(20.2), al, MEDIUM, 12.5 * k, if auto { t.accent } else if a_hot { t.fg } else { t.muted });
+        a.hits.push((ab, crate::app::Hit::Sheet(AUTO_BTN)));
+        y += bar_h;
+        // Only shown briefly while the 4 MB auto-detect model downloads
+        if lid_busy {
+            let d = a.dictate.down.as_ref().unwrap();
+            let pct = if d.total > 0.0 { format!(" · {:.0}%", (d.got / d.total * 100.0).min(100.0)) } else { String::new() };
+            let br = Rect::new(x, y, w, z(28.0));
+            cv.round(br, 8.0 * k, mix(t.surface, t.accent, 0.08), 1.0, 4.0);
+            crate::shelf::spinner(cv, Rect::new(br.x + z(8.0), br.y + z(7.0), z(14.0), z(14.0)), t.accent, crate::shelf::turn());
+            cv.fit(br.x + z(28.0), br.y + z(18.2), br.w - z(58.0), &format!("Setting up Auto-detect (4 MB){pct}"), REGULAR, 12.0 * k, t.fg);
+            p.button(a, cv, Rect::new(br.x + br.w - z(26.0), br.y + z(1.0), z(26.0), z(26.0)), icon("x"), GET_LID, true);
             y += lid_h;
         }
         if !lines.is_empty() { y += z(4.0); cv.icon(x as f32 + 8.0 * k, y as f32 + 8.0 * k, icon("warning-circle"), 14.0 * k, t.error, false); for l in lines { cv.text(x + z(24.0), y + z(13.4), &l.into_iter().map(|p| p.0).collect::<String>(), REGULAR, 13.0 * k, t.muted); y += z(18.2); } y += z(12.0); }
-        let list = Rect::new(r.x, y, r.w, self.room); cv.fill(Rect::new(x, y, w, one), t.line); let was = cv.clip; cv.clip = list.cut(&was);
-        for (i, n) in l.iter().enumerate() {
-            let y = y + i as i32 * row - self.top; if y + row < list.y || y > list.y + list.h { continue; } if i > 0 { cv.fill(Rect::new(x, y, w, one), t.line); } let y = y + one; let voice = n == VOICE; let own = a.dictate.one(n).cloned(); let (dl, cur, me) = (voice || self.have.contains(n), !auto && *n == now, busy.as_deref() == Some(n)); let b = Rect::new(x + w - z(30.0), y + z(2.0), z(28.0), z(28.0));
-            let in_pool = auto && dl && !voice && a.mic_in_pool(n);
-            let meta = if me { let d = a.dictate.down.as_ref().unwrap(); let s = d.since.elapsed().as_secs(); let mb = |v: f64| if v < 10_485_760.0 { format!("{:.1} MB", v / 1_048_576.0) } else { format!("{:.0} MB", v / 1_048_576.0) }; if d.stop { "Stopping…".to_owned() } else { let mut l = vec!["Downloading".to_owned()]; if d.total > 0.0 { l.push(format!("{:.0}%", d.got / d.total * 100.0)); } if d.got > 0.0 { l.push(if d.speed >= 1_048_576.0 { format!("{}/s", mb(d.speed)) } else { format!("{:.0} KB/s", d.speed / 1024.0) }); } l.push(format!("{}:{:02}", s / 60, s % 60)); l.join(" · ") } } else if let Some(m) = &own { format!("{}{}", crate::tasks::memory(m.size), if cur { " · Current" } else { "" }) } else { let size = tv_core::stt::tinyasr_pack(n).map(|p| format!("{} MB", p.mb)).unwrap_or_else(|| MODELS.iter().find(|m| m.0 == n).map_or("Audio to Anthropic".into(), |m| format!("{} MB", m.2))); format!("{size}{}", if cur && dl { " · Current" } else if auto && dl && !voice { if in_pool { " · Auto" } else { " · Off" } } else if dl && !voice { " · Downloaded" } else { "" }) };
-            let mw = (meta.chars().count() as f32 * 6.6 * k).ceil() as i32; let mx = b.x - z(8.0) - mw - if own.is_some() { z(30.0) } else { 0 }; mono(cv, mx, y + z(20.0), mw + one, &meta, 11.0 * k, if me || in_pool { t.fg } else { t.muted }); let (name, more) = match &own { Some(m) => (if m.kind == Sort::Vosk { m.choice.clone() } else { m.repo.clone() }, sort(m).to_owned()), None => (if me && hub::is_own(n) { a.dictate.down.as_ref().unwrap().label.clone() } else { title(n).to_owned() }, String::new()) }; let left = mx - x - z(10.0) - if me { z(22.0) } else { 0 };
-            cv.fit(x + z(2.0), y + z(20.6), left, &name, MEDIUM, 13.0 * k, if voice { t.error } else { t.fg }); if !more.is_empty() { let nw = cv.width(&name, MEDIUM, 13.0 * k) + z(10.0); if nw + z(40.0) < left { mono(cv, x + nw, y + z(20.0), left - nw, &more, 11.0 * k, t.dim); } } if me { crate::shelf::spinner(cv, Rect::new(mx - z(22.0), y + z(9.0), z(14.0), z(14.0)), t.muted, crate::shelf::turn()); }
-            if voice { let bx = x + z(2.0) + cv.width(title(n), MEDIUM, 13.0 * k) + z(8.0); let bw = cv.width("Risk", MEDIUM, 11.0 * k) + z(12.0); cv.round(Rect::new(bx, y + z(8.0), bw, z(16.0)), 6.0 * k, mix(t.bg, t.error, 0.16), 1.0, 4.0); cv.text(bx + z(6.0), y + z(19.8), "Risk", MEDIUM, 11.0 * k, t.error); }
-            let part = ROW + i as u32; let c = b.cut(&list); if own.is_some() && c.h > z(8.0) { p.button(a, cv, Rect { x: b.x - z(30.0), ..b }, icon("trash"), DROP + i as u32, true); }
-            if me { if c.h > z(8.0) { p.button(a, cv, b, icon("x"), part, true); } }
-            else if auto && dl && !voice {
-                // Style 4 interactive checkbox for Auto (TinyLID) pool
-                if c.h > z(8.0) {
-                    let cb = Rect::new(b.x + z(5.0), b.y + z(5.0), z(18.0), z(18.0));
-                    let hot = p.on(part);
-                    if in_pool {
-                        cv.round(cb, 5.0 * k, if hot { mix(t.accent, t.fg, 0.12) } else { t.accent }, 1.0, 4.0);
-                        cv.icon(cb.x as f32 + 9.0 * k, cb.y as f32 + 9.0 * k, icon("check"), 12.0 * k, t.bg, false);
-                    } else {
-                        cv.round(cb, 5.0 * k, if hot { t.hover } else { t.surface }, 1.0, 4.0);
-                        cv.frame(cb, 5.0 * k, k, if hot { t.fg } else { t.border });
-                    }
-                    a.hits.push((c, crate::app::Hit::Sheet(part)));
-                }
-            }
-            else if cur && dl { cv.icon(b.x as f32 + 14.0 * k, b.y as f32 + 14.0 * k, icon("check-circle"), 16.0 * k, crate::flow::success(&t), false); }
-            else if !dl && busy.is_some() { cv.icon(b.x as f32 + 14.0 * k, b.y as f32 + 14.0 * k, icon("download-simple"), 16.0 * k, mix(t.bg, t.muted, 0.55), false); }
-            else { if c.h > z(8.0) { p.button(a, cv, b, icon(if dl { "check" } else { "download-simple" }), part, false); } }
+        let list = Rect::new(r.x, y, r.w, self.room); let was = cv.clip; cv.clip = list.cut(&was);
+        if l.is_empty() {
+            cv.text(x + z(4.0), y + z(22.0), "No matching languages", REGULAR, 13.0 * k, t.dim);
         }
-        cv.clip = was; cv.reel(list, self.top, 0, 0); p.bar(cv, list, self.top, self.tall - self.room); let f = Rect::new(r.x, r.y + r.h - z(45.0), r.w, z(45.0)); cv.clip = f.cut(&was); cv.round(r, 19.0 * k, t.surface, 1.0, 4.0); cv.fill(Rect { h: one, ..f }, t.line); cv.text(f.x + z(21.0), f.y + z(26.6), &format!("{} downloaded", self.have.len()), REGULAR, 12.0 * k, t.dim); p.word(a, cv, f.x + f.w - z(13.0), f.y + z(10.5), "Add from Hugging Face…", ADD); cv.clip = was; p.edge(cv, r);
+        for (i, n) in l.iter().enumerate() {
+            let extra = if has_sep && i >= installed_n { sep_h } else { 0 };
+            if has_sep && i == installed_n {
+                let sy = y + i as i32 * row + z(5.0) - self.top;
+                if sy >= list.y && sy <= list.y + list.h { cv.fill(Rect::new(x, sy, w, one), t.line); }
+            }
+            let ry = y + i as i32 * row + extra - self.top;
+            if ry + row < list.y || ry > list.y + list.h { continue; }
+            let voice = n == VOICE; let own = a.dictate.one(n).cloned();
+            let (dl, cur, me) = (voice || self.have.contains(n), !auto && *n == now, busy.as_deref() == Some(n));
+            let in_pool = auto && dl && !voice && a.mic_in_pool(n);
+            let part = ROW + i as u32;
+            let rr = Rect::new(x - z(6.0), ry + z(1.0), w + z(12.0), row - z(2.0));
+            let r_clip = rr.cut(&list);
+            let hot = p.on(part);
+            if hot && r_clip.h > z(6.0) { cv.round(rr, 9.0 * k, t.hover, 1.0, 4.0); }
+            // Language code badge (EN / AR / FR / ...)
+            let code = lang_code(n);
+            let badge = Rect::new(x + z(2.0), ry + (row - z(20.0)) / 2, z(28.0), z(20.0));
+            cv.round(badge, 5.0 * k, mix(t.surface, t.fg, 0.05), 1.0, 4.0);
+            cv.frame(badge, 5.0 * k, k, t.line);
+            let cw = cv.width(code, MEDIUM, 10.5 * k);
+            cv.text(badge.x + (badge.w - cw) / 2, badge.y + z(13.8), code, MEDIUM, 10.5 * k, t.muted);
+            // Right control slot
+            let ctrl_w = if auto && dl && !voice { z(32.0) } else { z(28.0) };
+            let ctrl = Rect::new(x + w - ctrl_w, ry + (row - z(28.0)) / 2, ctrl_w, z(28.0));
+            let c_clip = ctrl.cut(&list);
+            let meta = if me {
+                let d = a.dictate.down.as_ref().unwrap();
+                if d.stop { "Stopping…".to_owned() } else if d.total > 0.0 { format!("{:.0}%", (d.got / d.total * 100.0).min(100.0)) } else { "Downloading…".to_owned() }
+            } else if let Some(m) = &own { crate::tasks::memory(m.size) }
+            else { tv_core::stt::tinyasr_pack(n).map(|p| format!("{} MB", p.mb)).unwrap_or_else(|| MODELS.iter().find(|m| m.0 == n).map_or(String::new(), |m| format!("{} MB", m.2))) };
+            let mw = (meta.chars().count() as f32 * 6.6 * k).ceil() as i32;
+            let mx = ctrl.x - z(10.0) - mw - if own.is_some() { z(28.0) } else { 0 };
+            if !meta.is_empty() { mono(cv, mx, ry + z(21.8), mw + one, &meta, 11.0 * k, if me { t.fg } else { t.muted }); }
+            let name = if me && hub::is_own(n) { a.dictate.down.as_ref().unwrap().label.clone() } else { clean_label(a, n) };
+            let tx = badge.x + badge.w + z(10.0);
+            let left = (mx - tx - z(10.0) - if me { z(20.0) } else { 0 }).max(z(40.0));
+            cv.fit(tx, ry + z(22.2), left, &name, if dl { MEDIUM } else { REGULAR }, 13.0 * k, if voice { t.error } else if dl { t.fg } else { t.muted });
+            if me { crate::shelf::spinner(cv, Rect::new(mx - z(20.0), ry + z(11.0), z(14.0), z(14.0)), t.muted, crate::shelf::turn()); }
+            if own.is_some() && c_clip.h > z(8.0) { p.button(a, cv, Rect::new(ctrl.x - z(28.0), ctrl.y, z(26.0), z(26.0)), icon("trash"), DROP + i as u32, true); }
+            if me {
+                if c_clip.h > z(8.0) { p.button(a, cv, ctrl, icon("x"), part, true); }
+            } else if auto && dl && !voice {
+                // Style 3 tactile ON/OFF toggle switch
+                let sw = Rect::new(ctrl.x + ctrl.w - z(30.0), ry + (row - z(17.0)) / 2, z(30.0), z(17.0));
+                let track = if in_pool { t.accent } else { mix(t.surface, t.fg, 0.18) };
+                cv.round(sw, 8.5 * k, track, 1.0, 4.0);
+                let knob = z(13.0);
+                let kx = if in_pool { sw.x + sw.w - knob - z(2.0) } else { sw.x + z(2.0) };
+                cv.round(Rect::new(kx, sw.y + z(2.0), knob, knob), knob as f32 / 2.0, t.bg, 1.0, 4.0);
+                if r_clip.h > z(6.0) { a.hits.push((r_clip, crate::app::Hit::Sheet(part))); }
+            } else if cur && dl {
+                cv.icon(ctrl.x as f32 + ctrl.w as f32 / 2.0, ry as f32 + row as f32 / 2.0, icon("check-circle"), 16.0 * k, crate::flow::success(&t), false);
+            } else if !dl && busy.is_some() {
+                cv.icon(ctrl.x as f32 + ctrl.w as f32 / 2.0, ry as f32 + row as f32 / 2.0, icon("download-simple"), 15.0 * k, mix(t.bg, t.muted, 0.45), false);
+            } else {
+                if !dl { cv.icon(ctrl.x as f32 + ctrl.w as f32 / 2.0, ry as f32 + row as f32 / 2.0, icon("download-simple"), 15.0 * k, if hot { t.fg } else { t.muted }, false); }
+                else if hot { cv.icon(ctrl.x as f32 + ctrl.w as f32 / 2.0, ry as f32 + row as f32 / 2.0, icon("check"), 15.0 * k, t.fg, false); }
+                if r_clip.h > z(6.0) { a.hits.push((r_clip, crate::app::Hit::Sheet(part))); }
+            }
+        }
+        cv.clip = was; cv.reel(list, self.top, 0, 0); p.bar(cv, list, self.top, self.tall - self.room);
+        let f = Rect::new(r.x, r.y + r.h - z(45.0), r.w, z(45.0)); cv.clip = f.cut(&was); cv.round(r, 19.0 * k, t.surface, 1.0, 4.0); cv.fill(Rect { h: one, ..f }, t.line);
+        let foot = if auto { format!("{} active in Auto", a.mic_pool(&self.have).len()) } else { format!("{} downloaded", self.have.len()) };
+        cv.text(f.x + z(21.0), f.y + z(26.6), &foot, REGULAR, 12.0 * k, t.dim);
+        p.word(a, cv, f.x + f.w - z(13.0), f.y + z(10.5), "Add from Hugging Face…", ADD);
+        cv.clip = was; p.edge(cv, r);
     }
     fn click(&mut self, a: &mut App, part: u32, n: u8) -> bool {
         if let Some(d) = &mut self.add { let t = d.click(a, part, n); return self.then(a, t); } if part == 1 { return false; } if part == ADD { self.add = Some(Add::default()); return true; }
-        if part == TAB_SINGLE { if a.mic_auto() { if a.dictate.run.is_some() { a.mic_stop(false); } a.mic_set_auto(false); } return true; }
-        if part == TAB_AUTO { if !a.mic_auto() { if a.dictate.run.is_some() { a.mic_stop(false); } a.mic_set_auto(true); } return true; }
+        if part == SEARCH { self.query.off.set(false); return true; }
+        if part == AUTO_BTN {
+            let next = !a.mic_auto();
+            if a.dictate.run.is_some() { a.mic_stop(false); }
+            a.mic_set_auto(next);
+            if next && !tv_core::stt::tinylid_here() && a.dictate.down.is_none() { a.mic_fetch(tv_core::stt::TINYLID); }
+            return true;
+        }
         if part == GET_LID {
             if a.dictate.down.as_ref().is_some_and(|d| d.name == tv_core::stt::TINYLID) { a.mic_halt(); }
-            else if !tv_core::stt::tinylid_here() { a.mic_fetch(tv_core::stt::TINYLID); }
             return true;
         }
         if let Some(n) = self.row(a, part, DROP) { if let Some(m) = a.dictate.one(&n) { let (l, size) = (a.mic_name(&n), crate::tasks::memory(m.size)); a.warn("Delete this speech model?", format!("\u{1}{l}\u{2} takes {size} on this computer. To use it again it has to be downloaded again."), "Delete", Act::Sheet(format!("drop:{n}"))); } return true; }
@@ -398,10 +480,19 @@ impl Sheet for Models {
         if n == VOICE || self.have.contains(&n) { self.take(a, &n); return false; } if !hub::is_own(&n) { a.mic_fetch(&n); } true
     }
     fn did(&mut self, a: &mut App, what: &str) -> bool { if let Some(n) = what.strip_prefix("drop:") { a.mic_delete(n); self.have = here(); } true }
-    fn key(&mut self, a: &mut App, e: &KeyEvent, m: ModifiersState) -> bool { if let Some(d) = &mut self.add { let t = d.key(a, e, m, &self.have); return self.then(a, t); } match &e.logical_key { Key::Named(NamedKey::Escape) => return false, Key::Named(NamedKey::ArrowDown) => self.wheel(a, -33), Key::Named(NamedKey::ArrowUp) => self.wheel(a, 33), _ => {} } true }
-    fn text(&mut self, _a: &mut App, t: &str) { if let Some(d) = &mut self.add { d.typed(t); } }
-    fn typing(&mut self) -> Option<&mut crate::app::Field> { self.add.as_mut().map(Add::field) }
-    fn cursor(&self, _a: &App, part: u32) -> u8 { if self.add.is_some() { Add::cursor(part) } else if part == 0 { 2 } else { 0 } }
+    fn key(&mut self, a: &mut App, e: &KeyEvent, m: ModifiersState) -> bool {
+        if let Some(d) = &mut self.add { let t = d.key(a, e, m, &self.have); return self.then(a, t); }
+        match &e.logical_key {
+            Key::Named(NamedKey::Escape) => if !self.query.text.is_empty() { self.query = Default::default(); self.top = 0; } else { return false; }
+            Key::Named(NamedKey::ArrowDown) => self.wheel(a, -36),
+            Key::Named(NamedKey::ArrowUp) => self.wheel(a, 36),
+            _ => { let was = self.query.text.len(); self.query.key(e, m); if self.query.text.len() != was { self.top = 0; } }
+        }
+        true
+    }
+    fn text(&mut self, _a: &mut App, t: &str) { if let Some(d) = &mut self.add { d.typed(t); } else { self.query.put(t); self.top = 0; } }
+    fn typing(&mut self) -> Option<&mut crate::app::Field> { if let Some(d) = &mut self.add { Some(d.field()) } else { Some(&mut self.query) } }
+    fn cursor(&self, _a: &App, part: u32) -> u8 { if self.add.is_some() { Add::cursor(part) } else if part == SEARCH { 1 } else if part == 0 { 2 } else { 0 } }
     fn wheel(&mut self, _a: &mut App, by: i32) { if let Some(d) = &mut self.add { return d.wheel(by); } self.top = (self.top - by).clamp(0, (self.tall - self.room).max(0)); }
     fn told(&mut self, a: &mut App, what: &str, v: Value) {
         if what == "hub" { if let Some(d) = &mut self.add { d.told(); } return; } if what != "speech" { return; }
@@ -420,12 +511,11 @@ impl Sheet for Models {
     fn tick(&mut self, a: &mut App, now: Instant) -> Option<Instant> { (a.dictate.down.is_some() || self.add.as_ref().is_some_and(Add::spins)).then(|| { a.all = true; now + Duration::from_millis(100) }) }
     fn tip(&self, a: &App, part: u32) -> Option<String> {
         if self.add.is_some() { return Add::tip(part); } if part == 1 { return Some("Close (Esc)".into()); }
-        if part == TAB_SINGLE { return Some("Use one fixed speech model".into()); }
-        if part == TAB_AUTO { return Some("Auto-detect spoken language with TinyLID".into()); }
-        if part == GET_LID { return Some(if a.dictate.down.as_ref().is_some_and(|d| d.name == tv_core::stt::TINYLID) { "Stop download".into() } else { "Download TinyLID (4 MB)".into() }); }
+        if part == AUTO_BTN { return Some(if a.mic_auto() { "Turn off automatic language detection".into() } else { "Automatically detect spoken language".into() }); }
+        if part == GET_LID { return Some("Stop download".into()); }
         if self.row(a, part, DROP).is_some() { return Some("Delete".into()); } let n = self.row(a, part, ROW)?; if a.dictate.down.as_ref().is_some_and(|d| d.name == n) { return Some("Stop the download".into()); }
-        if a.mic_auto() && self.have.contains(&n) && n != VOICE { return Some(if a.mic_in_pool(&n) { format!("Exclude {} from Auto (TinyLID)", label(&n)) } else { format!("Include {} in Auto (TinyLID)", label(&n)) }); }
-        if let Some(m) = a.dictate.one(&n) { return Some(format!("Use {} · {} · version {}", a.mic_name(&n), m.about, m.rev.get(..7).unwrap_or(""))); } Some(format!("{} {}", if n == VOICE || self.have.contains(&n) { "Use" } else { "Download" }, label(&n)))
+        if a.mic_auto() && self.have.contains(&n) && n != VOICE { return Some(if a.mic_in_pool(&n) { format!("Exclude {} from Auto-detect", clean_label(a, &n)) } else { format!("Include {} in Auto-detect", clean_label(a, &n)) }); }
+        if let Some(m) = a.dictate.one(&n) { return Some(format!("Use {} · {} · version {}", a.mic_name(&n), m.about, m.rev.get(..7).unwrap_or(""))); } Some(format!("{} {}", if n == VOICE || self.have.contains(&n) { "Use" } else { "Download" }, clean_label(a, &n)))
     }
 }
 fn streams_kind(n: &str, whisper: bool) -> bool { !whisper && n != VOICE }

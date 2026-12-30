@@ -76,9 +76,9 @@ impl Hear {
     fn drop_run(&mut self) { if let Some(r) = self.run.take() { r.stop.store(true, SeqCst); } }
     fn load_lid(&mut self) -> Result<(), (bool, String)> {
         if self.lid.is_some() { return Ok(()); }
-        if !tv_core::stt::tinylid_here() { return Err((false, "TinyLID language detector isn't downloaded.".into())); }
+        if !tv_core::stt::tinylid_here() { return Err((false, "Auto-detect language model isn't downloaded.".into())); }
         let (lid_path, vad_path) = tv_core::stt::tinylid_files();
-        let mut m = tinyasr::lid::Model::from_file(&lid_path).map_err(|e| (false, format!("Could not load TinyLID: {e}")))?;
+        let mut m = tinyasr::lid::Model::from_file(&lid_path).map_err(|e| (false, format!("Could not load language detector: {e}")))?;
         if let Ok(vad) = std::fs::read(&vad_path) { let _ = m.set_vad(&vad); }
         let threads = std::thread::available_parallelism().map_or(2, |n| n.get().clamp(1, 4));
         m.set_threads(threads);
@@ -107,7 +107,7 @@ impl Hear {
             let pool: Vec<PoolEntry> = v["pool"].as_array().into_iter().flatten().filter_map(|p| Some(PoolEntry {
                 id: p["id"].as_str()?.into(), kind: p["kind"].as_str()?.into(), label: p["label"].as_str().unwrap_or("").into(), lang: p["lang"].as_str().filter(|s| !s.is_empty()).map(Into::into),
             })).collect();
-            if pool.is_empty() { return Err((false, "No speech models are selected for Auto (TinyLID).".into())); }
+            if pool.is_empty() { return Err((false, "No speech models are selected for Auto-detect.".into())); }
             if pool.len() == 1 {
                 let p = &pool[0];
                 say(n, json!({ "is": "lang", "lang": p.lang.as_deref().unwrap_or("auto"), "model": p.id, "label": p.label }));

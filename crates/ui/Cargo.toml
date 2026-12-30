@@ -16,6 +16,7 @@ base64 = "0.22"
 winit = { version = "0.30", default-features = false, features = ["x11", "wayland", "wayland-dlopen", "rwh_06"] }
 softbuffer = { version = "0.4", default-features = false, features = ["x11", "x11-dlopen", "wayland", "wayland-dlopen"] }
 swash = "0.2"
+unicode-bidi = "0.3"
 miniz_oxide = "0.9"
 wuff = "0.2"
 resvg = { version = "0.45", default-features = false }
