@@ -33,7 +33,7 @@ fn st<'v>(v: &'v Value, k: &str) -> &'v str { v[k].as_str().unwrap_or("") }
 
 #[derive(PartialEq, Clone, Copy)] enum At { Opening, Live, Stopping }
 #[derive(Clone, Copy)] pub enum Then { Send, Schedule }
-struct Run { chat: String, at: At, name: String, auto: bool, lang: String, before: String, after: String, last_all: String, last_cur: usize, last_raw: String, skip: String, wrote: bool, level: f32, shown: f32, past: Vec<f32>, peak: f32, until: Option<Instant>, then: Option<Then> }
+struct Run { chat: String, at: At, name: String, auto: bool, lang: String, sync: LiveSync, wrote: bool, level: f32, shown: f32, past: Vec<f32>, peak: f32, until: Option<Instant>, then: Option<Then> }
 /// `label`: what it is called to the user. `stop`: it was told to end.
 struct Down { name: String, label: String, stop: bool, got: f64, total: f64, speed: f64, last: Option<(f64, Instant)>, since: Instant }
 /// `asks`: a question on the screen, and what a "no" to it does.
@@ -107,14 +107,14 @@ impl App {
                 if !tv_core::stt::tinylid_here() && self.dictate.down.is_none() { self.mic_fetch(tv_core::stt::TINYLID); }
                 return self.mic_models(Some(id));
             }
-            let d = &mut self.dictate; d.n += 1; d.rest = None; d.run = Some(Run { chat: id.into(), at: At::Opening, name: tv_core::stt::TINYLID.into(), auto: true, lang: "AUTO".into(), before: String::new(), after: String::new(), last_all: String::new(), last_cur: 0, last_raw: String::new(), skip: String::new(), wrote: false, level: 0.0, shown: 0.0, past: vec![], peak: 0.0, until: None, then: None });
+            let d = &mut self.dictate; d.n += 1; d.rest = None; d.run = Some(Run { chat: id.into(), at: At::Opening, name: tv_core::stt::TINYLID.into(), auto: true, lang: "AUTO".into(), sync: LiveSync::default(), wrote: false, level: 0.0, shown: 0.0, past: vec![], peak: 0.0, until: None, then: None });
             let v = json!({ "do": "start", "n": d.n, "name": tv_core::stt::TINYLID, "label": "Auto-detect", "kind": "auto", "pool": pool });
             if let Err(e) = self.mic_do(v) { self.mic_failed(false, &e); } self.redraw_chat(id); return;
         }
         let name = self.mic_model(Some(id)); let was = st(&self.set["threadSettings"], "dictation").to_owned();
         // The one that was chosen lost its files: say so once, and go on with what there is.
         if name != VOICE && hub::is_own(&was) && was != name { let l = self.mic_name(&name); self.mic_choose(&name); self.toast(Toast::new(Kind::Plain, "The speech model you chose isn't here any more").more(&format!("Dictation uses {l} instead."))); } if name != VOICE && !have.contains(&name) { return self.mic_models(Some(id)); }
-        let d = &mut self.dictate; d.n += 1; d.rest = None; d.run = Some(Run { chat: id.into(), at: At::Opening, name: name.clone(), auto: false, lang: String::new(), before: String::new(), after: String::new(), last_all: String::new(), last_cur: 0, last_raw: String::new(), skip: String::new(), wrote: false, level: 0.0, shown: 0.0, past: vec![], peak: 0.0, until: None, then: None });
+        let d = &mut self.dictate; d.n += 1; d.rest = None; d.run = Some(Run { chat: id.into(), at: At::Opening, name: name.clone(), auto: false, lang: String::new(), sync: LiveSync::default(), wrote: false, level: 0.0, shown: 0.0, past: vec![], peak: 0.0, until: None, then: None });
         let v = json!({ "do": "start", "n": d.n, "name": name, "label": self.mic_name(&name), "kind": match &*name { VOICE => "claude", n if tv_core::stt::is_tinyasr(n) => "tinyasr", n if self.mic_writes(n) => "whisper", _ => "vosk" } }); if let Err(e) = self.mic_do(v) { self.mic_failed(false, &e); } self.redraw_chat(id);
     }
     /// Whether it is a Whisper: those write down what was said between two pauses.
@@ -150,24 +150,14 @@ impl App {
             let Some(b) = self.asks.get(k) else { return }; let c = b.field.cur.min(b.field.text.len()); (b.field.text.clone(), b.field.span().map_or(c..c, |s| s.0..s.1))
         } else { let Some(c) = self.chats.get(&chat) else { return }; (c.edit.text.clone(), c.edit.sel()) };
         let Some(r) = &mut self.dictate.run else { return };
-        // If the user edited text or moved the cursor while dictating, re-anchor at their current edit.
-        if cur_text != r.last_all || cur_sel != (r.last_cur..r.last_cur) {
-            r.before = cur_text[..cur_sel.start].into(); r.after = cur_text[cur_sel.end..].into();
-            r.skip = r.last_raw.clone(); r.last_all = cur_text; r.last_cur = cur_sel.start; r.wrote = false;
-        }
-        let raw = [done, part].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" ");
-        let mut t = after_skip(&raw, &r.skip).to_owned(); r.last_raw = raw;
-        if t.is_empty() && !r.skip.is_empty() { return; }
-        let b = r.before.trim_end();
-        if b.is_empty() || b.ends_with(['.', '!', '?']) || r.before[b.len()..].contains('\n') { let mut i = t.chars(); if let Some(f) = i.next() { t = f.to_uppercase().chain(i).collect(); } }
-        let gap = |on: bool| if on && !t.is_empty() { " " } else { "" }; let head = format!("{}{}{t}", r.before, gap(!r.before.is_empty() && !r.before.ends_with(char::is_whitespace))); let all = format!("{head}{}{}", gap(!r.after.is_empty() && !r.after.starts_with(char::is_whitespace)), r.after);
-        r.last_all = all.clone(); r.last_cur = head.len();
-        if let Some(k) = r.chat.strip_prefix("ask:") { if let Some(b) = self.asks.get_mut(k) { b.field = crate::app::Field { cur: head.len(), text: all, ..Default::default() }; } self.caret(); self.all = true; return; } let Some(c) = self.chats.get_mut(&r.chat) else { return };
+        let Some((all, head, reanchored)) = r.sync.apply(&cur_text, cur_sel, done, part) else { return };
+        if reanchored { r.wrote = false; }
+        if let Some(k) = r.chat.strip_prefix("ask:") { if let Some(b) = self.asks.get_mut(k) { b.field = crate::app::Field { cur: head, text: all, ..Default::default() }; } self.caret(); self.all = true; return; } let Some(c) = self.chats.get_mut(&r.chat) else { return };
         // One undo takes all of it back.
-        if !std::mem::replace(&mut r.wrote, true) { c.edit.set(&all); } else { c.edit.text = all; } c.edit.cur = head.len(); c.edit.from = head.len(); c.news = true; let id = r.chat.clone(); self.keep_draft(&id); self.redraw_chat(&id);
+        if !std::mem::replace(&mut r.wrote, true) { c.edit.set(&all); } else { c.edit.text = all; } c.edit.cur = head; c.edit.from = head; c.news = true; let id = r.chat.clone(); self.keep_draft(&id); self.redraw_chat(&id);
     }
     fn mic_live(&mut self) {
-        let Some(r) = &mut self.dictate.run else { return }; if r.at != At::Opening { return; } let (text, s) = if let Some(b) = r.chat.strip_prefix("ask:").and_then(|k| self.asks.get(k)) { let c = b.field.cur.min(b.field.text.len()); (&b.field.text, b.field.span().map_or(c..c, |s| s.0..s.1)) } else { let Some(c) = self.chats.get(&r.chat) else { return }; (&c.edit.text, c.edit.sel()) }; r.at = At::Live; r.before = text[..s.start].into(); r.after = text[s.end..].into(); r.last_all = text.clone(); r.last_cur = s.start; r.last_raw.clear(); r.skip.clear(); self.all = true; let id = r.chat.clone();
+        let Some(r) = &mut self.dictate.run else { return }; if r.at != At::Opening { return; } let (text, s) = if let Some(b) = r.chat.strip_prefix("ask:").and_then(|k| self.asks.get(k)) { let c = b.field.cur.min(b.field.text.len()); (&b.field.text, b.field.span().map_or(c..c, |s| s.0..s.1)) } else { let Some(c) = self.chats.get(&r.chat) else { return }; (&c.edit.text, c.edit.sel()) }; r.at = At::Live; r.sync = LiveSync::start(text, s); self.all = true; let id = r.chat.clone();
         if self.set["notificationSound"] != false { crate::notices::play(crate::notices::Sound::Dictate); } self.redraw_chat(&id);
     }
     fn voice(&self, trust: bool) { let n = self.dictate.n; let bin = self.agents.found.as_ref().and_then(|f| f.get("claude").cloned().flatten()); std::thread::spawn(move || { let v = match bin { Some(b) => api("claude-voice:start", &[json!(b), json!(trust)]).unwrap_or_else(|e| json!({ "error": e })), None => json!({ "error": "Claude Code voice needs Claude Code installed." }) }; tell(Ev::Chat(String::new(), "mic", json!({ "is": "voice", "n": n, "v": v }))); }); }
@@ -519,6 +509,110 @@ impl Sheet for Models {
     }
 }
 fn streams_kind(n: &str, whisper: bool) -> bool { !whisper && n != VOICE }
+
+#[derive(Default, Clone, Debug)]
+struct LiveSync {
+    before: String,
+    after: String,
+    last_all: String,
+    last_sel: std::ops::Range<usize>,
+    /// Exact `(done, part)` values last rendered into `last_all`.
+    rendered_done: String,
+    rendered_part: String,
+    /// Committed prefix of `done` already baked into `before` by a user edit.
+    skip_done: String,
+    /// Volatile `part` words already baked into `before` at the moment of a user edit.
+    skip_part: String,
+}
+
+impl LiveSync {
+    fn start(text: &str, sel: std::ops::Range<usize>) -> Self {
+        let start = clamp_char(text, sel.start);
+        let end = clamp_char(text, sel.end).max(start);
+        Self { before: text[..start].to_owned(), after: text[end..].to_owned(), last_all: text.to_owned(), last_sel: start..end, ..Default::default() }
+    }
+    /// Applies a `(done, part)` update against the composer's live `(cur_text, cur_sel)`.
+    /// Returns `Some((new_text, new_cursor, reanchored))` when the composer should be updated.
+    fn apply(&mut self, cur_text: &str, cur_sel: std::ops::Range<usize>, done: &str, part: &str) -> Option<(String, usize, bool)> {
+        let mut reanchored = false;
+        if cur_text != self.last_all || cur_sel != self.last_sel {
+            let start = clamp_char(cur_text, cur_sel.start);
+            let end = clamp_char(cur_text, cur_sel.end).max(start);
+            self.before = cur_text[..start].to_owned();
+            self.after = cur_text[end..].to_owned();
+            self.skip_done = self.rendered_done.clone();
+            self.skip_part = self.rendered_part.clone();
+            self.last_all = cur_text.to_owned();
+            self.last_sel = start..end;
+            reanchored = true;
+        }
+        let (done_t, part_t) = (done.trim(), part.trim());
+        let (fresh_done, fresh_part) = if self.skip_done.is_empty() && self.skip_part.is_empty() {
+            (done_t, part_t)
+        } else {
+            let tail_done = after_done(done_t, &self.skip_done);
+            if self.skip_part.is_empty() {
+                (tail_done, part_t)
+            } else if tail_done.is_empty() {
+                ("", after_skip(part_t, &self.skip_part))
+            } else if tail_done.split_whitespace().count() >= self.skip_part.split_whitespace().count() {
+                let fresh = after_skip(tail_done, &self.skip_part);
+                let consumed = done_t.len().saturating_sub(fresh.len());
+                self.skip_done = done_t[..consumed].trim_end().to_owned();
+                self.skip_part.clear();
+                (fresh, part_t)
+            } else {
+                // Partial mid-sentence commit (e.g. CAP split) consumed only the front of `skip_part`.
+                self.skip_done = done_t.to_owned();
+                self.skip_part = after_skip(&self.skip_part, tail_done).to_owned();
+                ("", after_skip(part_t, &self.skip_part))
+            }
+        };
+        let mut t = [fresh_done, fresh_part].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" ");
+        if t.is_empty() && (!self.skip_done.is_empty() || !self.skip_part.is_empty()) { return None; }
+        if t.is_empty() && self.rendered_done.is_empty() && self.rendered_part.is_empty() { return None; }
+        let b = self.before.trim_end();
+        if b.is_empty() || b.ends_with(['.', '!', '?']) || self.before[b.len()..].contains('\n') {
+            let mut i = t.chars();
+            if let Some(f) = i.next() { t = f.to_uppercase().chain(i).collect(); }
+        }
+        let gap = |on: bool| if on && !t.is_empty() { " " } else { "" };
+        let head = format!("{}{}{t}", self.before, gap(!self.before.is_empty() && !self.before.ends_with(char::is_whitespace)));
+        let all = format!("{head}{}{}", gap(!self.after.is_empty() && !self.after.starts_with(char::is_whitespace)), self.after);
+        self.last_all = all.clone();
+        self.last_sel = head.len()..head.len();
+        self.rendered_done = done_t.to_owned();
+        self.rendered_part = part_t.to_owned();
+        Some((all, head.len(), reanchored))
+    }
+}
+
+fn clamp_char(s: &str, mut i: usize) -> usize {
+    i = i.min(s.len());
+    while i > 0 && !s.is_char_boundary(i) { i -= 1; }
+    i
+}
+fn norm_word(w: &str) -> String { w.trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase() }
+fn word_spans(s: &str) -> Vec<(usize, usize, String)> {
+    let mut out = Vec::new();
+    let mut start = None;
+    for (i, ch) in s.char_indices() {
+        if ch.is_whitespace() {
+            if let Some(a) = start.take() { out.push((a, i, norm_word(&s[a..i]))); }
+        } else if start.is_none() { start = Some(i); }
+    }
+    if let Some(a) = start { out.push((a, s.len(), norm_word(&s[a..]))); }
+    out
+}
+/// Returns the newly committed portion of `done` after `skip_done`.
+fn after_done<'a>(done: &'a str, skip_done: &str) -> &'a str {
+    let skip_done = skip_done.trim();
+    if skip_done.is_empty() { return done; }
+    if let Some(rest) = done.strip_prefix(skip_done) {
+        if rest.is_empty() || rest.starts_with(char::is_whitespace) { return rest.trim_start(); }
+    }
+    after_skip(done, skip_done)
+}
 /// Returns only the new dictated words spoken after `skip` was already absorbed by a manual edit.
 fn after_skip<'a>(raw: &'a str, skip: &str) -> &'a str {
     let skip = skip.trim();
@@ -526,14 +620,11 @@ fn after_skip<'a>(raw: &'a str, skip: &str) -> &'a str {
     if let Some(rest) = raw.strip_prefix(skip) {
         if rest.is_empty() || rest.starts_with(char::is_whitespace) { return rest.trim_start(); }
     }
-    let need = skip.split_whitespace().count();
-    let (mut seen, mut in_word) = (0, false);
-    for (i, ch) in raw.char_indices() {
-        if ch.is_whitespace() {
-            if in_word { seen += 1; in_word = false; if seen >= need { return raw[i..].trim_start(); } }
-        } else { in_word = true; }
-    }
-    ""
+    let sw: Vec<String> = skip.split_whitespace().map(norm_word).collect();
+    if sw.is_empty() { return raw; }
+    let rw = word_spans(raw);
+    if rw.len() <= sw.len() { return ""; }
+    raw[rw[sw.len() - 1].1..].trim_start()
 }
 #[cfg(test)] mod tests {
     use super::*;
@@ -549,9 +640,101 @@ fn after_skip<'a>(raw: &'a str, skip: &str) -> &'a str {
     #[test] fn live_edit_skip() {
         assert_eq!(after_skip("hello world", ""), "hello world");
         assert_eq!(after_skip("hello world how are you", "hello world"), "how are you");
+        assert_eq!(after_skip("Hello, world! How are you?", "hello world"), "How are you?");
         assert_eq!(after_skip("hello world", "hello world"), "");
         assert_eq!(after_skip("hello world now are you", "hello world how"), "are you");
         assert_eq!(after_skip("catalog is here", "cat"), "is here");
         assert_eq!(after_skip("hello", "hello world"), "");
+        assert_eq!(after_skip("مرحبا بكم في البرنامج", "مرحبا بكم"), "في البرنامج");
+    }
+    #[test] fn long_dictation_never_drops_committed_text() {
+        let mut s = LiveSync::start("", 0..0);
+        let mut text = String::new();
+        let mut sel = 0..0;
+        let mut done = String::new();
+        // Simulate 25 sentences with live streaming partials, revisions, and commits.
+        for i in 1..=25 {
+            let sentence = format!("Sentence number {i} has several spoken words.");
+            let words: Vec<&str> = sentence.split_whitespace().collect();
+            for k in 1..=words.len() {
+                let part = words[..k].join(" ");
+                if let Some((all, cur, _)) = s.apply(&text, sel.clone(), &done, &part) {
+                    text = all;
+                    sel = cur..cur;
+                }
+            }
+            // Simulate a mid-sentence partial revision shrinking by 1 word before committing.
+            let shrunk = words[..words.len() - 1].join(" ");
+            if let Some((all, cur, _)) = s.apply(&text, sel.clone(), &done, &shrunk) {
+                text = all;
+                sel = cur..cur;
+            }
+            if !done.is_empty() { done.push(' '); }
+            done.push_str(&sentence);
+            if let Some((all, cur, _)) = s.apply(&text, sel.clone(), &done, "") {
+                text = all;
+                sel = cur..cur;
+            }
+            // Every single previously committed sentence must still be present intact.
+            for j in 1..=i {
+                assert!(text.contains(&format!("Sentence number {j} has several spoken words.")), "missing sentence {j} at step {i}: {text}");
+            }
+        }
+        assert_eq!(text, done);
+    }
+    #[test] fn live_keyboard_edit_preserves_long_dictation_and_new_commits() {
+        let mut s = LiveSync::start("", 0..0);
+        let mut text = String::new();
+        let mut sel = 0..0;
+        // Sentence 1 committed, Sentence 2 in progress
+        let (all, _, _) = s.apply(&text, sel, "Hello world.", "how are").unwrap();
+        text = all;
+        assert_eq!(text, "Hello world. how are");
+
+        // User edits "Hello" -> "Hi" and puts cursor back at the end
+        text = text.replacen("Hello", "Hi", 1);
+        sel = text.len()..text.len();
+
+        // Partial temporarily shrinks ("how") -> must NOT clobber user's text or lose skip_part
+        assert!(s.apply(&text, sel.clone(), "Hello world.", "how").is_none());
+        assert_eq!(text, "Hi world. how are");
+
+        // Partial grows ("how are you") -> appends only "you"
+        let (all, cur, _) = s.apply(&text, sel, "Hello world.", "how are you").unwrap();
+        text = all; sel = cur..cur;
+        assert_eq!(text, "Hi world. how are you");
+
+        // Sentence 2 commits with capitalization + punctuation, Sentence 3 starts!
+        let (all, cur, _) = s.apply(&text, sel, "Hello world. How are you doing?", "Next sentence").unwrap();
+        text = all; sel = cur..cur;
+        assert_eq!(text, "Hi world. how are you doing? Next sentence");
+
+        // Sentence 3 commits, Sentence 4 starts — zero drift or word loss!
+        let (all, _, _) = s.apply(&text, sel, "Hello world. How are you doing? Next sentence works.", "And more").unwrap();
+        assert_eq!(all, "Hi world. how are you doing? Next sentence works. And more");
+    }
+    #[test] fn mid_sentence_partial_commit_after_edit_never_duplicates() {
+        let mut s = LiveSync::start("", 0..0);
+        let (mut text, _, _) = s.apply("", 0..0, "", "one two three four").unwrap();
+        assert_eq!(text, "One two three four");
+        // User edits "One" -> "First"
+        text = text.replacen("One", "First", 1);
+        let sel = text.len()..text.len();
+        // Engine freezes only the first 2 words ("one two") into `done` while "three four five" stays in `part`
+        let (all, cur, _) = s.apply(&text, sel, "one two", "three four five").unwrap();
+        assert_eq!(all, "First two three four five");
+        // Remaining sentence commits
+        let (all, _, _) = s.apply(&all, cur..cur, "one two three four five six.", "").unwrap();
+        assert_eq!(all, "First two three four five six.");
+    }
+    #[test] fn arabic_rtl_long_dictation_and_edit() {
+        let mut s = LiveSync::start("", 0..0);
+        let (mut text, _, _) = s.apply("", 0..0, "مرحبا بكم.", "هذا اختبار طويل").unwrap();
+        assert_eq!(text, "مرحبا بكم. هذا اختبار طويل");
+        // User appends a comma and space
+        text.push(' ');
+        let sel = text.len()..text.len();
+        let (all, _, _) = s.apply(&text, sel, "مرحبا بكم. هذا اختبار طويل جدا.", "والنص التالي").unwrap();
+        assert_eq!(all, "مرحبا بكم. هذا اختبار طويل جدا. والنص التالي");
     }
 }

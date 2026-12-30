@@ -192,7 +192,6 @@ mod tiny {
     use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
     use std::sync::mpsc::{channel, Sender};
     use std::sync::Arc;
-    use std::time::Instant;
 
     pub(super) fn append_words(out: &mut String, words: &[tinyasr::Word]) {
         for w in words {
@@ -202,18 +201,39 @@ mod tiny {
             out.push_str(t);
         }
     }
-    fn apply(events: Vec<tinyasr::Event>, done: &mut String, part: &mut String) {
+    pub(super) fn apply(events: Vec<tinyasr::Event>, done: &mut String, part: &mut String) {
+        let mut committed = false;
         for e in events {
             match e {
-                tinyasr::Event::Commit(words) => { append_words(done, &words); part.clear(); }
-                tinyasr::Event::Replace(words) => { done.clear(); append_words(done, &words); part.clear(); }
-                tinyasr::Event::Partial { open, tail } => { part.clear(); append_words(part, &open); append_words(part, &tail); }
+                tinyasr::Event::Commit(words) => { append_words(done, &words); part.clear(); committed = true; }
+                tinyasr::Event::Replace(words) => {
+                    let mut next = String::new();
+                    append_words(&mut next, &words);
+                    if !next.is_empty() { *done = next; }
+                    part.clear();
+                    committed = true;
+                }
+                tinyasr::Event::Partial { open, tail } => {
+                    let mut next = String::new();
+                    append_words(&mut next, &open);
+                    append_words(&mut next, &tail);
+                    // Never wipe a non-empty live partial to blank unless a Commit just moved its words into `done`.
+                    if !next.is_empty() || committed { *part = next; }
+                }
                 tinyasr::Event::Eou { .. } => {}
             }
         }
     }
+    pub(super) fn finish_events(events: Vec<tinyasr::Event>, done: &mut String, part: &mut String) {
+        let prev_done_len = done.len();
+        let prev_part = part.clone();
+        apply(events, done, part);
+        // If finish() produced no new committed text (e.g. short final fragment), keep the last live words instead of dropping them.
+        if done.len() == prev_done_len && !prev_part.trim().is_empty() { super::join(done, &prev_part); }
+        part.clear();
+    }
 
-    pub struct Model { models: Arc<tinyasr::Models>, lang: String, threads: usize }
+    pub struct Model { models: Arc<tinyasr::Models>, lang: String }
     impl Model {
         pub fn load(id: &str) -> Result<Model, String> {
             let (asr, vad, lang) = tv_core::stt::tinyasr_files(id).ok_or("Unknown TinyASR speech model.")?;
@@ -221,29 +241,36 @@ mod tiny {
             let mut models = tinyasr::Models::load_file(&asr, &vad).map_err(|e| format!("Could not load TinyASR model: {e}"))?;
             let threads = std::thread::available_parallelism().map_or(2, |n| n.get().clamp(1, 4));
             models.set_threads(threads);
-            Ok(Model { models: Arc::new(models), lang: lang.into(), threads })
+            Ok(Model { models: Arc::new(models), lang: lang.into() })
         }
         pub fn listen(&self, n: u64) -> Result<Rec, String> {
             let (tx, rx) = channel::<Vec<f32>>();
             let (ready_tx, ready_rx) = channel::<Result<(), String>>();
             let abort = Arc::new(AtomicBool::new(false));
-            let (models, lang, threads, abort_w) = (self.models.clone(), self.lang.clone(), self.threads, abort.clone());
+            let (models, lang, abort_w) = (self.models.clone(), self.lang.clone(), abort.clone());
             let join = std::thread::spawn(move || {
-                let started = Instant::now();
-                let opts = tinyasr::Options { clock: Some(Box::new(move || started.elapsed().as_secs_f64())), low_cpu: threads <= 4, ..Default::default() };
+                // Use full beam search (beam=4) and full 30s EOU window; only enable low_cpu on single-core CPUs.
+                let cpus = std::thread::available_parallelism().map_or(2, |n| n.get());
+                let opts = tinyasr::Options { beam: tinyasr::DEFAULT_BEAM, low_cpu: cpus <= 1, ..Default::default() };
                 let mut session = match tinyasr::Session::new(&models, &lang, opts) {
                     Ok(s) => { let _ = ready_tx.send(Ok(())); s }
                     Err(e) => { let _ = ready_tx.send(Err(e)); return; }
                 };
                 let (mut done, mut part, mut told) = (String::new(), String::new(), (String::new(), String::new()));
-                for chunk in rx {
+                while let Ok(mut buf) = rx.recv() {
                     if abort_w.load(SeqCst) { return; }
-                    apply(session.push(&chunk), &mut done, &mut part);
+                    // Coalesce queued chunks (up to 1 s per push) so Auto replay or slow re-decodes don't spam stale partials.
+                    while buf.len() < super::RATE as usize {
+                        match rx.try_recv() {
+                            Ok(more) => buf.extend_from_slice(&more),
+                            Err(_) => break,
+                        }
+                    }
+                    apply(session.push(&buf), &mut done, &mut part);
                     if told.0 != done || told.1 != part { told = (done.clone(), part.clone()); say(n, json!({ "is": "text", "done": done, "part": part })); }
                 }
                 if abort_w.load(SeqCst) { return; }
-                apply(session.finish(), &mut done, &mut part);
-                part.clear();
+                finish_events(session.finish(), &mut done, &mut part);
                 if told.0 != done || !told.1.is_empty() { say(n, json!({ "is": "text", "done": done, "part": "" })); }
             });
             ready_rx.recv().map_err(|_| "TinyASR failed to start.".to_owned())??;
@@ -434,5 +461,37 @@ mod mic {
         // Falls back to Whisper on low confidence or unmatched language
         assert_eq!(pick_pool(&pool, Some(("ja", 0.95))).id, "whisper-tiny-multilingual");
         assert_eq!(pick_pool(&pool, Some(("en", 0.15))).id, "whisper-tiny-multilingual");
+    }
+    #[test] fn tiny_apply_and_finish_never_drop_text() {
+        let w = |text: &str| tinyasr::Word { text: text.into(), start: 0.0, end: 0.1, join: false };
+        let (mut done, mut part) = (String::new(), String::new());
+        // 30 sentences of streaming Partial -> blank glitch -> Commit
+        for i in 1..=30 {
+            let s = format!("Sentence {i}.");
+            tiny::apply(vec![tinyasr::Event::Partial { open: vec![w("Sentence")], tail: vec![w(&format!("{i}"))] }], &mut done, &mut part);
+            assert_eq!(part, format!("Sentence {i}"));
+            // A spurious empty Partial without Commit must NOT erase the live partial
+            tiny::apply(vec![tinyasr::Event::Partial { open: vec![], tail: vec![] }], &mut done, &mut part);
+            assert_eq!(part, format!("Sentence {i}"));
+            // Commit moves sentence into done and clears part
+            tiny::apply(vec![tinyasr::Event::Commit(vec![w("Sentence"), w(&format!("{i}."))]), tinyasr::Event::Partial { open: vec![], tail: vec![] }], &mut done, &mut part);
+            assert!(part.is_empty());
+            assert!(done.contains(&s), "missing {s} in {done}");
+        }
+        // Empty Replace must never wipe committed text
+        let before = done.clone();
+        tiny::apply(vec![tinyasr::Event::Replace(vec![])], &mut done, &mut part);
+        assert_eq!(done, before);
+        // Trailing partial words are preserved if finish() emits no Commit
+        tiny::apply(vec![tinyasr::Event::Partial { open: vec![w("final")], tail: vec![w("words")] }], &mut done, &mut part);
+        tiny::finish_events(vec![], &mut done, &mut part);
+        assert!(done.ends_with("final words"), "finish dropped trailing part: {done}");
+        assert!(part.is_empty());
+        // If finish() DOES emit Commit, no duplication occurs
+        let mut d2 = String::from("First.");
+        let mut p2 = String::from("second words");
+        tiny::finish_events(vec![tinyasr::Event::Commit(vec![w("Second"), w("words.")])], &mut d2, &mut p2);
+        assert_eq!(d2, "First. Second words.");
+        assert!(p2.is_empty());
     }
 }
