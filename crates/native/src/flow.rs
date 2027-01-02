@@ -19,6 +19,8 @@ pub enum Op {
     Fill(Rect, Rgb), Round(Rect, f32, Rgb), Frame(Rect, f32, Rgb), Dash(Rect, f32, Rgb), Icon(f32, f32, u32, f32, Rgb), Logo(i32, i32, i32, String, Rgb), Pic(Rect, f32, bool, Rc<str>), Spin(f32, f32, f32, Rgb), Path(Vec<(f32, f32)>, f32, Rgb), Shine { x: f32, base: i32, t: Box<str>, weight: usize, size: f32 },
     /// While the mouse is in the place: the first; else the second.
     Over(Rect, Vec<Op>, Vec<Op>),
+    /// A part of a chip without words: marked with the text from one place to another.
+    Sel(Rect, u32, u32),
     /// Seen while the mouse is in any of the places: the line under a link that goes over several lines.
     Links(Vec<Rect>, Vec<Op>),
     /// A thing with its own scrolling.
@@ -205,16 +207,23 @@ impl<'a> Lay<'a> {
         let runs: Vec<Run> = std::mem::take(runs);
         // What a link stands on, in its colour: one for each line it is on, whatever its words look like. The mouse draws a line around it.
         let under = if l.sent { mix(self.t.bg, self.t.fg, 0.09) } else { self.t.bg };
-        let mut i = 0; while i < runs.len() {
-            let a = &runs[i]; let n = runs[i..].iter().take_while(|r| r.link == a.link).count(); let z = &runs[i + n - 1]; i += n; let Some(to) = a.st.link.as_deref().filter(|_| a.link > 0) else { continue };
+        let mut pills: Vec<(usize, usize, Rect)> = vec![]; let mut i = 0; while i < runs.len() {
+            let from_run = i; let a = &runs[i]; let n = runs[i..].iter().take_while(|r| r.link == a.link).count(); let z = &runs[i + n - 1]; i += n; let Some(to) = a.st.link.as_deref().filter(|_| a.link > 0) else { continue };
             let c = chip(a.st.chip.as_ref(), to, self.t).c; let from = if a.lead > 0.0 { a.x - a.lead } else { a.x - 3.0 * k }; let end = if z.shuts && z.ends.1 { z.x + z.w + chips::PAD * k } else { let t = z.t.trim_end_matches(' '); z.x + if t.len() < z.t.len() && z.pic.is_none() { self.f.line(t, weight(&z.st, l), if z.st.small { l.size * 0.85 * k } else { l.size * k }).1 } else { z.w } + 3.0 * k };
-            let h = (l.size * 1.42 * k).min(lh - k).round(); let b = Rect::new((x0 + from).round() as i32, (y + (lh - h) / 2.0).round() as i32, (end - from).round() as i32, h as i32); if b.w < self.z(6.0) { continue; }
+            let h = (l.size * 1.42 * k).min(lh - k).round(); let left = (x0 + from).round() as i32; /* Its end is where what follows begins. */ let b = Rect::new(left, (y + (lh - h) / 2.0).round() as i32, (x0 + end).round() as i32 - left, h as i32); if b.w < self.z(6.0) { continue; } pills.push((from_run, i - 1, b));
             self.p.ops.push(Op::Round(b, 6.0 * k, chips::ground(c, under))); if let Some(s) = self.spots.get_mut(a.link - 1) { s.0.push(b); s.1.push(Op::Frame(b, 6.0 * k, mix(under, c, 0.6))); }
         }
-        for r in runs {
+        let mut told = (0, 0); for (i, r) in runs.into_iter().enumerate() {
             let x = x0 + r.x; let mono = r.st.code || r.st.math; let size = if r.st.small { l.size * 0.85 } else if r.st.code { l.size - 1.0 } else { l.size };
-            let base = self.base(y, l.lh, l.size, false); let at = self.note(r.whole.as_ref().unwrap_or(&r.t)); let whole = r.whole.as_ref().map_or(0, |t| t.len() as u32);
+            let base = self.base(y, l.lh, l.size, false); let tail = r.whole.as_deref() == Some(""); let at = self.note(r.whole.as_ref().unwrap_or(&r.t)); let whole = r.whole.as_ref().map_or(0, |t| t.len() as u32);
             if let Some((key, w, h, b)) = r.pic { self.p.ops.push(Op::Pic(Rect::new(x.round() as i32, base - b.round() as i32, w.round() as i32, h.round() as i32), -1.0, false, key)); continue; }
+            // A chip is marked with its icon and to its edges, not only its words.
+            if let Some((a, z, b)) = pills.iter().find(|p| p.0 <= i && i <= p.1) {
+                let (n, all) = (self.p.text.len() as u32, whole > 0); if !tail { told = (at, n); } let (f, e) = told; let one = |p: u32| (p, p + 1); let (first, last) = if all || tail { (told, told) } else { (one(f), one(e.max(f + 1) - 1)) };
+                let px = l.size * k; let (l, m, w) = (b.x, x.round() as i32, (x + r.w).floor() as i32); let end = b.x + b.w; let mut put = |x: i32, to: i32, p: (u32, u32)| if to > x { self.p.ops.push(Op::Sel(Rect::new(x, base - (px * 1.15) as i32, to - x, (px * 1.55) as i32), p.0, p.1)); };
+                if tail { put(m - (4.0 * k).ceil() as i32, if i == *z { end } else { w }, told); } else { if i == *a { put(l, m, first); } if i == *z { put(w, end, last); } }
+            }
+            let at = if tail { NONE } else { at };
             let of = r.st.link.as_deref().map(|to| chip(r.st.chip.as_ref(), to, self.t)); let web = r.st.link.as_deref().is_some_and(chips::is_web);
             let c = if let Some(o) = &of { chips::ink(o.c, self.t) } else if r.st.strike { self.t.muted } else { l.c };
             if r.st.code {
@@ -429,7 +438,7 @@ fn slide(o: &mut Op, dx: f32, dy: i32, by: u32) {
         Op::Text { x, base, at, .. } | Op::Mono { x, base, at, .. } => { *x += dx; *base += dy; if *at != NONE { *at += by; } }
         Op::Shine { x, base, .. } => { *x += dx; *base += dy; }
         Op::Fill(r, _) | Op::Round(r, ..) | Op::Frame(r, ..) | Op::Dash(r, ..) | Op::Pic(r, ..) | Op::Live(r, _) | Op::Fig { r, .. } => mv(r), Op::Icon(x, y, ..) | Op::Spin(x, y, ..) => { *x += dx; *y += dy as f32; } Op::Logo(x, y, ..) => { *x += ix; *y += dy; }
-        Op::Path(p, ..) => for q in p { q.0 += dx; q.1 += dy as f32; }, Op::Over(r, a, b) => { mv(r); for o in a.iter_mut().chain(b) { slide(o, dx, dy, by); } } Op::Links(l, a) => { l.iter_mut().for_each(mv); for o in a { slide(o, dx, dy, by); } } Op::Box(b) => { mv(&mut b.r); b.text.0 += by as usize; b.text.1 += by as usize; }
+        Op::Path(p, ..) => for q in p { q.0 += dx; q.1 += dy as f32; }, Op::Over(r, a, b) => { mv(r); for o in a.iter_mut().chain(b) { slide(o, dx, dy, by); } } Op::Sel(r, a, b) => { mv(r); *a += by; *b += by; } Op::Links(l, a) => { l.iter_mut().for_each(mv); for o in a { slide(o, dx, dy, by); } } Op::Box(b) => { mv(&mut b.r); b.text.0 += by as usize; b.text.1 += by as usize; }
     }
 }
 fn shift(p: &mut Part, dx: i32, dy: i32, by: u32) { for o in &mut p.ops { slide(o, dx as f32, dy, by); } for h in &mut p.hits { h.0.x += dx; h.0.y += dy; } for h in &mut p.tips { h.0.x += dx; h.0.y += dy; } for h in &mut p.live { h.0.x += dx; h.0.y += dy; } }
@@ -490,6 +499,7 @@ fn draw(ops: &[Op], cv: &mut Canvas, ox: i32, oy: i32, n: &mut Now, mouse: Optio
                 let w = cv.width(t, *weight, *size) as f32; let at = (n.time / 1.8).fract(); let mid = w * (at * 2.5 - 0.75); let (mut px, mut cur) = (*x, String::new());
                 for (i, ch) in t.char_indices() { cur.push(ch); let nx = x + cv.width(&t[..i + ch.len_utf8()], *weight, *size) as f32; let d = ((px - x + nx - x) / 2.0 - mid).abs() / (w * 0.375).max(1.0); cv.text(px.round() as i32 + ox, base + oy, &cur, *weight, *size, mix(n.t.fg, n.t.dim, d.min(1.0))); cur.clear(); px = nx; } }
             Op::Fill(r, c) => if seen(r) { cv.fill(at(r), *c); },
+            Op::Sel(r, from, to) => if seen(r) && sel.is_some_and(|s| s.0 < *to as usize && s.1 > *from as usize) { cv.fill(at(r), n.sel_c); },
             Op::Round(r, rad, c) => if seen(r) { let (rad, p) = if *rad < 0.0 { (r.w as f32 / 2.0, 2.0) } else { (*rad, 4.0) }; cv.round(at(r), rad, *c, 1.0, p); },
             Op::Dash(r, rad, c) => if seen(r) { cv.dashed(at(r), *rad, n.k, *c); },
             Op::Frame(r, rad, c) => if seen(r) { if *rad < 0.0 { cv.ring(at(r), n.k.max(1.0), *c); } else { cv.frame(at(r), *rad, n.k, *c); } },
@@ -591,6 +601,10 @@ pub fn place(p: &Part, f: &mut Fonts, x: i32, y: i32, slid: &HashMap<String, (i3
         // A label somebody wrote stays; code in one is no code.
         let p = lay("[`x.rs`](src/x.rs) and [my words](https://example.com/a)", 600.0); assert_eq!(shown(&p), "x.rs and my words"); assert!(!p.ops.iter().any(|o| matches!(o, Op::Mono { .. })));
         let p = lay(&format!("| a | b |\n|---|---|\n| one | {u} |"), 600.0); let at = p.text.find("github").unwrap(); let (a, b) = p.whole(at, at + 6); assert_eq!(&p.text[a..b], u);
+    }
+    #[test] fn a_chip_is_marked_to_its_edges() {
+        for src in ["a https://github.com/a/b/pull/7 b", "a [x y](src/x.rs) b"] { let p = lay(src, 600.0); let pill = p.ops.iter().find_map(|o| if let Op::Round(r, ..) = o { Some(*r) } else { None }).unwrap(); let l: Vec<_> = p.ops.iter().filter_map(|o| if let Op::Sel(r, a, b) = o { Some((*r, *a as usize, *b as usize)) } else { None }).collect();
+            assert_eq!(l.len(), 2); assert_eq!((l[0].0.x, l[1].0.x + l[1].0.w), (pill.x, pill.x + pill.w)); let (from, to) = (2, p.text.trim_end().len() - 2); assert!(l.iter().all(|s| s.1 >= from && s.2 <= to && s.1 < s.2), "{l:?}"); }
     }
     #[test] fn a_link_over_lines_stands_on_each() {
         let p = lay("before [a label of **many bold** words that does not fit on one line at all](https://example.com) after", 160.0); let l: Vec<&Rect> = p.ops.iter().filter_map(|o| if let Op::Round(r, ..) = o { Some(r) } else { None }).collect();
