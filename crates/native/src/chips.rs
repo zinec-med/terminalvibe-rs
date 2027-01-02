@@ -3,7 +3,7 @@ use crate::flow::{self, file_icon};
 use crate::theme::{dark, mix, Rgb, Theme};
 use serde_json::Value;
 
-/// `name`: what an address shows when it is its own label. `site`: the site's own icon stands there, once it is known.
+/// `name`: what an address shows when it is its own label. `site`: the site's own icon stands there once it is known, `icon` until then.
 #[derive(Clone, PartialEq, Debug)] pub struct Chip { pub icon: &'static str, pub c: Rgb, pub name: Option<String>, pub site: bool }
 /// Around what a chip shows, its icon, and where its words begin: in points.
 pub const PAD: f32 = 5.0; pub const ICON: f32 = 13.0; pub const LEAD: f32 = PAD + ICON + 4.0;
@@ -43,7 +43,7 @@ fn web(u: &str, d: bool) -> Chip {
     let host = low.strip_prefix("www.").unwrap_or(&low); let bare = host.rsplit_once(':').filter(|p| p.1.bytes().all(|b| b.is_ascii_digit())).map_or(host, |p| p.0);
     let path = tail.split(['?', '#']).next().unwrap_or(""); let hash = tail.split_once('#').map_or("", |x| x.1); let segs: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect(); let last = segs.last().copied().unwrap_or("");
     let plain = { let all = format!("{host}{}", segs.iter().map(|s| format!("/{s}")).collect::<String>()); if all.chars().count() > 44 && segs.len() > 1 { format!("{host}/…/{last}") } else { all } };
-    let of = |icon, h: Hue| Chip { icon, c: h.of(d), name: Some(plain.clone()), site: false }; let named = |icon, h: Hue, n: String| Chip { name: Some(n), ..of(icon, h) };
+    let of = |icon, h: Hue| Chip { icon, c: h.of(d), name: Some(plain.clone()), site: true }; let named = |icon, h: Hue, n: String| Chip { name: Some(n), ..of(icon, h) };
     let on = |l: &[&str]| l.iter().any(|h| bare == *h || bare.strip_suffix(h).is_some_and(|r| r.ends_with('.')));
     // This computer, or one beside it.
     let mut ip = bare.split('.').map(|n| n.parse::<u8>().ok()); let ip = (ip.next().flatten(), ip.next().flatten(), ip.next().flatten(), ip.next().flatten(), ip.next());
@@ -74,17 +74,23 @@ fn web(u: &str, d: bool) -> Chip {
     if on(&["arxiv.org", "doi.org", "scholar.google.com", "acm.org", "ieee.org", "nature.com"]) { return of("graduation-cap", Hue::Teal); }
     if on(&["maps.google.com", "maps.app.goo.gl", "openstreetmap.org"]) || on(&["google.com"]) && first == "maps" { return of("map-pin", Hue::Green); }
     if ["docs.", "doc.", "developer.", "developers.", "devdocs.", "learn.", "wiki.", "help.", "support.", "api.", "reference."].iter().any(|p| bare.starts_with(p)) || on(&["docs.rs", "readthedocs.io", "readthedocs.org", "wikipedia.org", "mdn.io", "man7.org", "w3.org", "ietf.org", "rfc-editor.org", "gitbook.io", "cppreference.com"]) || matches!(first, "docs" | "doc" | "documentation" | "wiki" | "manual" | "reference") { return of("book-open", Hue::Blue); }
-    Chip { site: true, ..of("globe", Hue::Cyan) }
+    of("globe", Hue::Cyan)
 }
-/// GitHub and the others that hold repositories: a pull request, an issue, a commit, a file.
+/// GitHub and the others that hold repositories. A repository has the site's icon; a pull request, an issue, a commit or a file in it has its own: they would all look the same.
 fn code(host: &str, segs: &[&str], hash: &str, of: &dyn Fn(&'static str, Hue) -> Chip, named: &dyn Fn(&'static str, Hue, String) -> Chip, d: bool) -> Option<Chip> {
     if host == "gist.github.com" { return Some(of("file-code", Hue::Grey)); }
     let (lab, hue) = match host { "github.com" => (false, Hue::Grey), "bitbucket.org" => (false, Hue::Blue), "codeberg.org" | "gitea.com" => (false, Hue::Sky), h if h == "gitlab.com" || h.starts_with("gitlab.") => (true, Hue::Orange), _ => return None };
     // GitLab's projects can lie in groups of groups: a "-" ends the name.
     let (at, more) = match segs.iter().position(|s| *s == "-") { Some(i) if lab && i > 1 => (&segs[..i], &segs[i + 1..]), _ => segs.split_at(segs.len().min(2)) };
     if at.len() < 2 || matches!(at[0], "orgs" | "features" | "settings" | "marketplace" | "topics" | "sponsors" | "about" | "login" | "apps" | "explore" | "search" | "users") { return Some(of(if at.len() == 1 { "user" } else { "folder-git" }, hue)); }
-    let repo = at.join("/"); let n = more.get(1).copied().unwrap_or(""); let num = !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()); let short = |s: &str| s.chars().take(7).collect::<String>();
-    Some(match more.first().copied().unwrap_or("") {
+    let repo = at.join("/"); let n = more.get(1).copied().unwrap_or(""); let num = !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit());
+    if matches!(more.first().copied().unwrap_or(""), "pull" | "pulls" | "pull-requests" | "merge_requests" | "issues" | "work_items" | "commit" | "commits" | "compare" | "discussions" | "actions" | "pipelines" | "jobs" | "releases" | "tags" | "wiki" | "blob" | "raw" | "blame" | "src" | "tree" | "branches") { let c = part(&repo, more, n, num, lab, hash, hue, named, d); return Some(Chip { site: false, ..c }); }
+    Some(named("folder-git", hue, repo))
+}
+#[allow(clippy::too_many_arguments)]
+fn part(repo: &str, more: &[&str], n: &str, num: bool, lab: bool, hash: &str, hue: Hue, named: &dyn Fn(&'static str, Hue, String) -> Chip, d: bool) -> Chip {
+    let short = |s: &str| s.chars().take(7).collect::<String>();
+    match more.first().copied().unwrap_or("") {
         "pull" | "pulls" | "pull-requests" | "merge_requests" => named("git-pull-request", Hue::Purple, if !num { format!("{repo} pull requests") } else if lab { format!("{repo}!{n}") } else { format!("{repo}#{n}") }),
         "issues" | "work_items" => named("circle-dot", Hue::Green, if num { format!("{repo}#{n}") } else { format!("{repo} issues") }),
         "commit" | "commits" => named("git-commit", Hue::Yellow, if n.len() >= 7 && n.bytes().all(|b| b.is_ascii_hexdigit()) { format!("{repo}@{}", short(n)) } else { format!("{repo} commits") }),
@@ -94,8 +100,8 @@ fn code(host: &str, segs: &[&str], hash: &str, of: &dyn Fn(&'static str, Hue) ->
         "wiki" => named("book-open", Hue::Blue, format!("{repo} wiki")),
         "blob" | "raw" | "blame" | "src" if more.len() > 2 => { let f = more[more.len() - 1]; let (icon, c) = file_icon(f, d); let line = hash.strip_prefix('L').map(|l| l.chars().take_while(|c| c.is_ascii_digit()).collect::<String>()).filter(|l| !l.is_empty()).map_or(String::new(), |l| format!(":{l}")); Chip { icon, c, name: Some(format!("{f}{line}")), site: false } }
         "tree" if more.len() > 2 => Chip { c: flow::folder(d), ..named("folder", hue, format!("{repo}/{}", more[2..].join("/"))) }, "tree" | "branches" => named("git-branch", Hue::Cyan, if n.is_empty() { format!("{repo} branches") } else { format!("{repo} {n}") }),
-        _ => named("folder-git", hue, repo),
-    })
+        _ => named("folder-git", hue, repo.into()),
+    }
 }
 
 #[cfg(test)] mod tests {
@@ -110,6 +116,10 @@ fn code(host: &str, segs: &[&str], hash: &str, of: &dyn Fn(&'static str, Hue) ->
             ("https://www.npmjs.com/package/@a/b", "package", "@a/b"), ("https://linear.app/acme/issue/ENG-12/a-title", "square-kanban", "ENG-12"), ("https://docs.google.com/spreadsheets/d/1/edit", "file-xls", "Google Sheet"), ("https://x.com/a/status/1", "at", "x.com/a/status/1"), ("https://example.com/a/spec.PDF?v=2", "file-pdf", "spec.PDF"),
             ("https://example.com", "globe", "example.com"), ("https://notx.com/a", "globe", "notx.com/a"), ("https://example.com/some/very/long/path/that/keeps/going?with=query", "globe", "example.com/…/going"), ("https://", "globe", ""), ("https://é.example/ü", "globe", "é.example/ü"),
         ] { assert_eq!(at(u), (icon, name.to_owned()), "{u}"); }
+    }
+    #[test] fn sites_have_their_own_icon() {
+        for u in ["https://claude.ai/code/session_1", "https://www.youtube.com/watch?v=1", "https://docs.rs/serde", "https://github.com/a/b", "https://github.com/a", "https://linear.app/a/issue/ENG-1", "https://www.npmjs.com/package/x", "http://localhost:3000", "https://example.com"] { assert!(web(u, true).site, "{u}"); }
+        for u in ["https://github.com/a/b/pull/1", "https://github.com/a/b/issues/1", "https://github.com/a/b/commit/0123456789", "https://github.com/a/b/blob/main/x.rs", "https://example.com/a.pdf", "https://docs.google.com/spreadsheets/d/1"] { assert!(!web(u, true).site, "{u}"); }
     }
     #[test] fn what_is_no_address() {
         let t = crate::theme::of(&serde_json::json!({})); let i = |l: &str| link(l, &t).icon;

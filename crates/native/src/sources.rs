@@ -20,10 +20,11 @@ pub fn origin(l: &str) -> Option<&str> { let at = l.find("://")? + 3; let n = l[
 /// How a site's icon is called among the logos.
 pub fn site(l: &str) -> Option<String> { origin(l).map(|o| format!("site:{o}")) }
 fn host(l: &str) -> &str { let h = origin(l).map_or(l, |o| &o[o.find("://").unwrap() + 3..]); let h = h.rsplit('@').next().unwrap_or(h); let h = h.rsplit_once(':').filter(|p| p.1.bytes().all(|b| b.is_ascii_digit())).map_or(h, |p| p.0); h.strip_prefix("www.").unwrap_or(h) }
-/// A drawing in one gray with nothing around it is drawn in the text's colour.
+/// A drawing in one gray with nothing around it is drawn in the text's colour. One in many grays is a picture.
 pub fn plain(p: &crate::pics::Pic) -> bool {
     let px = crate::logos::fit(&p.px, p.w as usize, p.h as usize, 32); let clear = px.chunks(4).filter(|c| c[3] < 40).count();
-    clear * 10 > 32 * 32 && !px.chunks(4).any(|c| c[3] >= 40 && c[0].max(c[1]).max(c[2]) - c[0].min(c[1]).min(c[2]) > 28)
+    let (lo, hi) = px.chunks(4).filter(|c| c[3] > 200).fold((255, 0), |a, c| (c[1].min(a.0), c[1].max(a.1)));
+    clear * 10 > 32 * 32 && hi.saturating_sub(lo) < 64 && !px.chunks(4).any(|c| c[3] >= 40 && c[0].max(c[1]).max(c[2]) - c[0].min(c[1]).min(c[2]) > 28)
 }
 
 /// Every web page a reply names, once: address and title.
@@ -56,8 +57,8 @@ impl App {
     pub fn site_came(&mut self, o: String, p: Option<crate::pics::Pic>) { if p.is_some() { for c in self.chats.values_mut() { c.news = true; } if self.sheet.is_some() { self.all = true; } } self.logos.learn_site(o, p); }
     pub fn show_sources(&mut self, chat: &str, l: Vec<(String, String)>) { if !l.is_empty() { self.open_sheet(Box::new(Sources { chat: chat.into(), l, field: Field::default(), at: 0, top: 0, tall: 0, seen: Rect::default(), follow: false })); } }
 }
-/// A site's icon, or the globe.
-pub fn draw(a: &mut App, cv: &mut Canvas, x: i32, y: i32, n: i32, globe: f32, l: &str, c: u32) { match site(l).and_then(|s| a.logos.get(&s, n).map(|l| match l { Logo::Shape(m) => Logo::Shape(m.clone()), Logo::Picture(p) => Logo::Picture(p.clone()) })) { Some(l) => cv.logo(x, y, n, &l, c), None => cv.icon(x as f32 + n as f32 / 2.0, y as f32 + n as f32 / 2.0, icon("globe"), globe, c, false) } }
+/// A site's icon, or the one that stands in for it.
+pub fn draw(a: &mut App, cv: &mut Canvas, x: i32, y: i32, n: i32, other: (&str, f32, u32), l: &str, c: u32) { match site(l).and_then(|s| a.logos.get(&s, n).map(|l| match l { Logo::Shape(m) => Logo::Shape(m.clone()), Logo::Picture(p) => Logo::Picture(p.clone()) })) { Some(l) => cv.logo(x, y, n, &l, c), None => cv.icon(x as f32 + n as f32 / 2.0, y as f32 + n as f32 / 2.0, icon(other.0), other.1, other.2, false) } }
 
 /// `at`: which of those that match is chosen.
 pub struct Sources { chat: String, l: Vec<(String, String)>, field: Field, at: usize, top: i32, tall: i32, seen: Rect, follow: bool }
@@ -78,7 +79,7 @@ impl Sheet for Sources {
         if l.is_empty() { let s = "No sources match."; let n = cv.width(s, REGULAR, 12.0 * k); cv.text(list.x + (list.w - n) / 2, y0 + z(33.0), s, REGULAR, 12.0 * k, t.dim); }
         for (n, i) in l.iter().enumerate() {
             let b = Rect::new(list.x + z(4.0), y0 + z(4.0) + n as i32 * rh - self.top, list.w - z(8.0), rh); if b.y + rh <= list.y || b.y >= list.y + list.h { continue; } let (u, name) = &self.l[*i]; let name = if name.is_empty() { host(u) } else { name };
-            if n == self.at { cv.round(b, 10.0 * k, t.hover, 1.0, 4.0); } draw(a, cv, b.x + z(10.0), b.y + z(8.0), z(16.0), 14.0 * k, u, t.muted);
+            if n == self.at { cv.round(b, 10.0 * k, t.hover, 1.0, 4.0); } draw(a, cv, b.x + z(10.0), b.y + z(8.0), z(16.0), ("globe", 14.0 * k, t.muted), u, t.muted);
             let room = b.w - z(56.0); let cell = 11.5 * k * 0.6; let hw = ((host(u).chars().count() as f32 * cell).ceil() as i32).min((b.w - z(20.0)) * 45 / 100); let x = b.x + z(36.0); cv.fit(x, b.y + z(20.5), room - hw, name, MEDIUM, 13.0 * k, t.fg); crate::view::mono(cv, b.x + b.w - z(10.0) - hw, b.y + z(20.0), hw + one, host(u), 11.5 * k, t.dim); a.hits.push((b.cut(&cv.clip), Hit::Sheet(ROW + n as u32)));
         }
         cv.clip = was; cv.reel(list, self.top, 0, 0); cv.bar(list, self.top, most, k, t.fg);
@@ -109,5 +110,5 @@ pub fn unpacked(s: &str) -> Vec<(String, String)> { serde_json::from_str::<Value
     let l = all(&crate::md::reply("See [The **docs**](https://a.example/x) and https://b.example/ and [again](https://a.example/x/).\n- [file](src/a.rs)\n\n```openui\nroot = Card([p], [{title: \"T \\\"q\\\"\", url: \"https://c.example\"}])\np = Recommendation(\"Pick\", \"https://d.example/1\", \"x\")\n```"));
     assert_eq!(l.iter().map(|x| format!("{}={}", x.0, x.1)).collect::<Vec<_>>(), ["https://a.example/x=The docs", "https://b.example/=", "https://c.example=T \"q\"", "https://d.example/1=Pick"]);
     assert_eq!(unpacked(&packed(&l)), l); assert_eq!(origin("https://a.example:80/x?y"), Some("https://a.example:80")); assert_eq!(host("https://www.a.example:80/x"), "a.example"); assert_eq!(site("src/a.rs"), None);
-    let p = |c: [u8; 4]| crate::pics::Pic { w: 4, h: 4, px: (0..16).flat_map(|i| if i < 6 { [0; 4] } else { c }).collect() }; assert!(plain(&p([20, 20, 20, 255]))); assert!(!plain(&p([200, 20, 20, 255])));
+    let p = |c: [u8; 4]| crate::pics::Pic { w: 4, h: 4, px: (0..16).flat_map(|i| if i < 6 { [0; 4] } else { c }).collect() }; assert!(plain(&p([20, 20, 20, 255]))); assert!(!plain(&p([200, 20, 20, 255]))); let mut two = p([60, 60, 60, 255]); two.px[32..].chunks_mut(4).take(4).for_each(|c| c.copy_from_slice(&[230, 230, 230, 255])); assert!(!plain(&two));
 }

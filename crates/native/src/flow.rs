@@ -16,7 +16,7 @@ pub enum Op {
     /// `whole`: how long the text is that stands here cut short; 0 when it is all there.
     Text { x: f32, base: i32, t: Box<str>, weight: usize, size: f32, c: Rgb, at: u32, whole: u32 },
     Mono { x: f32, base: i32, t: Box<str>, size: f32, c: Rgb, italic: bool, bold: bool, at: u32 },
-    Fill(Rect, Rgb), Round(Rect, f32, Rgb), Frame(Rect, f32, Rgb), Dash(Rect, f32, Rgb), Icon(f32, f32, u32, f32, Rgb), Logo(i32, i32, i32, String, Rgb), Pic(Rect, f32, bool, Rc<str>), Spin(f32, f32, f32, Rgb), Path(Vec<(f32, f32)>, f32, Rgb), Shine { x: f32, base: i32, t: Box<str>, weight: usize, size: f32 },
+    Fill(Rect, Rgb), Round(Rect, f32, Rgb), Frame(Rect, f32, Rgb), Dash(Rect, f32, Rgb), Icon(f32, f32, u32, f32, Rgb), Logo(i32, i32, i32, String, Rgb), /** A site's icon; the one named last until it is known. */ Site(i32, i32, i32, String, Rgb, (&'static str, Rgb)), Pic(Rect, f32, bool, Rc<str>), Spin(f32, f32, f32, Rgb), Path(Vec<(f32, f32)>, f32, Rgb), Shine { x: f32, base: i32, t: Box<str>, weight: usize, size: f32 },
     /// While the mouse is in the place: the first; else the second.
     Over(Rect, Vec<Op>, Vec<Op>),
     /// A part of a chip without words: marked with the text from one place to another.
@@ -234,7 +234,7 @@ impl<'a> Lay<'a> {
             if r.st.mark { let b = Rect::new(x.round() as i32, y as i32 + self.z(2.0), r.w.round() as i32, lh as i32 - self.z(4.0)); let c = mix(self.t.bg, warning(self.t), 0.3); self.p.ops.push(Op::Round(b, 4.0 * k, c)); }
             if let Some(o) = of.filter(|_| r.lead > 0.0) {
                 let (ic, col, ix) = (o.icon, o.c, x - r.lead + chips::PAD * k);
-                if let Some(s) = r.st.link.as_deref().filter(|_| o.site).and_then(crate::sources::site) { let n = self.z(chips::ICON); self.p.ops.push(Op::Logo(ix.round() as i32, (y + (lh - n as f32) / 2.0).round() as i32, n, s, col)); }
+                if let Some(s) = r.st.link.as_deref().filter(|_| o.site).and_then(crate::sources::site) { let n = self.z(chips::ICON); self.p.ops.push(Op::Site(ix.round() as i32, (y + (lh - n as f32) / 2.0).round() as i32, n, s, self.t.fg, (ic, col))); }
                 else if let Some(src) = r.st.link.as_deref().filter(|_| ic == "image").map(|p| self.pics.same.get(p).map_or(p, |s| s).to_owned()).filter(|p| matches!(self.pics.all.get(p.as_str()), Some(Some(_)))) { let n = self.z(chips::ICON); self.p.ops.push(Op::Pic(Rect::new(ix.round() as i32, (y + (lh - n as f32) / 2.0).round() as i32, n, n), 4.0 * k, true, src.into())); }
                 else { self.icon(ix, y + lh / 2.0, ic, chips::ICON, col); }
             }
@@ -437,7 +437,7 @@ fn slide(o: &mut Op, dx: f32, dy: i32, by: u32) {
     match o {
         Op::Text { x, base, at, .. } | Op::Mono { x, base, at, .. } => { *x += dx; *base += dy; if *at != NONE { *at += by; } }
         Op::Shine { x, base, .. } => { *x += dx; *base += dy; }
-        Op::Fill(r, _) | Op::Round(r, ..) | Op::Frame(r, ..) | Op::Dash(r, ..) | Op::Pic(r, ..) | Op::Live(r, _) | Op::Fig { r, .. } => mv(r), Op::Icon(x, y, ..) | Op::Spin(x, y, ..) => { *x += dx; *y += dy as f32; } Op::Logo(x, y, ..) => { *x += ix; *y += dy; }
+        Op::Fill(r, _) | Op::Round(r, ..) | Op::Frame(r, ..) | Op::Dash(r, ..) | Op::Pic(r, ..) | Op::Live(r, _) | Op::Fig { r, .. } => mv(r), Op::Icon(x, y, ..) | Op::Spin(x, y, ..) => { *x += dx; *y += dy as f32; } Op::Logo(x, y, ..) | Op::Site(x, y, ..) => { *x += ix; *y += dy; }
         Op::Path(p, ..) => for q in p { q.0 += dx; q.1 += dy as f32; }, Op::Over(r, a, b) => { mv(r); for o in a.iter_mut().chain(b) { slide(o, dx, dy, by); } } Op::Sel(r, a, b) => { mv(r); *a += by; *b += by; } Op::Links(l, a) => { l.iter_mut().for_each(mv); for o in a { slide(o, dx, dy, by); } } Op::Box(b) => { mv(&mut b.r); b.text.0 += by as usize; b.text.1 += by as usize; }
     }
 }
@@ -506,6 +506,7 @@ fn draw(ops: &[Op], cv: &mut Canvas, ox: i32, oy: i32, n: &mut Now, mouse: Optio
             Op::Icon(x, y, code, size, c) => { let (x, y) = (x + ox as f32, y + oy as f32); if y + size > top as f32 && y - size < end as f32 { if *code == PLAY { crate::chatview::play(cv, x + size * 0.03, y, size * 0.72, *c); continue; } cv.icon(x, y, *code, *size, *c, false); } }
             Op::Spin(x, y, rad, c) => { let (x, y) = (x + ox as f32, y + oy as f32); let turn = n.time * 6.28; let mut last = None; for i in 0..=14 { let a = turn + i as f32 * 0.33; let p = (x + rad * a.cos(), y + rad * a.sin()); if let Some(l) = last { cv.stroke(l, p, 1.3 * n.k, *c); } last = Some(p); } }
             Op::Path(p, w, c) => for q in p.windows(2) { let f = |p: (f32, f32)| (p.0 + ox as f32, p.1 + oy as f32); cv.stroke(f(q[0]), f(q[1]), *w, *c); },
+            Op::Site(x, y, s, name, c, ic) => match n.logos.get(name, *s) { Some(l) => cv.logo(x + ox, y + oy, *s, l, *c), None => cv.icon((x + ox) as f32 + *s as f32 / 2.0, (y + oy) as f32 + *s as f32 / 2.0, icon(ic.0), *s as f32, ic.1, false) },
             Op::Logo(x, y, s, name, c) => { if let Some(l) = n.logos.get(name, *s) { cv.logo(x + ox, y + oy, *s, l, *c); } else if name.starts_with("site:") { cv.icon((x + ox) as f32 + *s as f32 / 2.0, (y + oy) as f32 + *s as f32 / 2.0, icon("globe"), *s as f32, *c, false); } else { cv.icon((x + ox) as f32 + *s as f32 / 2.0, (y + oy) as f32 + *s as f32 / 2.0, icon("robot"), *s as f32, *c, false); } }
             Op::Pic(r, rad, fill, src) => if seen(r) { let r = at(r); match n.pics.all.get(src) { Some(Some(p)) => { let key = (src.clone(), r.w, r.h, *fill); let q = n.pics.small.borrow().get(&key).cloned(); let q = q.unwrap_or_else(|| { let q = Rc::new(p.sized(r.w, r.h, !*fill)); let mut l = n.pics.small.borrow_mut(); if l.len() > 24 { l.clear(); } l.insert(key, q.clone()); q }); cv.picture(r, &q, rad.max(0.0), 4.0, 1.0); if *rad < 0.0 { continue; } } _ => cv.round(r, *rad, mix(n.t.bg, n.t.fg, 0.05), 1.0, 4.0) } cv.frame(r, *rad, n.k, n.t.line); },
             Op::Fig { r, w, h, src, key } => if seen(r) { if let Some(Some(p)) = n.pics.all.get(src) {
