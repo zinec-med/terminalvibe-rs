@@ -1,4 +1,5 @@
 //! Text that is laid out once and painted often: what a chat's messages are made of.
+use crate::chips;
 use crate::font::{Fonts, ITALIC, MEDIUM, REGULAR, SEMIBOLD};
 use crate::icons::icon;
 use crate::md::{self, Block, Line, Span, Style, Tone};
@@ -53,8 +54,8 @@ impl Kind { pub fn name(self) -> &'static str { match self { Kind::Ui => "openui
 /// What painting needs to know about now.
 pub struct Now<'a> { pub mouse: Option<(i32, i32)>, pub sel: Option<(usize, usize)>, pub slid: &'a HashMap<String, (i32, i32)>, pub time: f32, pub sel_c: Rgb, pub marks: &'a [Mark], pub pics: &'a Shown, pub logos: &'a mut crate::logos::Logos, pub t: &'a Theme, pub k: f32, pub seen: Vec<(u64, Rect, Rect)> }
 
-/// A chip's color: files blue, skills and commands yellow, threads green.
-fn kind(to: Option<&str>, p: &[Rgb; 16]) -> Rgb { match to { Some(l) if l.starts_with("skill:") => p[3], Some(l) if l.starts_with("thread:") => p[2], _ => p[4] } }
+/// What a part of a line says: an address that is its own label says it in a few words.
+pub fn says(s: &Span) -> std::borrow::Cow<'_, str> { match &s.style.link { Some(l) if **l == *s.text && chips::is_web(l) => chips::name(l).into(), _ => s.text.as_str().into() } }
 pub fn success(t: &Theme) -> Rgb { if crate::theme::dark(t.bg) { 0x4fc6a0 } else { 0x168060 } }
 pub fn warning(t: &Theme) -> Rgb { if crate::theme::dark(t.bg) { 0xe5b54a } else { 0x9a6a00 } }
 pub fn folder(dark: bool) -> Rgb { if dark { 0xdcb67a } else { 0xb88428 } }
@@ -92,7 +93,7 @@ pub fn tone(t: &Theme, o: Tone, base: Rgb) -> (Rgb, bool) {
 pub struct Lay<'a> { pub f: &'a mut Fonts, pub t: &'a Theme, pub k: f32, pub p: Part, pub y: f32, pub pics: &'a mut Shown, spots: Vec<(Vec<Rect>, Vec<Op>)> }
 /// The filled triangle of a chat that goes on.
 pub const PLAY: u32 = 0xfffff0;
-struct Run { link: usize, x: f32, w: f32, t: String, whole: Option<String>, st: Style, lead: f32, pic: Option<(Rc<str>, f32, f32, f32)>, /** Whether a code's box begins and ends here: one that goes on in the next line is cut. */ ends: (bool, bool) }
+struct Run { link: usize, x: f32, w: f32, t: String, whole: Option<String>, st: Style, lead: f32, pic: Option<(Rc<str>, f32, f32, f32)>, /** A link that ends with these words, if they end here. */ shuts: bool, /** Whether a code's box begins and ends here: one that goes on in the next line is cut. */ ends: (bool, bool) }
 /// Whether a line may end between two letters, as browsers do it: after a space, a hyphen or a question mark, before a bracket that opens after a sign, and between the letters of scripts that write no spaces.
 fn breaks(before: char, a: char, b: char) -> bool {
     let whole = |c: char| matches!(c as u32, 0x2e80..=0x9fff | 0xac00..=0xd7af | 0xf900..=0xfaff | 0xff66..=0xff9d | 0x1f300..=0x1faff | 0x20000..=0x3ffff);
@@ -105,6 +106,9 @@ fn words(t: &str) -> Vec<&str> {
     let mut out = vec![]; let (mut from, mut before, mut a) = (0, ' ', None); for (i, c) in t.char_indices() { if let Some(a) = a { if breaks(before, a, c) { out.push(&t[from..i]); from = i; } before = a; } a = Some(c); }
     out.push(&t[from..]); out
 }
+fn weight(s: &Style, l: Look) -> usize { (if s.bold { SEMIBOLD } else { l.weight }) | if s.italic { ITALIC } else { 0 } }
+/// A link's icon and colour: those it was given, else by where it goes.
+fn chip(given: Option<&(String, Rgb)>, to: &str, t: &Theme) -> chips::Chip { let c = chips::link(to, t); match given { Some((i, _)) if i == "image" => chips::file(&serde_json::json!({ "image": true }), t), Some((i, _)) if i == "folder" => chips::Chip { icon: "folder", c: folder(crate::theme::dark(t.bg)), ..c }, _ => c } }
 /// How a paragraph looks.
 #[derive(Clone, Copy)] pub struct Look { pub size: f32, pub lh: f32, pub weight: usize, pub c: Rgb, pub sent: bool }
 impl<'a> Lay<'a> {
@@ -134,27 +138,29 @@ impl<'a> Lay<'a> {
 
     /// Styled text onto lines of a width, from where the pen is.
     pub fn rich(&mut self, spans: &[Span], x0: f32, w: f32, l: Look) {
+        // A link looks like one, also when its words were written as code.
+        let own: Vec<Span>; let spans = if spans.iter().any(|s| s.style.link.is_some() && s.style.code) { own = spans.iter().cloned().map(|mut s| { s.style.code &= s.style.link.is_none(); s }).collect(); &own[..] } else { spans };
         let (k, size) = (self.k, l.size * self.k); let mut x = 0f32; let mut runs: Vec<Run> = vec![];
         for (nth, s) in spans.iter().enumerate() {
             // A formula: one picture among the words; until it is there, as it was written.
-            let mut flat; let mut s = s; if s.style.math {
-                match self.drawn("line", &s.text, l.size, l.c) { Ok(Some((key, pw, ph, b))) => { let n = (pw - 2.0) * k; if x > 0.0 && x + n > w { self.wrapped(&mut runs, x0, l); x = 0.0; } runs.push(Run { link: 0, x, w: n, t: s.text.clone(), whole: None, st: s.style.clone(), lead: 0.0, pic: Some((key, pw * k, ph * k, b * k)), ends: (true, true) }); x += n; continue; } Err(()) => { flat = s.clone(); flat.text = md::math(&s.text); s = &flat; } _ => {} }
+            let shuts = s.style.link.is_some() && spans.get(nth + 1).is_none_or(|n| n.style.link != s.style.link || n.style.chip.is_some()); let mut flat; let mut s = s; if s.style.math {
+                match self.drawn("line", &s.text, l.size, l.c) { Ok(Some((key, pw, ph, b))) => { let n = (pw - 2.0) * k; if x > 0.0 && x + n > w { self.wrapped(&mut runs, x0, l); x = 0.0; } runs.push(Run { link: 0, x, w: n, t: s.text.clone(), whole: None, st: s.style.clone(), lead: 0.0, pic: Some((key, pw * k, ph * k, b * k)), shuts, ends: (true, true) }); x += n; continue; } Err(()) => { flat = s.clone(); flat.text = md::math(&s.text); s = &flat; } _ => {} }
             }
             let mono = s.style.code || s.style.math; let sz = if s.style.small { size * 0.85 } else if s.style.code { size - k } else { size };
             let weight = if s.style.bold { SEMIBOLD } else { l.weight } | if s.style.italic { ITALIC } else { 0 };
-            let step = 0.6 * sz; let pad = if s.style.code { 5.0 * k } else { 0.0 };
+            let step = 0.6 * sz; let pad = if s.style.code { 5.0 * k } else { 0.0 }; let close = if shuts { chips::PAD * k } else { pad };
             // The icon of a link or a chip stays with its first word.
             let goes_on = s.style.chip.is_none() && s.style.link.is_some() && nth > 0 && spans[nth - 1].style.link == s.style.link && spans[nth - 1].style.chip.is_none();
-            let lead = if s.style.chip.is_some() || s.style.link.is_some() && !s.style.code && !goes_on { 17.0 * k } else { 0.0 };
+            let lead = if s.style.chip.is_some() || s.style.link.is_some() && !goes_on { chips::LEAD * k } else { 0.0 };
             if s.style.link.is_some() && !(goes_on && !self.spots.is_empty()) { self.spots.push(Default::default()); } let link = if s.style.link.is_some() { self.spots.len() } else { 0 };
             let mut first = true;
             // A chip, or an address: never wider than this, however long it is.
             let glued = s.style.chip.is_some() || lead > 0.0 && !s.text.is_empty() && !s.text.contains(char::is_whitespace) && spans.get(nth + 1).is_none_or(|n| n.style.link != s.style.link);
-            let short = if glued { let t = cut(self.f, &s.text, weight, sz, (CHIP * k).min(w - lead)); if t.len() != s.text.len() || *t != s.text { Some(t) } else { None } } else { None };
+            let short = if glued { let t = cut(self.f, &says(s), weight, sz, (CHIP * k).min(w - lead - close)); if t.len() != s.text.len() || *t != s.text { Some(t) } else { None } } else { None };
             let heavy = if s.style.chip.as_ref().is_some_and(|c| c.0 == "image") { s.style.link.as_deref().and_then(|p| self.pics.weight(p)) } else { None };
             if let Some(t) = short.or_else(|| heavy.as_ref().map(|_| s.text.clone())) {
-                let n = self.f.line(&t, weight, sz).1; let more = heavy.as_ref().map_or(0.0, |t| 4.0 * k + self.f.line(t, weight, size * 0.85).1); let tail = more + self.tail(spans, nth, l, size); if x > 0.0 && x + lead + n + tail > w { self.wrapped(&mut runs, x0, l); x = 0.0; }
-                runs.push(Run { link, x: x + lead, w: n, t, whole: Some(s.text.clone()), st: s.style.clone(), lead, pic: None, ends: (true, true) }); x += lead + n; if let Some(t) = heavy { runs.push(Run { link, x: x + 4.0 * k, w: more - 4.0 * k, t, whole: Some(String::new()), st: Style { small: true, chip: None, ..s.style.clone() }, lead: 0.0, pic: None, ends: (true, true) }); x += more; } continue;
+                let n = self.f.line(&t, weight, sz).1; let more = heavy.as_ref().map_or(0.0, |t| 4.0 * k + self.f.line(t, weight, size * 0.85).1); let tail = more + close + self.tail(spans, nth, l, size); if x > 0.0 && x + lead + n + tail > w { self.wrapped(&mut runs, x0, l); x = 0.0; }
+                runs.push(Run { link, x: x + lead, w: n, t, whole: Some(s.text.clone()), st: s.style.clone(), lead, pic: None, shuts, ends: (true, true) }); x += lead + n; if let Some(t) = heavy { runs.push(Run { link, x: x + 4.0 * k, w: more - 4.0 * k, t, whole: Some(String::new()), st: Style { small: true, chip: None, ..s.style.clone() }, lead: 0.0, pic: None, shuts, ends: (true, true) }); x += more; } x += close; continue;
             }
             let words: Vec<&str> = if glued { vec![&s.text] } else { words(&s.text) }; let last = words.len() - 1; let tail = self.tail(spans, nth, l, size);
             for (i, word) in words.into_iter().enumerate() {
@@ -162,22 +168,22 @@ impl<'a> Lay<'a> {
                 let bare = word.trim_end_matches(' ');
                 let wide = |f: &mut Fonts, t: &str| if mono { t.chars().map(cells).sum::<usize>() as f32 * step } else { f.line(t, weight, sz).1 };
                 let (n, full) = (wide(self.f, bare), wide(self.f, word)); let extra = if first { lead + pad } else { 0.0 };
-                if x > 0.0 && x + extra + n + if i == last { pad + tail } else { 0.0 } > w { self.wrapped(&mut runs, x0, l); x = 0.0; }
+                if x > 0.0 && x + extra + n + if i == last { close + tail } else { 0.0 } > w { self.wrapped(&mut runs, x0, l); x = 0.0; }
                 if extra + n > w && w > 4.0 * size {
                     // Longer than a line: cut where the line ends.
                     let mut from = 0; let mut at = x + extra; let mut start = if first { Some(lead) } else { None };
                     let mut piece = String::new(); let mut px = at;
-                    for (i, c) in word.char_indices() { let cw = wide(self.f, &word[i..i + c.len_utf8()]); if at + cw > w && i > from { runs.push(Run { link, x: px, w: at - px, t: std::mem::take(&mut piece), whole: None, st: s.style.clone(), lead: start.take().unwrap_or(0.0), pic: None, ends: (first && from == 0, false) }); self.wrapped(&mut runs, x0, l); at = 0.0; px = 0.0; from = i; } piece.push(c); at += cw; }
-                    runs.push(Run { link, x: px, w: at - px, t: piece, whole: None, st: s.style.clone(), lead: start.unwrap_or(0.0), pic: None, ends: (first && from == 0, i == last) }); x = at;
+                    for (i, c) in word.char_indices() { let cw = wide(self.f, &word[i..i + c.len_utf8()]); if at + cw > w && i > from { runs.push(Run { link, x: px, w: at - px, t: std::mem::take(&mut piece), whole: None, st: s.style.clone(), lead: start.take().unwrap_or(0.0), pic: None, shuts, ends: (first && from == 0, false) }); self.wrapped(&mut runs, x0, l); at = 0.0; px = 0.0; from = i; } piece.push(c); at += cw; }
+                    runs.push(Run { link, x: px, w: at - px, t: piece, whole: None, st: s.style.clone(), lead: start.unwrap_or(0.0), pic: None, shuts, ends: (first && from == 0, i == last) }); x = at;
                 } else {
                     let same = !first && runs.last().is_some_and(|r| r.st == s.style);
                     if same { let r = runs.last_mut().unwrap(); r.t += word; r.w += full; r.ends.1 = i == last; x += full; }
-                    else { runs.push(Run { link, x: x + extra, w: full, t: word.into(), whole: None, st: s.style.clone(), lead: if first { lead } else { 0.0 }, pic: None, ends: (first, i == last) }); x += extra + full; }
+                    else { runs.push(Run { link, x: x + extra, w: full, t: word.into(), whole: None, st: s.style.clone(), lead: if first { lead } else { 0.0 }, pic: None, shuts, ends: (first, i == last) }); x += extra + full; }
                 }
                 first = false;
                 if end { self.wrapped(&mut runs, x0, l); self.br(); x = 0.0; }
             }
-            x += pad;
+            x += close;
         }
         self.wrapped(&mut runs, x0, l); for (r, on) in std::mem::take(&mut self.spots) { self.p.ops.push(Op::Links(r, on)); }
     }
@@ -188,7 +194,7 @@ impl<'a> Lay<'a> {
             if s.style.math || s.style.chip.is_some() { break; } let Some(c) = s.text.chars().next() else { continue }; if breaks(was.0, was.1, c) { break; }
             let l0 = words(&s.text); let t = l0[0].trim_end_matches([' ', '\n']); let sz = if s.style.small { size * 0.85 } else if s.style.code { size - k } else { size };
             sum += if s.style.code { t.chars().map(cells).sum::<usize>() as f32 * 0.6 * sz + 10.0 * k } else { self.f.line(t, if s.style.bold { SEMIBOLD } else { l.weight } | if s.style.italic { ITALIC } else { 0 }, sz).1 };
-            if s.style.link.is_some() && !s.style.code && spans[i - 1].style.link != s.style.link { sum += 17.0 * k; } if l0.len() > 1 || t.len() < l0[0].len() { break; } was = end(&s.text);
+            if s.style.link.is_some() && spans[i - 1].style.link != s.style.link { sum += chips::LEAD * k; } if l0.len() > 1 || t.len() < l0[0].len() { break; } was = end(&s.text);
         }
         sum
     }
@@ -197,30 +203,38 @@ impl<'a> Lay<'a> {
         // A formula higher than the line makes room for itself.
         let (mut up, mut down) = (0f32, 0f32); for r in runs.iter() { if let Some(p) = &r.pic { up = up.max(p.3 - on); down = down.max(p.2 - p.3 - (lh - on)); } } self.y += up.round(); let y = self.y;
         let runs: Vec<Run> = std::mem::take(runs);
+        // What a link stands on, in its colour: one for each line it is on, whatever its words look like. The mouse draws a line around it.
+        let under = if l.sent { mix(self.t.bg, self.t.fg, 0.09) } else { self.t.bg };
+        let mut i = 0; while i < runs.len() {
+            let a = &runs[i]; let n = runs[i..].iter().take_while(|r| r.link == a.link).count(); let z = &runs[i + n - 1]; i += n; let Some(to) = a.st.link.as_deref().filter(|_| a.link > 0) else { continue };
+            let c = chip(a.st.chip.as_ref(), to, self.t).c; let from = if a.lead > 0.0 { a.x - a.lead } else { a.x - 3.0 * k }; let end = if z.shuts && z.ends.1 { z.x + z.w + chips::PAD * k } else { let t = z.t.trim_end_matches(' '); z.x + if t.len() < z.t.len() && z.pic.is_none() { self.f.line(t, weight(&z.st, l), if z.st.small { l.size * 0.85 * k } else { l.size * k }).1 } else { z.w } + 3.0 * k };
+            let h = (l.size * 1.42 * k).min(lh - k).round(); let b = Rect::new((x0 + from).round() as i32, (y + (lh - h) / 2.0).round() as i32, (end - from).round() as i32, h as i32); if b.w < self.z(6.0) { continue; }
+            self.p.ops.push(Op::Round(b, 6.0 * k, chips::ground(c, under))); if let Some(s) = self.spots.get_mut(a.link - 1) { s.0.push(b); s.1.push(Op::Frame(b, 6.0 * k, mix(under, c, 0.6))); }
+        }
         for r in runs {
             let x = x0 + r.x; let mono = r.st.code || r.st.math; let size = if r.st.small { l.size * 0.85 } else if r.st.code { l.size - 1.0 } else { l.size };
             let base = self.base(y, l.lh, l.size, false); let at = self.note(r.whole.as_ref().unwrap_or(&r.t)); let whole = r.whole.as_ref().map_or(0, |t| t.len() as u32);
             if let Some((key, w, h, b)) = r.pic { self.p.ops.push(Op::Pic(Rect::new(x.round() as i32, base - b.round() as i32, w.round() as i32, h.round() as i32), -1.0, false, key)); continue; }
-            let web = r.st.link.as_ref().is_some_and(|l| l.starts_with("http")); let p = &self.t.palette;
-            let c = if r.st.chip.is_some() { if r.st.link.as_ref().is_some_and(|l| l.starts_with("cite:") || crate::md::is_image(l)) { self.t.accent } else { kind(r.st.link.as_deref(), p) } } else if r.st.link.is_some() { if l.sent && web { p[6] } else { self.t.accent } } else if r.st.strike { self.t.muted } else { l.c };
+            let of = r.st.link.as_deref().map(|to| chip(r.st.chip.as_ref(), to, self.t)); let web = r.st.link.as_deref().is_some_and(chips::is_web);
+            let c = if let Some(o) = &of { chips::ink(o.c, self.t) } else if r.st.strike { self.t.muted } else { l.c };
             if r.st.code {
                 let (from, to) = (x - if r.ends.0 { 5.0 * k } else { 0.0 }, x + r.w + if r.ends.1 { 5.0 * k } else { 0.0 }); let c = mix(self.t.bg, self.t.fg, if l.sent { 0.17 } else { 0.09 });
                 let b = Rect::new(from.round() as i32, (y + (lh - 16.0 * k) / 2.0).floor() as i32, (to - from).round() as i32, self.z(16.0)); let half = b.w / 2;
                 if r.ends != (false, false) { self.p.ops.push(Op::Round(b, 6.0 * k, c)); } if !r.ends.0 { self.p.ops.push(Op::Fill(Rect { w: half + 1, ..b }, c)); } if !r.ends.1 { self.p.ops.push(Op::Fill(Rect { x: b.x + half, w: b.w - half, ..b }, c)); }
             }
             if r.st.mark { let b = Rect::new(x.round() as i32, y as i32 + self.z(2.0), r.w.round() as i32, lh as i32 - self.z(4.0)); let c = mix(self.t.bg, warning(self.t), 0.3); self.p.ops.push(Op::Round(b, 4.0 * k, c)); }
-            if r.lead > 0.0 {
-                let (ic, col) = match &r.st.chip { Some((i, c)) => (i.as_str(), if *c == 0 { kind(r.st.link.as_deref(), &self.t.palette) } else { *c }), None if web => ("globe", self.t.muted), None => { let (i, c) = file_icon(r.st.link.as_deref().unwrap_or(""), crate::theme::dark(self.t.bg)); (i, c) } };
-                if let Some(s) = r.st.link.as_deref().filter(|_| web && ic == "globe").and_then(crate::sources::site) { let n = self.z(14.0); self.p.ops.push(Op::Logo((x - r.lead).round() as i32, (y + (lh - n as f32) / 2.0).round() as i32, n, s, c)); }
-                else if let Some(src) = r.st.link.as_deref().filter(|_| ic == "image").map(|p| self.pics.same.get(p).map_or(p, |s| s).to_owned()).filter(|p| matches!(self.pics.all.get(p.as_str()), Some(Some(_)))) { let n = self.z(14.0); self.p.ops.push(Op::Pic(Rect::new((x - r.lead).round() as i32, (y + (lh - n as f32) / 2.0).round() as i32, n, n), 6.0 * k, true, src.into())); }
-                else { self.icon(x - r.lead, y + lh / 2.0, ic, if r.st.chip.is_some() { 13.0 } else { 14.0 }, col); }
+            if let Some(o) = of.filter(|_| r.lead > 0.0) {
+                let (ic, col, ix) = (o.icon, o.c, x - r.lead + chips::PAD * k);
+                if let Some(s) = r.st.link.as_deref().filter(|_| o.site).and_then(crate::sources::site) { let n = self.z(chips::ICON); self.p.ops.push(Op::Logo(ix.round() as i32, (y + (lh - n as f32) / 2.0).round() as i32, n, s, col)); }
+                else if let Some(src) = r.st.link.as_deref().filter(|_| ic == "image").map(|p| self.pics.same.get(p).map_or(p, |s| s).to_owned()).filter(|p| matches!(self.pics.all.get(p.as_str()), Some(Some(_)))) { let n = self.z(chips::ICON); self.p.ops.push(Op::Pic(Rect::new(ix.round() as i32, (y + (lh - n as f32) / 2.0).round() as i32, n, n), 4.0 * k, true, src.into())); }
+                else { self.icon(ix, y + lh / 2.0, ic, chips::ICON, col); }
             }
             let line = |on: &mut Vec<Op>, dy: f32, c: Rgb| on.push(Op::Fill(Rect::new(x.round() as i32, base + (dy * k).round() as i32, r.w.round() as i32, (k.round() as i32).max(1)), c));
             if mono { self.p.ops.push(Op::Mono { x, base, t: r.t.as_str().into(), size: size * k, c, italic: r.st.math || r.st.italic, bold: r.st.bold, at }); }
-            else { let weight = if r.st.bold { SEMIBOLD } else { l.weight } | if r.st.italic { ITALIC } else { 0 }; self.p.ops.push(Op::Text { x, base, t: r.t.as_str().into(), weight, size: size * k, c, at, whole }); }
+            else { let weight = weight(&r.st, l); self.p.ops.push(Op::Text { x, base, t: r.t.as_str().into(), weight, size: size * k, c, at, whole }); }
             if r.st.strike { line(&mut self.p.ops, -l.size * 0.3, c); } if r.st.under { line(&mut self.p.ops, 2.0, c); }
             if let Some(to) = &r.st.link {
-                let zone = Rect::new((x - r.lead) as i32, y as i32, (r.w + r.lead) as i32 + 1, lh as i32); if let Some(s) = self.spots.get_mut(r.link.wrapping_sub(1)) { s.0.push(zone); if r.whole.as_deref() != Some("") { line(&mut s.1, 3.0, c); } }
+                let zone = Rect::new((x - r.lead) as i32, y as i32, (r.w + r.lead + if r.shuts && r.ends.1 { chips::PAD * k } else { 0.0 }) as i32 + 1, lh as i32);
                 if let Some(p) = to.strip_prefix("skill:") { self.p.hits.push((zone, Do::Skill(p.into()))); } else if let Some(p) = to.strip_prefix("thread:") { self.p.hits.push((zone, Do::Thread(p.into()))); }
                 else { self.p.hits.push((zone, Do::Link(to.clone()))); let tip = if web || r.st.chip.is_some() { to.strip_prefix("cite:").unwrap_or(to).to_owned() } else { to.rsplit(['/', '\\']).find(|s| !s.is_empty()).unwrap_or(to).to_owned() }; self.p.tips.push((zone, tip)); }
             }
@@ -331,8 +345,8 @@ impl<'a> Lay<'a> {
         let k = self.k; let (mut most, mut least) = (vec![0f32; n], vec![0f32; n]);
         for (i, r) in rows.iter().enumerate() { for (c, s) in r.iter().enumerate() {
             let (mut all, mut one) = (0f32, 0f32);
-            for p in s { let wt = if i == 0 || p.style.bold { SEMIBOLD } else { REGULAR }; let mut wide = |t: &str| if p.style.code { t.chars().map(cells).sum::<usize>() as f32 * 0.6 * (size - 1.0) * k } else { self.f.line(t, wt, size * k).1 };
-                let extra = if p.style.code { 10.0 * k } else if p.style.link.is_some() { 17.0 * k } else { 0.0 }; all += wide(&p.text) + extra; for word in p.text.split(' ') { one = one.max(wide(word) + extra); } }
+            for p in s { let wt = if i == 0 || p.style.bold { SEMIBOLD } else { REGULAR }; let mut wide = |t: &str| if p.style.code && p.style.link.is_none() { t.chars().map(cells).sum::<usize>() as f32 * 0.6 * (size - 1.0) * k } else { self.f.line(t, wt, size * k).1 };
+                let extra = if p.style.link.is_some() { (chips::LEAD + chips::PAD) * k } else if p.style.code { 10.0 * k } else { 0.0 }; let t = says(p); all += wide(&t) + extra; for word in t.split(' ') { one = one.max(wide(word) + extra); } }
             most[c] = most[c].max(all + 16.0 * k + 1.0); least[c] = least[c].max(one.min(260.0 * k) + 16.0 * k + 1.0);
         } }
         (most, least)
@@ -423,6 +437,10 @@ fn shift(p: &mut Part, dx: i32, dy: i32, by: u32) { for o in &mut p.ops { slide(
 impl Part {
     /// The last answer in it, as it is read: without the marks it was written with.
     pub fn as_shown(&self) -> Option<&str> { let s = self.said.last().filter(|s| !s.mine)?; Some(self.text.get(s.text.0..s.text.1)?.trim()).filter(|t| !t.is_empty()) }
+    /// From one place in the text to another, with all of what shows in other words there.
+    pub fn whole(&self, from: usize, to: usize) -> (usize, usize) {
+        let (mut a, mut b) = (from, to); for o in &self.ops { match o { Op::Text { at, whole, .. } if *at != NONE && *whole > 0 => { let (f, t) = (*at as usize, (*at + *whole) as usize); if f < to && t > from { (a, b) = (a.min(f), b.max(t)); } } Op::Box(x) if x.text.0 < to && x.text.1 > from => { let n = x.text.0; let (f, t) = x.part.whole(from.saturating_sub(n), to - n); if from > n { a = a.min(f + n); } b = b.max(if to < x.text.1 { t + n } else { b }); } _ => {} } } (a, b)
+    }
     /// Before the operations of another part come after these.
     fn keep(&mut self, l: &[Said]) { let (o, t) = (self.ops.len(), self.text.len()); self.said.extend(l.iter().map(|s| Said { ops: (s.ops.0 + o, s.ops.1 + o), text: (s.text.0 + t, s.text.1 + t), mine: s.mine })); }
     /// What the text from one place to another takes up: from where to where across, and its top and end.
@@ -431,7 +449,7 @@ impl Part {
         for o in &self.ops {
             let r = match o {
                 Op::Box(b) if b.text.0 < b.text.1 && from < b.text.1 && to > b.text.0 => (b.r.x, b.r.x + b.r.w, b.r.y, b.r.y + b.r.h),
-                Op::Text { x, t, size, at, base, .. } | Op::Mono { x, t, size, at, base, .. } if *at != NONE && from < *at as usize + t.len() && to > *at as usize => {
+                Op::Text { x, t, size, at, base, .. } | Op::Mono { x, t, size, at, base, .. } if *at != NONE && from < *at as usize + if let Op::Text { whole, .. } = o { t.len().max(*whole as usize) } else { t.len() } && to > *at as usize => {
                     let (at, weight) = (*at as usize, if let Op::Text { weight, .. } = o { Some(*weight) } else { None }); let mut w = |i: usize| { let t = &t[..edge(t, i.saturating_sub(at))]; match weight { Some(w) => f.line(t, w, *size).1, None => t.chars().map(cells).sum::<usize>() as f32 * 0.6 * size } };
                     ((x + w(from)) as i32, (x + w(to)) as i32, base - size.round() as i32, base + (size * 0.3) as i32)
                 }
@@ -455,7 +473,7 @@ fn draw(ops: &[Op], cv: &mut Canvas, ox: i32, oy: i32, n: &mut Now, mouse: Optio
     let (top, end) = (cv.clip.y, cv.clip.y + cv.clip.h); let at = |r: &Rect| Rect::new(r.x + ox, r.y + oy, r.w, r.h); let seen = |r: &Rect| r.y + oy < end && r.y + r.h + oy > top;
     for o in ops {
         match o {
-            Op::Text { x, base, t, weight, size, c, at, .. } => { let b = base + oy; let s = *size as i32; if b + s < top || b - 2 * s > end { continue; }
+            Op::Text { x, base, t, weight, size, c, at, whole } => { let b = base + oy; let s = *size as i32; if b + s < top || b - 2 * s > end { continue; } let part_of = |sel, at, len| if *whole > 0 { part_of(sel, at, *whole as usize).map(|_| (0, len)) } else { part_of(sel, at, len) };
                 if let Some((from, to)) = part_of(sel, *at, t.len()) { let (a, z) = (cv.width(&t[..edge(t, from)], *weight, *size), cv.width(&t[..edge(t, to)], *weight, *size)); cv.fill(Rect::new(x.round() as i32 + ox + a, b - (size * 1.15) as i32, z - a, (size * 1.55) as i32), n.sel_c); }
                 let at = |cv: &mut Canvas, m: &Mark| part_of(Some((m.from, m.to)), *at, t.len()).map(|(f, e)| { let (f, e) = (edge(t, f), edge(t, e)); let (a, z) = (cv.width(&t[..f], *weight, *size), cv.width(&t[..e], *weight, *size)); let x = x.round() as i32 + ox + a; cv.fill(Rect::new(x, b - (size * 1.15) as i32, z - a, (size * 1.55) as i32), m.c); (x, f, e) });
                 for m in marks.iter().filter(|m| m.ink.is_none()) { at(cv, m); }
@@ -478,7 +496,7 @@ fn draw(ops: &[Op], cv: &mut Canvas, ox: i32, oy: i32, n: &mut Now, mouse: Optio
             Op::Icon(x, y, code, size, c) => { let (x, y) = (x + ox as f32, y + oy as f32); if y + size > top as f32 && y - size < end as f32 { if *code == PLAY { crate::chatview::play(cv, x + size * 0.03, y, size * 0.72, *c); continue; } cv.icon(x, y, *code, *size, *c, false); } }
             Op::Spin(x, y, rad, c) => { let (x, y) = (x + ox as f32, y + oy as f32); let turn = n.time * 6.28; let mut last = None; for i in 0..=14 { let a = turn + i as f32 * 0.33; let p = (x + rad * a.cos(), y + rad * a.sin()); if let Some(l) = last { cv.stroke(l, p, 1.3 * n.k, *c); } last = Some(p); } }
             Op::Path(p, w, c) => for q in p.windows(2) { let f = |p: (f32, f32)| (p.0 + ox as f32, p.1 + oy as f32); cv.stroke(f(q[0]), f(q[1]), *w, *c); },
-            Op::Logo(x, y, s, name, c) => { if let Some(l) = n.logos.get(name, *s) { cv.logo(x + ox, y + oy, *s, l, *c); } else if name.starts_with("site:") { cv.icon((x + ox) as f32 + *s as f32 / 2.0, (y + oy) as f32 + *s as f32 / 2.0, icon("globe"), *s as f32, n.t.muted, false); } else { cv.icon((x + ox) as f32 + *s as f32 / 2.0, (y + oy) as f32 + *s as f32 / 2.0, icon("robot"), *s as f32, *c, false); } }
+            Op::Logo(x, y, s, name, c) => { if let Some(l) = n.logos.get(name, *s) { cv.logo(x + ox, y + oy, *s, l, *c); } else if name.starts_with("site:") { cv.icon((x + ox) as f32 + *s as f32 / 2.0, (y + oy) as f32 + *s as f32 / 2.0, icon("globe"), *s as f32, *c, false); } else { cv.icon((x + ox) as f32 + *s as f32 / 2.0, (y + oy) as f32 + *s as f32 / 2.0, icon("robot"), *s as f32, *c, false); } }
             Op::Pic(r, rad, fill, src) => if seen(r) { let r = at(r); match n.pics.all.get(src) { Some(Some(p)) => { let key = (src.clone(), r.w, r.h, *fill); let q = n.pics.small.borrow().get(&key).cloned(); let q = q.unwrap_or_else(|| { let q = Rc::new(p.sized(r.w, r.h, !*fill)); let mut l = n.pics.small.borrow_mut(); if l.len() > 24 { l.clear(); } l.insert(key, q.clone()); q }); cv.picture(r, &q, rad.max(0.0), 4.0, 1.0); if *rad < 0.0 { continue; } } _ => cv.round(r, *rad, mix(n.t.bg, n.t.fg, 0.05), 1.0, 4.0) } cv.frame(r, *rad, n.k, n.t.line); },
             Op::Fig { r, w, h, src, key } => if seen(r) { if let Some(Some(p)) = n.pics.all.get(src) {
                 let room = at(r); let (dx, dy, s) = n.pics.views.get(key).copied().unwrap_or((0.0, 0.0, 1.0)); let (w, h) = ((*w as f32 * s).round().max(1.0) as i32, (*h as f32 * s).round().max(1.0) as i32); let o = Rect::new(room.x + (room.w - w) / 2 + dx as i32, room.y + (room.h - h) / 2 + dy as i32, w, h); let q = (12.0 * n.k) as i32; let was = cv.clip; cv.clip = Rect::new(room.x - q, room.y - q, room.w + 2 * q, room.h + 2 * q).cut(&was);
@@ -556,9 +574,27 @@ pub fn place(p: &Part, f: &mut Fonts, x: i32, y: i32, slid: &HashMap<String, (i3
         let w = match weight { Some(w) => f.line(t, w, size).1, None => t.chars().map(cells).sum::<usize>() as f32 * 0.6 * size }; let fx = x as f32; let dx = if fx < ox { ox - fx } else if fx > ox + w { fx - ox - w } else { 0.0 };
         if best.is_some_and(|b| (dy, dx as i32) >= b.0) { continue; }
         let mut n = 0; let mut px = ox; for (i, c) in t.char_indices() { let e = i + c.len_utf8(); let nx = ox + match weight { Some(w) => f.line(&t[..e], w, size).1, None => t[..e].chars().map(cells).sum::<usize>() as f32 * 0.6 * size }; if fx < (px + nx) / 2.0 { break; } n = e; px = nx; }
-        // Past the end of what is cut short is past the end of all of it.
-        if let Op::Text { whole, .. } = o { if *whole > 0 && n + '…'.len_utf8() > t.len() { n = *whole as usize; } }
+        // What shows in other words than it stands for is marked as one thing: before it, or after all of it.
+        if let Op::Text { whole, .. } = o { if *whole > 0 { n = if fx < ox + w / 2.0 { 0 } else { *whole as usize }; } }
         best = Some(((dy, dx as i32), at as usize + n));
     }
     best.map_or(0, |b| b.1)
+}
+#[cfg(test)] mod link_tests {
+    use super::*;
+    fn lay(src: &str, w: f32) -> Part { let (mut f, t, mut pics) = (Fonts::new(), crate::theme::of(&serde_json::json!({})), Shown::default()); let mut l = Lay::new(&mut f, &t, 1.0, &mut pics); let look = Look { size: 13.0, lh: 20.8, weight: REGULAR, c: t.fg, sent: false }; l.blocks(&md::parse(src), 0.0, w, look, "", &|_| false); l.done() }
+    fn shown(p: &Part) -> String { p.ops.iter().filter_map(|o| if let Op::Text { t, .. } = o { Some(&**t) } else { None }).collect() }
+    #[test] fn addresses_are_short_and_copied_whole() {
+        let u = "https://github.com/a/b/pull/7"; let p = lay(&format!("see {u}, ok"), 600.0); assert_eq!(shown(&p), "see a/b#7, ok"); assert_eq!(p.text.trim_end(), format!("see {u}, ok")); assert!(p.hits.iter().any(|h| h.1 == Do::Link(u.into())));
+        // In or beside the chip: all of it, or none.
+        let mut f = Fonts::new(); let r = p.hits[0].0; let none = HashMap::new(); let (a, b) = (place(&p, &mut f, r.x + 24, r.y + 9, &none), place(&p, &mut f, r.x + r.w - 8, r.y + 9, &none)); assert_eq!(&p.text[a..b], u); let at = p.text.find("github").unwrap(); let (a, b) = p.whole(at, at + 6); assert_eq!(&p.text[a..b], u); assert_eq!(p.whole(0, 3), (0, 3));
+        // A label somebody wrote stays; code in one is no code.
+        let p = lay("[`x.rs`](src/x.rs) and [my words](https://example.com/a)", 600.0); assert_eq!(shown(&p), "x.rs and my words"); assert!(!p.ops.iter().any(|o| matches!(o, Op::Mono { .. })));
+        let p = lay(&format!("| a | b |\n|---|---|\n| one | {u} |"), 600.0); let at = p.text.find("github").unwrap(); let (a, b) = p.whole(at, at + 6); assert_eq!(&p.text[a..b], u);
+    }
+    #[test] fn a_link_over_lines_stands_on_each() {
+        let p = lay("before [a label of **many bold** words that does not fit on one line at all](https://example.com) after", 160.0); let l: Vec<&Rect> = p.ops.iter().filter_map(|o| if let Op::Round(r, ..) = o { Some(r) } else { None }).collect();
+        assert!(l.len() > 2 && l.windows(2).all(|r| r[1].y >= r[0].y + r[0].h), "{l:?}"); assert!(l.iter().all(|r| r.x >= -3 && r.x + r.w <= 164), "{l:?}"); let Some(Op::Links(zones, on)) = p.ops.iter().find(|o| matches!(o, Op::Links(..))) else { panic!() }; assert_eq!((zones.len(), on.len()), (l.len(), l.len()));
+        for w in 30..240 { lay("a https://example.com/a/very/long/way/to/go, [b `c` d](x.rs:12) $x$ [](https://a.b) <https://é.b/ü>", w as f32); }
+    }
 }

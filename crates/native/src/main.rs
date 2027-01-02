@@ -3,7 +3,7 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 #[cfg(test)] mod speed;
 mod turn; mod keep; mod kitty; mod progress; mod sound; mod snapshot; mod panes; mod alerts; mod says; mod marks; mod review;
-mod app; mod field; mod ask; mod back; mod chat; mod chatmore; mod chatmenu; mod viewer; mod annotate; mod chatview; mod checks; mod schedule; mod snooze; mod speak; mod goals; mod held; mod room; mod skill; mod sources; mod login; mod cli; mod element; 
+mod app; mod field; mod ask; mod back; mod chat; mod chips; mod chatmore; mod chatmenu; mod viewer; mod annotate; mod chatview; mod checks; mod schedule; mod snooze; mod speak; mod goals; mod held; mod room; mod skill; mod sources; mod login; mod cli; mod element; 
 mod dictate; mod addmodel; mod getweb; mod hear; mod aloud; mod voices; mod whisper; mod blocks; mod code; mod driver; mod hands; mod hl; mod remote; mod pointer; mod ask_page; mod pagetalk; mod secret; mod graph; mod refs; mod phone; mod glass; mod reach; mod qr; #[cfg(windows)] mod caption; #[cfg(windows)] mod droptarget; #[cfg(target_os = "linux")] #[path = "dropx.rs"] mod droptarget; 
 
 mod tty; mod veil; mod diffs; mod hunks; mod explorer; mod panel; mod edit; mod files; mod flow; mod groups; mod hints; mod keys; mod lay; mod logos; mod md; mod mdin; mod menu; mod model; mod models; mod motion; mod roll; mod palette; mod pics; mod picker; mod profiles; mod sheet;

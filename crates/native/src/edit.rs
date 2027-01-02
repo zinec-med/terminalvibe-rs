@@ -18,7 +18,7 @@ impl Default for Line { fn default() -> Line { Line { at: 0..0, pieces: vec![], 
 #[derive(PartialEq, Debug)] pub enum Asks { Nothing, Changed, Moved, Copy(String), Cut(String), Paste, Not }
 fn prev(t: &str, i: usize) -> usize { t[..i].char_indices().next_back().map_or(0, |c| c.0) }
 fn next(t: &str, i: usize) -> usize { t[i..].chars().next().map_or(i, |c| i + c.len_utf8()) }
-const LEAD: f32 = 1.35;
+const LEAD: f32 = (crate::chips::LEAD + crate::chips::PAD) / 14.0;
 /// How wide some letters are, looking like that.
 fn wide(f: &mut Fonts, t: &str, st: Style, size: f32) -> f32 {
     if st.hide { return 0.0; } if st.pad { return size * if st.quote { 10.0 } else { 4.0 } / 14.0; } let n = size * st.scale();
